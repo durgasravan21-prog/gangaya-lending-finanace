@@ -967,11 +967,16 @@ async function loadServerDB(manual){
     } catch (e) {}
     const data = await res.json();
     if (!_isTestMode && typeof window !== 'undefined' && data && data.appVer && data.appVer !== CLIENT_APP_VER && !window.__appReloadScheduled && !window.__saveInFlight && !(net && net.syncPending)) {
-      window.__appReloadScheduled = true;
-      try { if (window.caches) caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k)))).catch(() => {}); } catch (ex) {}
-      if (typeof toast === 'function') toast(tr('New version available · Reloading app...', 'కొత్త వెర్షన్ అందుబాటులో ఉంది · రీలోడ్ అవుతోంది...'));
-      setTimeout(() => { if (typeof hardRefreshApp === 'function') hardRefreshApp(); else if (window.location) window.location.reload(); }, 300);
-      return;
+      let alreadyTriedVer = '';
+      try { alreadyTriedVer = sessionStorage.getItem('gf_ver_reloaded') || ''; } catch (e) {}
+      if (alreadyTriedVer !== String(data.appVer)) {
+        window.__appReloadScheduled = true;
+        try { sessionStorage.setItem('gf_ver_reloaded', String(data.appVer)); } catch (e) {}
+        try { if (window.caches) caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k)))).catch(() => {}); } catch (ex) {}
+        if (typeof toast === 'function') toast(tr('New version available · Reloading app...', 'కొత్త వెర్షన్ అందుబాటులో ఉంది · రీలోడ్ అవుతోంది...'));
+        setTimeout(() => { if (typeof hardRefreshApp === 'function') hardRefreshApp(); else if (window.location) window.location.reload(); }, 300);
+        return;
+      }
     }
     net.online = true;
     net.syncing = false;
@@ -2238,11 +2243,20 @@ function finishIntro(skip){
     if(typeof window!=='undefined'&&window.__nfIntroPlayed)return;
     const el=document.getElementById('nfIntro');
     if(!el)return;
+    let seen=false;
+    try{seen=sessionStorage.getItem('gf_intro_seen')==='1';}catch(e){}
+    const qs=(typeof location!=='undefined'&&location.search)?location.search:'';
+    const pn=(typeof location!=='undefined'&&location.pathname)?location.pathname:'';
+    if(seen||qs.includes('v=')||qs.includes('pt=')||qs.includes('ac=adm')||pn.startsWith('/admin')){
+      finishIntro(true);
+      return;
+    }
+    try{sessionStorage.setItem('gf_intro_seen','1');}catch(e){}
     if(typeof window!=='undefined')window.__nfIntroPlayed=true;
     el.style.display='flex';
     el.classList.remove('hide');
     el.setAttribute('aria-hidden','false');
-    introTimer=setTimeout(()=>finishIntro(false),2350);
+    introTimer=setTimeout(()=>finishIntro(false),1200);
   }catch(e){}
 })();
 
@@ -8931,7 +8945,7 @@ async function viewP(id){
   openM(`<img src="${src}" alt="${tr('Payment screenshot','చెల్లింపు స్క్రీన్‌షాట్')}" style="max-width:100%;max-height:70vh;display:block;margin:auto"><div class="row" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button><button class="gold" onclick="dlP('${id}')">${tr('Download','డౌన్‌లోడ్')}</button></div>`);
 }
 async function dlP(id){const p=S.proofs.find(x=>x.id===id);if(!p)return;const src=await ensureProofImg(id);if(!src)return toast(tr('Proof image unavailable','చిత్రం అందుబాటులో లేదు'));const b=await (await safeFetch(src)).blob(),a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='proof-'+p.utr+'.jpg';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
-function hardRefreshApp(){try{if(window.caches){caches.keys().then(names=>{for(let n of names)caches.delete(n);});}}catch(e){}const u=window.location.origin+window.location.pathname+(window.location.search?(window.location.search.replace(/[?&]v=[^&]+/,'')+'&'):'?')+'v='+Date.now()+window.location.hash;window.location.replace(u);}
+function hardRefreshApp(){try{if(window.caches){caches.keys().then(names=>{for(let n of names)caches.delete(n);});}}catch(e){}try{const cleanPath=(window.location.pathname||'/').replace(/\/&v=.*$/,'/')||'/';const qp=new URLSearchParams(window.location.search||'');qp.set('v',String(Date.now()));const qs=qp.toString();const u=window.location.origin+cleanPath+(qs?('?'+qs):'')+(window.location.hash||'');window.location.replace(u);}catch(e){window.location.reload();}}
 function thm(){const d=document.documentElement,c=d.dataset.theme||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');d.dataset.theme=c==='dark'?'light':'dark';try{localStorage.g_th=d.dataset.theme}catch(e){}}
 try{const t=localStorage.g_th;if(t)document.documentElement.dataset.theme=t}catch(e){}
 

@@ -101,6 +101,8 @@ async function runApiTests() {
 
   await dbHandler({ method: 'GET', headers: {}, query: {} }, mockRes);
   assert.strictEqual(statusCode, 200);
+  const clientVerMatch = appJs.match(/CLIENT_APP_VER\s*=\s*'([^']+)'/);
+  assert.ok(clientVerMatch && resData.appVer === clientVerMatch[1], 'Server appVer must match CLIENT_APP_VER to avoid reload loops');
   assert.ok(Array.isArray(resData.members));
   assert.ok(Array.isArray(resData.villages));
   assert.strictEqual(resData.applications.length, 0, 'Unauthenticated GET must redact applications');

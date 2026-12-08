@@ -8,6 +8,9 @@
       location.replace('/redirect.html' + qs + (location.hash || ''));
       return;
     }
+    if (/^\/&v=/.test(location.pathname || '') && history && history.replaceState) {
+      history.replaceState(null, '', '/' + (location.hash || ''));
+    }
     var t = localStorage.g_th || 'dark';
     document.documentElement.dataset.theme = t;
   }catch(e){}
