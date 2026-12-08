@@ -96,7 +96,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v29';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v30';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2243,20 +2243,16 @@ function finishIntro(skip){
     if(typeof window!=='undefined'&&window.__nfIntroPlayed)return;
     const el=document.getElementById('nfIntro');
     if(!el)return;
-    let seen=false;
-    try{seen=sessionStorage.getItem('gf_intro_seen')==='1';}catch(e){}
     const qs=(typeof location!=='undefined'&&location.search)?location.search:'';
-    const pn=(typeof location!=='undefined'&&location.pathname)?location.pathname:'';
-    if(seen||qs.includes('v=')||qs.includes('pt=')||qs.includes('ac=adm')||pn.startsWith('/admin')){
+    if(qs.includes('v=')){
       finishIntro(true);
       return;
     }
-    try{sessionStorage.setItem('gf_intro_seen','1');}catch(e){}
     if(typeof window!=='undefined')window.__nfIntroPlayed=true;
     el.style.display='flex';
     el.classList.remove('hide');
     el.setAttribute('aria-hidden','false');
-    introTimer=setTimeout(()=>finishIntro(false),1200);
+    introTimer=setTimeout(()=>finishIntro(false),2350);
   }catch(e){}
 })();
 
@@ -2273,7 +2269,6 @@ function head(sub,btns,midLinks){
   return `<header class="nf-topbar">
   <div style="display:flex;align-items:center;gap:14px;min-width:0">
     <div class="nf-brand" title="${esc(sub)}" onclick="focusLoginPhone()">
-      <picture style="display:inline-flex;align-items:center"><source srcset="/icon-192.avif" type="image/avif"><source srcset="/icon-192.webp?v=nf6" type="image/webp"><img src="/icon-192.png?v=nf5" alt="" width="24" height="24" decoding="async" style="border-radius:4px;display:block"></picture>
       <div class="nf-brand-word">GANGAYA</div>
       <span class="nf-brand-tag">EST. 1992</span>
     </div>
@@ -2299,7 +2294,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v29')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v30')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -7399,7 +7394,7 @@ function loadAiAssistantModule(){
   if(_aiScriptLoading)return _aiScriptLoading;
   _aiScriptLoading=new Promise((resolve)=>{
     const sc=document.createElement('script');
-    sc.src='/assets/ai-assistant.js?v=29';
+    sc.src='/assets/ai-assistant.js?v=30';
     sc.defer=true;
     sc.onload=()=>resolve((typeof window!=='undefined'&&window.__GF_AI_ASSISTANT)||null);
     sc.onerror=()=>resolve(null);

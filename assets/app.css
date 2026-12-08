@@ -2,13 +2,13 @@
   font-family: 'Bebas Neue';
   font-style: normal;
   font-weight: 400;
-  font-display: swap;
+  font-display: block;
   src: url('/assets/fonts/bebas-neue-400.woff2') format('woff2');
 }
 @font-face {
   font-family: 'Plus Jakarta Sans';
   font-style: normal;
-  font-weight: 400 700;
+  font-weight: 400 800;
   font-display: swap;
   src: url('/assets/fonts/plus-jakarta-sans.woff2') format('woff2');
 }
@@ -94,7 +94,7 @@
 *{box-sizing:border-box}
 html{margin:0;max-width:100%;overflow-y:auto}
 body{margin:0;width:100%;max-width:100%;overflow-x:clip;background:var(--paper);color:var(--ink);font:15.5px/1.5 "Plus Jakarta Sans","Noto Sans Telugu",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-h1,h2,h3,.amt{font-family:"Plus Jakarta Sans","Noto Sans Telugu",system-ui,sans-serif;font-weight:700;margin:0;color:var(--ink);letter-spacing:-0.02em}
+h1,h2,h3,.amt{font-family:"Plus Jakarta Sans","Noto Sans Telugu",system-ui,sans-serif;font-weight:800;margin:0;color:var(--ink);letter-spacing:-0.02em}
 .nf-display{font-family:"Bebas Neue","Plus Jakarta Sans","Noto Sans Telugu",sans-serif;letter-spacing:0.04em;font-weight:400}
 
 /* Netflix-Inspired Opening Cinema Intro Sequence */
