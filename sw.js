@@ -1,16 +1,16 @@
-const CACHE_NAME = 'gangaya-finance-pwa-v30';
+const CACHE_NAME = 'gangaya-finance-pwa-v31';
 const APP_SHELL = [
   '/',
   '/index.html',
-  '/assets/theme-boot.js?v=30',
-  '/assets/qrcode.min.js?v=30',
-  '/assets/rum.js?v=30',
-  '/assets/ai-assistant.js?v=30',
-  '/assets/pn-studio.js?v=30',
+  '/assets/theme-boot.js?v=31',
+  '/assets/qrcode.min.js?v=31',
+  '/assets/rum.js?v=31',
+  '/assets/ai-assistant.js?v=31',
+  '/assets/pn-studio.js?v=31',
   '/assets/fonts/plus-jakarta-sans.woff2',
   '/assets/fonts/bebas-neue-400.woff2',
-  '/assets/app.css?v=30',
-  '/assets/app.js?v=30',
+  '/assets/app.css?v=31',
+  '/assets/app.js?v=31',
   '/manifest.json',
   '/icon-192.avif',
   '/icon-192.webp?v=nf6',
@@ -51,9 +51,9 @@ self.addEventListener('fetch', (event) => {
   // Never cache sensitive financial API responses or Android APK binaries in Cache Storage
   if (url.pathname.startsWith('/api/') || url.pathname.endsWith('.apk')) return;
 
-  const isStaticCdn = url.pathname.startsWith('/assets/') || /\.(webp|avif|png|svg|ico|css|js|woff2)$/i.test(url.pathname);
-  if (isStaticCdn) {
-    // Cache-first + stale-while-revalidate for fast CDN-cached static assets
+  const isImmutableMedia = /\.(webp|avif|png|svg|ico|woff2)$/i.test(url.pathname);
+  if (isImmutableMedia) {
+    // Cache-first + stale-while-revalidate for fonts, WebP/AVIF/SVG/PNG icons
     event.respondWith(
       caches.match(req).then((cached) => {
         const netFetch = fetch(req).then((res) => {
@@ -65,6 +65,21 @@ self.addEventListener('fetch', (event) => {
         }).catch(() => cached);
         return cached || netFetch;
       })
+    );
+    return;
+  }
+
+  const isCodeAsset = url.pathname.startsWith('/assets/') || /\.(css|js)$/i.test(url.pathname);
+  if (isCodeAsset) {
+    // Network-first (fast CDN edge HIT) with Cache Storage fallback so UI updates never get stuck stale
+    event.respondWith(
+      fetch(req).then((res) => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(req, copy).catch(() => {}));
+        }
+        return res;
+      }).catch(() => caches.match(req))
     );
     return;
   }
