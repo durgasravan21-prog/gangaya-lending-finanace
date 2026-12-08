@@ -703,6 +703,18 @@ async function run() {
     assert.ok(joinedSse.includes('"token"') && joinedSse.includes('"done":true'), 'AI stream must emit token chunks followed by done:true');
   }
 
+  // Verify Admin login & session IP enforcement (unauthorized external IP blocked)
+  const capForIp = issueLoginCaptcha();
+  const pIp = capForIp.question.match(/^(\d+)\s*\+\s*(\d+)/);
+  res = createMockRes();
+  await adminGate({ method: 'POST', headers: { 'x-forwarded-for': '8.8.8.8' }, body: { action: 'verify_passkey', role: 'a', passHash: PASS_HASH, captchaToken: capForIp.captchaToken, captchaAnswer: String(Number(pIp[1]) + Number(pIp[2])) } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Admin verify_passkey from unauthorized IP must fail 403');
+  assert.strictEqual(res.body.ipBlocked, true, 'Unauthorized IP must return ipBlocked: true');
+
+  const ipTok = signActionToken({ act: 'staff_session', role: 'a', ip: '47.15.155.46' }, 60000);
+  const sessBadIp = getStaffSession({ headers: { 'x-staff-token': ipTok, 'x-forwarded-for': '8.8.8.8' } }, null, { revokedNonces: [], settings: { adminIpLock: true, allowedAdminIps: ['47.15.155.46'] } });
+  assert.strictEqual(sessBadIp.ok, false, 'Admin session token used from unallowed/changed IP must be rejected');
+
   // Verify Core Web Vitals RUM beacon endpoint on /api/health?rum=1
   const healthApi = require('../api/health');
   res = createMockRes();

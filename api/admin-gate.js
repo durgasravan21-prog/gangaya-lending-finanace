@@ -54,7 +54,7 @@ module.exports = async (req, res) => {
 
   const callerIp = clientIpOf(req);
   try {
-    const db = await loadDb();
+    const db = await loadDb({ fresh: true });
     const allowed = isIpAllowed(db, callerIp);
     const lockEnabled = !(db.settings && db.settings.adminIpLock === false);
 
@@ -65,13 +65,17 @@ module.exports = async (req, res) => {
         return res.status(200).json(Object.assign({ ok: true }, cap));
       }
       const sess = getStaffSession(req, null, db);
+      const staffRoleAuthed = (sess.ok && !(sess.role === 'a' && !allowed)) ? sess.role : null;
+      if (sess.ok && sess.role === 'a' && !allowed) {
+        clearHttpOnlySessionCookie(res, 'gf_staff_sess', req);
+      }
       const revealIps = allowed && sess.ok && sess.role === 'a';
       return res.status(200).json({
         ok: true,
         ip: callerIp || '127.0.0.1',
         allowed,
         lockEnabled,
-        authenticatedRole: sess.ok ? sess.role : null,
+        authenticatedRole: staffRoleAuthed,
         hasDedicatedCollectorKey: Boolean((db.settings && db.settings.collectorPassHash) || COLLECTOR_PASS_HASH),
         admin2faEnabled: Boolean(db.settings && db.settings.admin2faEnabled),
         customerOtpEnabled: !(db.settings && db.settings.customerOtpEnabled === false),
@@ -146,12 +150,13 @@ module.exports = async (req, res) => {
         }
 
         const role = vBody.data.role === 'f' ? 'f' : 'a';
+        if (role === 'a' && !allowed) {
+          clearHttpOnlySessionCookie(res, 'gf_staff_sess', req);
+          return res.status(403).json({ ok: false, ipBlocked: true, ip: callerIp, error: 'Admin login blocked from unauthorized IP' });
+        }
         const credOk = verifyStaffCredential(role, vBody.data.passkey || '', vBody.data.passHash || '', db);
         if (!credOk) {
           return res.status(403).json({ ok: false, error: 'Incorrect passkey', ip: callerIp, allowed });
-        }
-        if (role === 'a' && !allowed) {
-          return res.status(403).json({ ok: false, ipBlocked: true, ip: callerIp, error: 'Admin login blocked from unauthorized IP' });
         }
 
         // Admin Email 2FA challenge when enabled (strict 60s anti-spam cooldown + single-code reuse)
@@ -294,12 +299,19 @@ module.exports = async (req, res) => {
       }
 
       if (act === 'verify_2fa') {
+        if (!allowed) {
+          clearHttpOnlySessionCookie(res, 'gf_staff_sess', req);
+          return res.status(403).json({ ok: false, ipBlocked: true, ip: callerIp, error: 'Admin 2FA blocked from unauthorized IP' });
+        }
         const challengeId = String(body.challengeId || body.challengeToken || '').trim();
         const code = String(body.code || '').trim();
         db.pending2fa = Array.isArray(db.pending2fa) ? db.pending2fa : [];
         const idx = db.pending2fa.findIndex((c) => c && c.id === challengeId);
         if (idx === -1) return res.status(400).json({ ok: false, error: '2FA challenge not found or expired' });
         const ch = db.pending2fa[idx];
+        if (ch.ip && callerIp && normalizeIp(ch.ip) !== callerIp) {
+          return res.status(403).json({ ok: false, ipBlocked: true, ip: callerIp, error: '2FA code must be verified from the same authorized IP that requested it.' });
+        }
         if (Date.now() > Number(ch.exp || 0)) {
           db.pending2fa.splice(idx, 1);
           await saveDb(db);

@@ -4035,7 +4035,10 @@ function passkey(){
 
   return head(tr('Management','నిర్వహణ'),'')+`
     <div class="card auth">
-      <h2>${tr('Management passkey','నిర్వహణ పాస్‌కీ')}</h2>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px">
+        <h2 style="margin:0">${tr('Management passkey','నిర్వహణ పాస్‌కీ')}</h2>
+        ${(typeof window !== 'undefined' && window.adminIpGate && window.adminIpGate.checked) ? `<span class="chip ${window.adminIpGate.lockEnabled?'ok':''}" style="font-size:11px">${window.adminIpGate.lockEnabled ? tr('IP Verified','IP తనిఖీ అయింది') : tr('IP Lock Off','IP లాక్ ఆఫ్')}${window.adminIpGate.ip ? ' · ' + esc(window.adminIpGate.ip) : ''}</span>` : ''}
+      </div>
       <p class="mute">${tr('Enter management passkey (Admin or Collector).','నిర్వహణ పాస్‌కీ నమోదు చేయండి (అడ్మిన్ లేదా కలెక్టర్).')}</p>
       <input id="pk" type="password" inputmode="numeric" maxlength="64" autocomplete="off" data-live="1" onkeydown="if(event.key==='Enter')pkGo('a')">
       ${renderLoginCaptchaBox('pk')}
@@ -4055,6 +4058,13 @@ async function pkGo(r){
   const btnSel = role === 'f' ? '#pk_btn_f' : '#pk_btn_a';
   return withBtnBusy(btnSel, role === 'f' ? tr('Verifying Collector...', 'కలెక్టర్ తనిఖీ...') : tr('Unlocking Admin...', 'అడ్మిన్ తనిఖీ & కోడ్ పంపుతోంది...'), async () => {
   if($('#e'))$('#e').textContent='';
+  if (role === 'a' && typeof checkAdminIpGate === 'function' && window.adminIpGate && !window.adminIpGate.checked) {
+    await checkAdminIpGate(true);
+    if (!window.adminIpGate.allowed) {
+      draw();
+      return;
+    }
+  }
   const v=($('#pk')?.value||'').trim();
   const capAns=($('#cap_ans_pk')?.value||'').trim();
   const capTok=(_loginCaptcha&&_loginCaptcha.token)||'';
@@ -4192,6 +4202,16 @@ async function submitAdmin2faCode() {
       });
       const out = await safeJson(res);
       if (!res || !res.ok || !out || !out.ok) {
+        if (out && out.ipBlocked && window.adminIpGate) {
+          window.adminIpGate.checked = true;
+          window.adminIpGate.allowed = false;
+          window.adminIpGate.ip = out.ip || window.adminIpGate.ip;
+          _pending2fa = null;
+          closeM();
+          toast(out.error || tr('Admin IP verification failed', 'అడ్మిన్ IP తనిఖీ విఫలమైంది'));
+          draw();
+          return;
+        }
         if (errEl) errEl.textContent = (out && out.error) || tr('Invalid or expired OTP', 'కోడ్ తప్పు లేదా గడువు ముగిసింది');
         return;
       }
