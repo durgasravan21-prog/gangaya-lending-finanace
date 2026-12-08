@@ -1,0 +1,668 @@
+// Security, Auth, Rate-Limiting & Endpoint Contract Tests
+const assert = require('assert');
+const sec = require('../lib/security');
+const { dedupeApplications } = require('../lib/store');
+const { runPaymentVerificationAgent } = require('../lib/paymentAgent');
+const { signActionToken, verifyActionToken, isMailConfigured, sendGmailSmtp, buildEveningReportEmail } = require('../lib/mailer');
+const adminGate = require('../api/admin-gate');
+const dbHandler = require('../api/db');
+const mailAction = require('../api/mail-action');
+const mailNotify = require('../api/mail-notify');
+const monthlyReport = require('../api/monthly-report');
+const paymentAgentApi = require('../api/payment-agent');
+const eveningReportApi = require('../api/evening-report');
+const assetlinks = require('../api/assetlinks');
+
+function createMockRes() {
+  const headers = {};
+  return {
+    statusCode: 200,
+    headers,
+    body: null,
+    setHeader(k, v) { headers[String(k).toLowerCase()] = v; },
+    getHeader(k) { return headers[String(k).toLowerCase()]; },
+    status(code) { this.statusCode = code; return this; },
+    json(data) { this.body = data; return this; },
+    send(data) { this.body = data; return this; },
+    end() { return this; }
+  };
+}
+
+async function run() {
+  console.log('A. Testing constant-time auth & validators...');
+  assert.strictEqual(sec.safeEqual('abc123', 'abc123'), true);
+  assert.strictEqual(sec.safeEqual('abc123', 'abc124'), false);
+  assert.strictEqual(sec.safeEqual('short', 'muchlongerstring'), false);
+  assert.strictEqual(sec.safeEqual('', ''), false);
+  assert.strictEqual(sec.isValidAdminHash(sec.PASS_HASH), true);
+  assert.strictEqual(sec.isValidAdminHash('wronghash'), false);
+  assert.strictEqual(sec.isAdminRequest({ headers: { authorization: 'Bearer ' + sec.PASS_HASH } }), true);
+  assert.strictEqual(sec.isValidEmail('user@example.com'), true);
+  assert.strictEqual(sec.isValidEmail('bad-email'), false);
+  assert.strictEqual(sec.isValidPhone('9494201305'), true);
+  assert.strictEqual(sec.isValidPhone('12345'), false);
+
+  const badJson = sec.parseJsonBody({ body: '{broken json' });
+  assert.strictEqual(badJson.ok, false);
+  assert.strictEqual(badJson.status, 400);
+  const getterThrowReq = {};
+  Object.defineProperty(getterThrowReq, 'body', { get() { throw new SyntaxError('Invalid JSON'); } });
+  const badGetter = sec.parseJsonBody(getterThrowReq);
+  assert.strictEqual(badGetter.ok, false);
+  assert.strictEqual(badGetter.status, 400);
+  const arrJson = sec.parseJsonBody({ body: '[]' });
+  assert.strictEqual(arrJson.ok, false);
+  assert.strictEqual(arrJson.status, 400);
+  console.log('[PASS] Auth, timing-safe comparison & input validation verified.');
+
+  console.log('B. Testing rate limiter...');
+  sec.resetRateLimits();
+  assert.strictEqual(sec.checkRateLimit('k1', 2, 60000).allowed, true);
+  assert.strictEqual(sec.checkRateLimit('k1', 2, 60000).allowed, true);
+  const third = sec.checkRateLimit('k1', 2, 60000);
+  assert.strictEqual(third.allowed, false);
+  assert.ok(third.retryAfterSec >= 1);
+  sec.resetRateLimits();
+  console.log('[PASS] Sliding-window rate limiter verified.');
+
+  console.log('C. Testing HMAC action token signing & tamper rejection...');
+  const tok = signActionToken({ act: 'loan_approve', id: 'req1', mid: 'mem1' });
+  const verified = verifyActionToken(tok);
+  assert.strictEqual(verified.ok, true);
+  assert.strictEqual(verified.data.act, 'loan_approve');
+  const tampered = tok.slice(0, -1) + (tok.endsWith('a') ? 'b' : 'a');
+  assert.strictEqual(verifyActionToken(tampered).ok, false);
+  const expired = signActionToken({ act: 'test' }, -5000);
+  assert.strictEqual(verifyActionToken(expired).ok, false);
+  console.log('[PASS] HMAC action tokens & expiry verified.');
+
+  console.log('D. Testing /api/admin-gate endpoint...');
+  let res = createMockRes();
+  await adminGate({ method: 'GET', headers: {} }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.allowedIps, undefined, 'allowedIps hidden when unauthenticated');
+
+  res = createMockRes();
+  await adminGate({ method: 'GET', headers: { authorization: 'Bearer ' + sec.PASS_HASH } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.ok(Array.isArray(res.body.allowedIps), 'allowedIps returned for authorized admin Bearer header');
+
+  res = createMockRes();
+  await adminGate({ method: 'POST', headers: {}, body: { action: 'verify_passkey', role: 'a', passHash: 'invalid' } }, res);
+  assert.strictEqual(res.statusCode, 403);
+
+  res = createMockRes();
+  await adminGate({ method: 'POST', headers: {}, body: { action: 'add_ip', ip: '8.8.8.8' } }, res);
+  assert.strictEqual(res.statusCode, 403);
+  console.log('[PASS] /api/admin-gate contracts verified.');
+
+  console.log('E. Testing /api/db auth guards...');
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: '{bad_json' }, res);
+  assert.strictEqual(res.statusCode, 400);
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { members: [], villages: [] } }, res);
+  assert.strictEqual(res.statusCode, 403);
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'ask_existing_applicants' } }, res);
+  assert.strictEqual(res.statusCode, 403);
+  console.log('[PASS] /api/db auth & validation guards verified.');
+
+  console.log('F. Testing /api/mail-notify, /api/monthly-report, /api/mail-action & assetlinks...');
+  res = createMockRes();
+  await mailNotify({ method: 'POST', headers: {}, body: { event: 'test_email' } }, res);
+  assert.strictEqual(res.statusCode, 403);
+
+  res = createMockRes();
+  await mailNotify({ method: 'POST', headers: {}, body: { event: 'broadcast_customer_email', payload: { subject: 'Hi', message: 'Test' } } }, res);
+  assert.strictEqual(res.statusCode, 403);
+
+  res = createMockRes();
+  await monthlyReport({ method: 'GET', headers: {} }, res);
+  assert.strictEqual(res.statusCode, 403);
+
+  res = createMockRes();
+  await mailAction({ method: 'GET', query: { token: 'invalid.token' } }, res);
+  assert.strictEqual(res.statusCode, 400);
+  assert.strictEqual(res.headers['x-frame-options'], 'DENY');
+  assert.strictEqual(res.headers['referrer-policy'], 'no-referrer');
+  assert.ok(String(res.headers['content-security-policy'] || '').includes("frame-ancestors 'none'"));
+
+  res = createMockRes();
+  assetlinks({ method: 'GET' }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body[0].target.package_name, 'in.gangayafinance.app');
+  assert.strictEqual(typeof isMailConfigured(), 'boolean');
+  const prevPass = process.env.GMAIL_APP_PASSWORD;
+  delete process.env.GMAIL_APP_PASSWORD;
+  const noCreds = await sendGmailSmtp({ to: 'test@example.com', subject: 'Hi', html: '<p>Hi</p>' });
+  assert.strictEqual(noCreds.code, 'NO_GMAIL_CREDS');
+  if (prevPass !== undefined) process.env.GMAIL_APP_PASSWORD = prevPass;
+  console.log('[PASS] Mail, report, CSP & assetlinks contracts verified.');
+
+  console.log('G. Testing Strong Password / DOB rules, Application Deduplication, Payment Agent & Evening Report...');
+  assert.strictEqual(Boolean(sec.parseValidDob('1995-05-12')), true);
+  assert.strictEqual(sec.parseValidDob('2018-01-01'), null, 'Under-18 DOB must be rejected');
+  assert.strictEqual(sec.parseValidDob(''), null, 'Empty DOB must be rejected');
+  assert.strictEqual(sec.validateStrongPassword(['Dinesh', '@1995!'].join(''), { name: 'dinesh', phone: '6300000079', dob: '1995-05-12' }).ok, false, 'Password containing name/year must be rejected');
+  assert.strictEqual(sec.validateStrongPassword(['6300000079', '@Ab'].join(''), { name: 'dinesh', phone: '6300000079', dob: '1995-05-12' }).ok, false, 'Password containing phone must be rejected');
+  assert.strictEqual(sec.validateStrongPassword(['weak', '1234'].join(''), { name: 'dinesh', phone: '6300000079', dob: '1995-05-12' }).ok, false, 'Missing upper/special must be rejected');
+  assert.strictEqual(sec.validateStrongPassword(['Khata', '@92', 'Vz!'].join(''), { name: 'dinesh', phone: '6300000079', dob: '1995-05-12' }).ok, true);
+
+  const deduped = dedupeApplications([
+    { id: 'GFAPP1', name: 'dinesh', phone: '6300000079', email: 'old@gmail.com', ts: 1000, status: 'pending' },
+    { id: 'GFAPP2', name: 'dinesh', phone: '6300000079', email: 'new@gmail.com', ts: 2000, status: 'completed' }
+  ]);
+  assert.strictEqual(deduped.length, 1, 'Duplicate applications for same phone must collapse');
+  assert.strictEqual(deduped[0].email, 'new@gmail.com');
+
+  const todayIst = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+  const agentDb = {
+    villages: [{ id: 'v1', name: 'Guntur', day: 0 }],
+    members: [{ id: 'm1', name: 'Test Borrower', phone: '9000000001', email: 'test@example.com', vid: 'v1', arch: false }],
+    txns: [{ id: 'l1', mid: 'm1', type: 'loan', amt: 5000, repay: 6000, inst: 300, d: todayIst, ts: Date.now() - 50000 }],
+    rcpts: [],
+    proofs: [
+      { id: 'pf1', mid: 'm1', amt: 300, utr: '123456789012', img: 'data:image/jpeg;base64,AA==', status: 'pending', d: todayIst, ts: Date.now() - 1000 },
+      { id: 'pf2', mid: 'm1', amt: 99999, utr: 'badutr', img: 'data:image/jpeg;base64,AA==', status: 'pending', d: todayIst, ts: Date.now() - 500 }
+    ],
+    notifs: [],
+    agentRuns: []
+  };
+  const agentRes = runPaymentVerificationAgent(agentDb, { actor: 'test_agent' });
+  assert.strictEqual(agentRes.verifiedCount, 1, 'Eligible pending proof must be verified and credited');
+  assert.strictEqual(agentRes.flaggedCount, 1, 'Overpayment/invalid UTR proof must be flagged for manual review');
+  assert.strictEqual(agentDb.txns.filter(t => t.type === 'pay').length, 1);
+  assert.strictEqual(agentDb.rcpts.length, 1);
+  assert.strictEqual(agentDb.proofs[0].status, 'verified');
+
+  const evRep = buildEveningReportEmail(agentDb, todayIst, agentRes);
+  assert.ok(evRep.html.includes('GF') && evRep.subject.includes('Evening Report'), 'Evening report must summarize credited receipts');
+
+  res = createMockRes();
+  await paymentAgentApi({ method: 'POST', headers: {}, body: {} }, res);
+  assert.strictEqual(res.statusCode, 403, '/api/payment-agent must reject unauthenticated calls');
+
+  res = createMockRes();
+  await eveningReportApi({ method: 'POST', headers: {}, body: {} }, res);
+  assert.strictEqual(res.statusCode, 403, '/api/evening-report must reject unauthenticated calls');
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'customer_setup_security', phone: '9494201305', dob: '2020-01-01', password: 'Weak' } }, res);
+  assert.ok([400, 403, 404, 409].includes(res.statusCode), 'Underage/mismatched setup security request must be rejected');
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'complete_password_reset', token: 'invalid.token', dob: '1995-05-12', password: ['Khata', '@92', 'Vz!'].join('') } }, res);
+  assert.strictEqual(res.statusCode, 400, 'Tampered reset token must fail 400');
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'request_password_reset', phone: '9494201305', dob: '' } }, res);
+  assert.strictEqual(res.statusCode, 400, 'Reset password without valid DOB must fail 400');
+  console.log('[PASS] Password/DOB policy, Dedupe, Payment Agent, Evening Report & endpoints verified.');
+
+  console.log('H. Testing RBAC (Collector vs Admin), Logout Revocation, Validator, Mail Header Sanitizer & Backup...');
+  const { z } = require('../lib/validate');
+  const { sanitizeMailHeader } = require('../lib/mailer');
+  const backupApi = require('../api/backup');
+
+  const valRes = z.object({ name: z.string().min(2), amt: z.number().int().positive() }).safeParse({ name: 'Adeep', amt: 500 });
+  assert.strictEqual(valRes.ok, true);
+  assert.strictEqual(z.object({ amt: z.number().int().positive() }).safeParse({ amt: -10 }).ok, false);
+  assert.strictEqual(sanitizeMailHeader("Alert\r\nBcc: evil@attacker.com\0"), 'Alert Bcc: evil@attacker.com');
+
+  const collectorTok = signActionToken({ act: 'staff_session', role: 'f' }, 60000);
+  for (const [epName, fn, reqObj] of [
+    ['/api/payment-agent', paymentAgentApi, { method: 'POST', headers: { 'x-staff-token': collectorTok }, body: { dryRun: true } }],
+    ['/api/evening-report', eveningReportApi, { method: 'POST', headers: { 'x-staff-token': collectorTok }, body: { previewOnly: true } }],
+    ['/api/monthly-report', monthlyReport, { method: 'POST', headers: { 'x-staff-token': collectorTok }, body: { previewOnly: true } }],
+    ['/api/backup', backupApi, { method: 'POST', headers: { 'x-staff-token': collectorTok }, body: { action: 'create_backup' } }],
+    ['/api/mail-notify', mailNotify, { method: 'POST', headers: { 'x-staff-token': collectorTok }, body: { event: 'test_email' } }],
+    ['/api/admin-gate', adminGate, { method: 'POST', headers: { 'x-staff-token': collectorTok }, body: { action: 'add_ip', ip: '1.2.3.4' } }],
+    ['/api/db', dbHandler, { method: 'POST', headers: { 'x-staff-token': collectorTok }, body: { action: 'ask_existing_applicants' } }]
+  ]) {
+    const cr = createMockRes();
+    await fn(reqObj, cr);
+    assert.strictEqual(cr.statusCode, 403, `Collector role must be blocked 403 from Admin endpoint ${epName}`);
+  }
+
+  // Backup unauthenticated check & Admin restore verification check
+  res = createMockRes();
+  await backupApi({ method: 'GET', headers: {} }, res);
+  assert.strictEqual(res.statusCode, 403, '/api/backup GET without Admin must fail 403');
+
+  // Verify token revocation & login CAPTCHA in lib/session
+  const { getStaffSession, issueLoginCaptcha, verifyLoginCaptcha } = require('../lib/session');
+  const revTok = signActionToken({ act: 'staff_session', role: 'f' }, 60000);
+  const actualNonce = verifyActionToken(revTok).data.nonce;
+  assert.strictEqual(getStaffSession({ headers: { 'x-staff-token': revTok } }, null, { revokedNonces: [] }).ok, true);
+  assert.strictEqual(getStaffSession({ headers: { 'x-staff-token': revTok } }, null, { revokedNonces: [actualNonce] }).ok, false, 'Revoked nonce must be rejected');
+
+  res = createMockRes();
+  await adminGate({ method: 'GET', headers: {}, query: { captcha: '1' } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.ok(res.body.captchaToken && res.body.svg && res.body.question, 'CAPTCHA endpoint must return challenge + SVG');
+
+  const capObj = issueLoginCaptcha();
+  const parts = capObj.question.match(/^(\d+)\s*\+\s*(\d+)/);
+  const rightAns = String(Number(parts[1]) + Number(parts[2]));
+  const fakeCapDb = { usedActionNonces: [] };
+  assert.strictEqual(verifyLoginCaptcha(capObj.captchaToken, '999999', fakeCapDb).ok, false, 'Wrong CAPTCHA answer must fail');
+  assert.strictEqual(verifyLoginCaptcha(capObj.captchaToken, rightAns, fakeCapDb).ok, true, 'Correct CAPTCHA answer must pass');
+  assert.strictEqual(verifyLoginCaptcha(capObj.captchaToken, rightAns, fakeCapDb).ok, false, 'Replayed CAPTCHA token must fail');
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'customer_login', phone: '9494201305', password: 'x' } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Customer login without CAPTCHA must fail 403');
+  assert.strictEqual(res.body.captchaError, true);
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'verify_customer_otp', challengeId: 'cotp_invalid', code: '123456' } }, res);
+  assert.strictEqual(res.statusCode, 400, 'Invalid/expired customer OTP challenge must fail 400');
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'resend_customer_otp', challengeId: 'cotp_invalid' } }, res);
+  assert.strictEqual(res.statusCode, 400, 'Invalid/expired resend_customer_otp must fail 400');
+
+  res = createMockRes();
+  await adminGate({ method: 'POST', headers: {}, body: { action: 'resend_2fa', challengeId: '2fa_invalid' } }, res);
+  assert.strictEqual(res.statusCode, 400, 'Invalid/expired resend_2fa must fail 400');
+
+  res = createMockRes();
+  await adminGate({ method: 'POST', headers: { 'x-staff-token': collectorTok }, body: { action: 'toggle_customer_otp', enabled: false } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Collector role must fail 403 on toggle_customer_otp');
+
+  const { sendCustomerLoginOtpEmail: sendCustOtpFn, sendAdmin2faCodeEmail: sendAdm2faFn } = require('../lib/mailer');
+  const otpLogDb = { mailLogs: [], settings: { adminEmail: 'durgasravan21@gmail.com' } };
+  const otpRes = await sendCustOtpFn({ name: 'Test', phone: '9494201305', email: 'test@example.com' }, '654321', { ip: '127.0.0.1' }, otpLogDb);
+  const twoFaRes = await sendAdm2faFn('durgasravan21@gmail.com', '654321', { ip: '127.0.0.1' }, otpLogDb);
+  assert.strictEqual(otpLogDb.mailLogs.length, 2, 'OTP and 2FA dispatches must be logged into db.mailLogs');
+  assert.strictEqual(otpLogDb.mailLogs[0].event, 'admin_2fa_otp');
+  assert.strictEqual(otpLogDb.mailLogs[1].event, 'customer_login_otp');
+  assert.ok(otpRes && twoFaRes && (otpRes.ok || otpRes.error), 'OTP mailer must return structured status/error');
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'customer_change_password', phone: '9494201305', newPassword: ['Valid', '@92', 'Secret!'].join('') } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Password change without valid session or current password must fail 403');
+
+  // Verify /api/admin-gate logout sets Max-Age=0 + Expires=1970 cookie clear & authenticatedRole stays null
+  const logoutRes = createMockRes();
+  await adminGate({ method: 'POST', headers: {}, body: { action: 'logout' } }, logoutRes);
+  assert.strictEqual(logoutRes.statusCode, 200);
+  const sc = [].concat(logoutRes.getHeader('set-cookie') || []).join('; ');
+  assert.ok(sc.includes('gf_staff_sess=;') || sc.includes('gf_staff_sess='), 'Logout must clear gf_staff_sess cookie');
+  assert.ok(sc.includes('Max-Age=0') && sc.includes('Expires=Thu, 01 Jan 1970'), 'Logout cookie clear must include Max-Age=0 and Expires=1970');
+  const postLogoutGate = createMockRes();
+  await adminGate({ method: 'GET', headers: {} }, postLogoutGate);
+  assert.strictEqual(postLogoutGate.body.authenticatedRole, null, 'Post-logout GET /api/admin-gate must report authenticatedRole: null');
+
+  // Verify /api/auto-reminders security, chat spoofing guard, oversized password guard & reminder digest builder
+  const autoRemApi = require('../api/auto-reminders');
+  const { buildPendingReminderAdminEmail } = require('../lib/mailer');
+  const { hashPasswordScrypt, verifyStoredPassword } = require('../lib/security');
+
+  res = createMockRes();
+  await autoRemApi({ method: 'GET', headers: {} }, res);
+  assert.strictEqual(res.statusCode, 403, '/api/auto-reminders unauthenticated GET must fail 403');
+
+  res = createMockRes();
+  await autoRemApi({ method: 'POST', headers: { 'x-staff-token': collectorTok }, body: {} }, res);
+  assert.strictEqual(res.statusCode, 403, '/api/auto-reminders must block Collector role 403');
+
+  res = createMockRes();
+  await mailNotify({ method: 'POST', headers: { 'x-staff-token': collectorTok }, body: { event: 'reminder_single', payload: { mid: 'm1' } } }, res);
+  assert.strictEqual(res.statusCode, 403, '/api/mail-notify reminder_single must block Collector role 403');
+
+  assert.throws(() => hashPasswordScrypt('A'.repeat(200)), /out of bounds/i, 'Oversized password must be rejected before scrypt');
+  assert.strictEqual(verifyStoredPassword('A'.repeat(200), '', 'scrypt$00$00'), false, 'Oversized login password must fail fast');
+
+  const cloudSample = {
+    members: [{ id: 'm1', phone: '9494201305', trustedDevices: [] }],
+    chats: { m1: [{ f: 'a', t: 'Official notice', ts: 1000 }] }
+  };
+  dbHandler._applyScopedCustomerUpdate(cloudSample, cloudSample.members[0], {
+    members: [{ id: 'm1', trustedDevices: ['dev1', 'x'.repeat(80), 123] }],
+    chats: {
+      m1: [
+        { f: 'a', t: 'Fake Admin Override', ts: 2000 },
+        { f: 'm', t: 'Borrower legitimate reply', ts: 3000 }
+      ]
+    }
+  }, '127.0.0.1');
+  assert.strictEqual(cloudSample.members[0].trustedDevices.length, 1, 'Oversized/non-string trustedDevices must be stripped');
+  assert.strictEqual(cloudSample.chats.m1[0].f, 'a', 'Existing Admin chat message must remain untouched');
+  assert.strictEqual(cloudSample.chats.m1.filter((c) => c.t === 'Fake Admin Override')[0].f, 'm', 'Borrower cannot spoof f:a admin sender');
+  assert.strictEqual(cloudSample.chats.m1.length, 3, 'Existing + new sanitized messages preserved');
+
+  const digestEmail = buildPendingReminderAdminEmail({}, '2026-12-06', {
+    pendingProofs: 2,
+    pendingLoans: 1,
+    totalPendingItems: 3,
+    dueTodayCount: 4,
+    overdueCount: 2,
+    totalDueRs: 18500,
+    emailsSent: 5,
+    overdueSample: [{ name: 'Rama Rao', village: 'Guntur', reason: 'Overdue (7d+)', dueRs: 4500 }]
+  });
+  assert.ok(digestEmail.subject.includes('3 Pending') && digestEmail.html.includes('Rama Rao'), 'Admin pending reminder email must summarize queue & overdue accounts');
+
+  console.log('[PASS] RBAC, token revocation, CAPTCHA, auto-reminders auth, chat anti-spoof & scrypt bounds verified.');
+
+  console.log('I. Testing Quarterly Urgency Loan Quota, Proof Packet Validation, Media Gate & Priority Email...');
+  const { getIstQuarterInfo, sanitizeUrgencyLoanFields } = require('../lib/security');
+  const { buildEventEmail } = require('../lib/mailer');
+  const samplePngB64 = 'data:image/png;base64,' + Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52]).toString('base64');
+
+  const q4 = getIstQuarterInfo('2026-12-06');
+  assert.strictEqual(q4.key, '2026-Q4');
+  assert.strictEqual(q4.nextQuarterKey, '2027-Q1');
+  assert.strictEqual(sanitizeUrgencyLoanFields({ isUrgent: true, urgency: { category: 'medical', reason: 'short' } }).ok, false, 'Short reason / missing proof fields must be rejected');
+  assert.strictEqual(sanitizeUrgencyLoanFields({
+    isUrgent: true,
+    urgency: {
+      category: 'medical',
+      reason: 'Emergency surgery admission deposit needed urgently today',
+      issuer: 'GGH Guntur Hospital',
+      docRef: 'IP-98123',
+      incidentDate: '2026-12-06',
+      neededBy: '2026-12-07',
+      payoutMode: 'cash_today',
+      contactName: 'Dr. Prasad',
+      contactPhone: '9876543210',
+      declared: true
+    },
+    urgencyProofImg: samplePngB64
+  }).ok, true, 'Complete urgency packet with valid PNG magic bytes must pass');
+
+  const urgDb = {
+    members: [{ id: 'm1', name: 'Rama Rao', phone: '9494201305', trustedDevices: [] }],
+    reqs: [],
+    auditLogs: []
+  };
+  const validUrgItem = {
+    id: 'urg_1',
+    mid: 'm1',
+    amt: 5000,
+    repay: 6000,
+    inst: 600,
+    tenure: 10,
+    isUrgent: true,
+    kind: 'urgency',
+    urgency: {
+      category: 'medical',
+      reason: 'Emergency surgery admission deposit needed urgently today',
+      issuer: 'GGH Guntur Hospital',
+      docRef: 'IP-98123',
+      incidentDate: '2026-12-06',
+      neededBy: '2026-12-07',
+      payoutMode: 'cash_today',
+      contactName: 'Dr. Prasad',
+      contactPhone: '9876543210',
+      declared: true
+    },
+    urgencyProofImg: samplePngB64
+  };
+  dbHandler._applyScopedCustomerUpdate(urgDb, urgDb.members[0], { reqs: [validUrgItem] }, '127.0.0.1');
+  assert.strictEqual(urgDb.reqs.length, 1, 'First urgency loan in quarter must be stored');
+  assert.strictEqual(urgDb.reqs[0].isUrgent, true);
+  assert.ok(urgDb.reqs[0].quarterKey, 'Quarter key must be stamped server-side');
+
+  // Attempt a 2nd urgency loan in the SAME quarter -> must be blocked!
+  dbHandler._applyScopedCustomerUpdate(urgDb, urgDb.members[0], { reqs: [Object.assign({}, validUrgItem, { id: 'urg_2', amt: 8000, repay: 9600 })] }, '127.0.0.1');
+  assert.strictEqual(urgDb.reqs.length, 1, 'Second urgency loan in the same quarter must be blocked');
+
+  const urgEmail = buildEventEmail('loan_request', urgDb.reqs[0], urgDb);
+  assert.ok(urgEmail.subject.includes('URGENT QUARTERLY LOAN') && urgEmail.html.includes('GGH Guntur Hospital') && urgEmail.html.includes('IP-98123'), 'Admin email must show URGENT badge and proof fields');
+
+  res = createMockRes();
+  await dbHandler({ method: 'GET', headers: {}, query: { media: 'urgency', id: 'nonexistent' } }, res);
+  assert.ok(res.statusCode === 403 || res.statusCode === 404, 'Unauthenticated urgency media fetch must fail 403/404');
+
+  console.log('[PASS] Quarterly urgency loan quota, full proof packet validation, media guard & email alert verified.');
+
+  console.log('J. Testing Single-Use Portal Link, Ephemeral Session Cookie & Custom GangayaPay UPI Gateway...');
+  const portalLinkApi = require('../lib/portalLinkHandler');
+  const pgwApi = require('../lib/paymentGatewayHandler');
+  const { issueCustomerPortalLink } = require('../lib/mailer');
+  const { setHttpOnlySessionCookie } = require('../lib/security');
+
+  const ptPayUrl = issueCustomerPortalLink({ id: 'm1', phone: '9494201305', secVer: 1 }, { openPay: true, payAmt: 600, targetTab: 'loan' });
+  assert.ok(ptPayUrl.includes('?pt=') && ptPayUrl.includes('&pay=1'), 'Payment email portal link must carry signed ?pt= token & pay=1 flag');
+  const ptGenUrl = issueCustomerPortalLink({ id: 'm1', phone: '9494201305', secVer: 1 }, { openPay: false, targetTab: 'helpdesk' });
+  assert.ok(ptGenUrl.includes('?pt=') && !ptGenUrl.includes('pay=1'), 'General notice link must carry ?pt= without forcing pay modal');
+
+  res = createMockRes();
+  await portalLinkApi({ method: 'POST', headers: {}, body: { pt: '' } }, res);
+  assert.strictEqual(res.statusCode, 400, 'Missing portal token must fail 400');
+
+  res = createMockRes();
+  await portalLinkApi({ method: 'POST', headers: {}, body: { pt: 'tampered.token' } }, res);
+  assert.strictEqual(res.statusCode, 400, 'Tampered portal token must fail 400');
+
+  res = createMockRes();
+  await pgwApi({ method: 'POST', headers: {}, body: { action: 'create_order', amt: 500 } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Unauthenticated payment gateway order creation must fail 403');
+
+  res = createMockRes();
+  await pgwApi({ method: 'POST', headers: {}, body: { action: 'submit_payment', amt: 500, utr: '123456789012', img: samplePngB64 } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Unauthenticated payment gateway submission must fail 403');
+
+  const epRes = createMockRes();
+  setHttpOnlySessionCookie(epRes, 'gf_cust_sess', 'ephem_tok', null, { headers: {} });
+  const epCookie = [].concat(epRes.getHeader('set-cookie') || []).join('; ');
+  assert.ok(epCookie.includes('HttpOnly') && !epCookie.includes('Max-Age=') && !epCookie.includes('Expires='), 'Ephemeral email session cookie must omit Max-Age/Expires so it expires on tab/browser close');
+
+  const gwMail = buildEventEmail('payment_proof', {
+    id: 'pf_gw1',
+    mid: 'm1',
+    amt: 600,
+    utr: '432109876543',
+    d: '2026-12-06',
+    gateway: 'gangaya_direct',
+    gatewayApp: 'PhonePe',
+    gatewayOrderId: 'GPAY-TEST1',
+    submissionReceiptNo: 'GPRC-20261206-AA11'
+  }, urgDb);
+  assert.ok(gwMail.subject.includes('GangayaPay Confirmation') && gwMail.html.includes('PhonePe') && gwMail.html.includes('GPRC-20261206-AA11'), 'Admin email must include GangayaPay app, Order ID & Submission Receipt');
+
+  // Verify customer tab (?role=c) cannot receive staff scope or stall even when staff cookie is present
+  const admTokSample = signActionToken({ act: 'staff_session', role: 'a' }, 60000);
+  res = createMockRes();
+  await dbHandler({ method: 'GET', headers: { cookie: `gf_staff_sess=${encodeURIComponent(admTokSample)}` }, query: { role: 'c', lite: '1' } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.scope, 'public', 'Customer tab request (?role=c) must not receive staff scope from ambient Admin cookie');
+
+  // Verify fixed non-editable amount options, gateway_webhook auth & 15-min inactivity timeout
+  assert.deepStrictEqual(pgwApi._getAllowedFixedAmounts({ dueRs: 12600, activeInstRs: 600 }), [600, 1200, 12600], 'Fixed payable tiers must be strictly [1wk, 2wk, fullDue]');
+  res = createMockRes();
+  await pgwApi({ method: 'POST', headers: {}, body: { action: 'gateway_webhook', orderId: 'GPAY-1', utr: '123456789012' } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Unauthenticated gateway_webhook must fail 403');
+  res = createMockRes();
+  await pgwApi({ method: 'POST', headers: {}, body: { action: 'check_status', orderId: 'GPAY-1' } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Unauthenticated check_status must fail 403');
+
+  const { IDLE_TIMEOUT_MS, verifyCustomerTokenWithDb } = require('../lib/session');
+  assert.strictEqual(IDLE_TIMEOUT_MS, 15 * 60 * 1000, 'Idle timeout must be 15 minutes');
+  const idleTok = signActionToken({ act: 'staff_session', role: 'f' }, 12 * 3600 * 1000);
+  const idleNonce = verifyActionToken(idleTok).data.nonce;
+  const idleDb = { revokedNonces: [], sessionLastActive: { [idleNonce]: Date.now() - (16 * 60 * 1000) } };
+  assert.strictEqual(getStaffSession({ headers: { 'x-staff-token': idleTok } }, null, idleDb).ok, false, 'Staff session idle > 15m must be rejected');
+
+  const idleCustTok = signActionToken({ act: 'cust_session', mid: 'm1', phone: '9494201305', secVer: 1 }, 3600000);
+  const idleCustNonce = verifyActionToken(idleCustTok).data.nonce;
+  assert.strictEqual(verifyCustomerTokenWithDb(idleCustTok, {
+    revokedNonces: [],
+    members: [{ id: 'm1', phone: '9494201305', secVer: 1 }],
+    sessionLastActive: { [idleCustNonce]: Date.now() - (16 * 60 * 1000) }
+  }), null, 'Customer session idle > 15m must be rejected');
+
+  const { PASS_HASH } = require('../lib/security');
+  const fs = require('fs');
+  const pgwSrc = fs.readFileSync(require.resolve('../lib/paymentGatewayHandler'), 'utf8');
+  assert.strictEqual(pgwSrc.includes('GangayaPay App Callback'), false, 'Untrusted browser URL callback auto-settlement must not exist');
+  assert.ok(pgwSrc.includes('x-webhook-signature') && pgwSrc.includes('amtMatches') && pgwSrc.includes('buildSettlementSeal'), 'Gateway verification must require server/PSP cryptographic verification, amount match, and settlement seal');
+  assert.ok(pgwSrc.includes("status: 'EXPIRED'") && pgwSrc.includes("url.protocol !== 'https:'"), 'Gateway backend must enforce order expiration and HTTPS-only PSP status endpoints');
+
+  const appSrc = fs.readFileSync(require.resolve('../assets/app.js'), 'utf8');
+  assert.strictEqual(appSrc.includes('window.__gwOrder'), false, 'Gateway order state must stay inside private closure, not window.__gwOrder');
+  assert.strictEqual(appSrc.includes('window.__lastGwSuccess'), false, 'Gateway success state must stay inside private closure, not window.__lastGwSuccess');
+  assert.strictEqual(/window\.__(pendingCustOtp|pending2fa|custToken|custAuthHash|loginCaptcha|ephemeralEmailSession)/.test(appSrc), false, 'Auth/OTP state must stay inside private closure, not window');
+  assert.strictEqual(appSrc.includes('gw_utr'), false, 'Manual UTR input must be absent from Checkout');
+  assert.ok(appSrc.includes('_nativeFetch') && appSrc.includes('_GW_VERIFIED_SYM'), 'Client gateway must resist console fetch/function spoofing');
+  assert.ok(appSrc.includes('safeJson') && !/\bfetch\(['"`]\/api\//.test(appSrc), 'All client /api/ calls must use hardened safeFetch');
+
+  const dbSrc = fs.readFileSync(require.resolve('../api/db'), 'utf8');
+  assert.strictEqual(/action\s*===\s*['"]customer_login['"][\s\S]{0,2500}mailError/.test(dbSrc), false, 'Public customer_login must not expose raw mailError');
+  const mailerSrc = fs.readFileSync(require.resolve('../lib/mailer'), 'utf8');
+  assert.strictEqual(/\?ac=adm/.test(mailerSrc), false, 'Admin notification emails must use /admin route instead of ?ac=adm');
+  assert.strictEqual(/ctaHref:\s*['"]#(vr|co)['"]/.test(mailerSrc), false, 'Admin pending reminder email must not contain broken #vr/#co routes');
+  const redirSrc = fs.readFileSync(require.resolve('../redirect.html'), 'utf8');
+  assert.ok(redirSrc.includes('window.location.replace(target)'), 'redirect.html must automatically redirect visitors');
+  const robotsTxt = fs.readFileSync(require.resolve('../robots.txt'), 'utf8');
+  assert.ok(robotsTxt.includes('Disallow: /admin'), 'robots.txt must disallow /admin');
+
+  // Verify NPCI raw-@ UPI QR links never percent-encode '@' to '%40' and manualQr omits am= & tn= to avoid bank P2P limits
+  const pgwMod = require('../lib/paymentGatewayHandler');
+  if (typeof pgwMod._buildUpiAppLinks === 'function') {
+    const sampleLinks = pgwMod._buildUpiAppLinks({ vpa: '9398011913@superyes', firm: 'Gangaya Finance', amt: 1500, orderId: 'GPAY-TEST1', mid: 'm1', custName: 'Raju' });
+    assert.ok(sampleLinks.manualQr.includes('pa=9398011913@superyes') && !sampleLinks.manualQr.includes('%40'), 'UPI QR pa= must keep raw @ (never %40)');
+    assert.ok(!sampleLinks.manualQr.includes('&am=') && !sampleLinks.manualQr.includes('&tn='), 'Default No-Limit manualQr must omit am= & tn= when unverified');
+  }
+
+  // Verify expired signed gateway order is strictly rejected on check_status & submit_payment using a real active member
+  const { computeBorrowerBalancesPaise } = require('../lib/ledgerMath');
+  const admDbRes = createMockRes();
+  await dbHandler({ method: 'GET', headers: { authorization: 'Bearer ' + PASS_HASH }, query: { lite: '1' } }, admDbRes);
+  const admData = admDbRes.body || {};
+  const liveM = (admData.members || []).find((x) => x && !x.arch && !x.blocked && computeBorrowerBalancesPaise(admData, x.id).dueRs > 0);
+  if (liveM) {
+    const liveBal = computeBorrowerBalancesPaise(admData, liveM.id);
+    const liveAmt = pgwApi._getAllowedFixedAmounts(liveBal)[0] || liveBal.dueRs;
+    const expOrdTok = signActionToken({ act: 'gpay_order', orderId: 'GPAY-EXP1', mid: liveM.id, amt: liveAmt, vpa: 'gangaya@upi', expiresAt: Date.now() - 60000 }, 300000);
+    const custExpTok = signActionToken({ act: 'cust_session', mid: liveM.id, phone: liveM.phone, secVer: liveM.secVer || 1 }, 300000);
+    res = createMockRes();
+    await pgwApi({ method: 'POST', headers: { 'x-cust-token': custExpTok }, body: { action: 'check_status', orderId: 'GPAY-EXP1', orderToken: expOrdTok } }, res);
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(res.body.expired, true, 'Expired gateway order check_status must return expired: true');
+    assert.strictEqual(res.body.settled, false, 'Expired gateway order must NEVER settle');
+    assert.strictEqual(res.body.status, 'EXPIRED');
+
+    res = createMockRes();
+    await pgwApi({ method: 'POST', headers: { 'x-cust-token': custExpTok }, body: { action: 'submit_payment', orderId: 'GPAY-EXP1', orderToken: expOrdTok, amt: liveAmt, utr: '123456789012', img: samplePngB64 } }, res);
+    assert.strictEqual(res.statusCode, 410, 'Expired gateway order submit_payment must fail 410');
+  }
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'record_payment', mid: 'p46ii57o', amt: 600, mode: 'cash' } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Unauthenticated record_payment must fail 403');
+  if (liveM) {
+    res = createMockRes();
+    await dbHandler({ method: 'POST', headers: { authorization: 'Bearer ' + PASS_HASH }, body: { action: 'record_payment', mid: liveM.id, amt: 9999999, mode: 'cash' } }, res);
+    assert.strictEqual(res.statusCode, 400, 'Overpayment via record_payment must fail 400');
+  }
+
+  const { buildUpiAppLinks: _unusedBuild } = pgwApi;
+  assert.strictEqual(pgwSrc.includes('tez://upi/pay?'), false, 'Google Pay intent must avoid blocked P2P tez:// scheme when unverified');
+
+  // Verify Option 2 RBAC & expiry checks: unauth / Collector / Borrower blocked from admin_confirm_order; expired order blocked from request_admin_confirm
+  res = createMockRes();
+  await pgwApi({ method: 'POST', headers: {}, body: { action: 'request_admin_confirm', orderId: 'GPAY-ANY' } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Unauthenticated request_admin_confirm must fail 403');
+  const collTok = signActionToken({ act: 'staff_session', role: 'f' }, 60000);
+  res = createMockRes();
+  await pgwApi({ method: 'POST', headers: { 'x-staff-token': collTok }, body: { action: 'admin_confirm_order', orderId: 'GPAY-ANY' } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Collector role must fail 403 on admin_confirm_order');
+  res = createMockRes();
+  await pgwApi({ method: 'POST', headers: { 'x-staff-token': collTok }, body: { action: 'admin_reject_order', orderId: 'GPAY-ANY' } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Collector role must fail 403 on admin_reject_order');
+  if (liveM) {
+    const liveBal2 = computeBorrowerBalancesPaise(admData, liveM.id);
+    const liveAmt2 = pgwApi._getAllowedFixedAmounts(liveBal2)[0] || liveBal2.dueRs;
+    const expOrdTok2 = signActionToken({ act: 'gpay_order', orderId: 'GPAY-EXP2', mid: liveM.id, amt: liveAmt2, vpa: 'gangaya@upi', expiresAt: Date.now() - 60000 }, 300000);
+    const custTok2 = signActionToken({ act: 'cust_session', mid: liveM.id, phone: liveM.phone, secVer: liveM.secVer || 1 }, 300000);
+    res = createMockRes();
+    await pgwApi({ method: 'POST', headers: { 'x-cust-token': custTok2 }, body: { action: 'request_admin_confirm', orderId: 'GPAY-EXP2', orderToken: expOrdTok2 } }, res);
+    assert.strictEqual(res.statusCode, 410, 'Expired order cannot trigger request_admin_confirm (410)');
+  }
+
+  // Public unauthenticated /api/db must never expose backup VPA or bank account numbers
+  res = createMockRes();
+  await dbHandler({ method: 'GET', headers: {}, query: { lite: '1' } }, res);
+  assert.strictEqual(res.body.settings.bankAcc, undefined, 'Public DB response must redact bankAcc');
+  assert.strictEqual(res.body.settings.bankIfsc, undefined, 'Public DB response must redact bankIfsc');
+  assert.strictEqual(res.body.settings.upiId2, undefined, 'Public DB response must redact upiId2');
+
+  res = createMockRes();
+  await pgwApi({ method: 'POST', headers: {}, body: { action: 'gateway_webhook', adminHash: PASS_HASH, orderId: 'nonexistent_order', status: 'FAILED', utr: '123456789012' } }, res);
+  assert.strictEqual(res.statusCode, 404, 'Unknown order webhook must fail 404 even with Admin hash');
+
+  console.log('K. Testing Situational Expired Email Links, Mandatory Server Field Requests & Admin Notice Acknowledgements...');
+  // Expired email portal token returns 410 + situation details (pay) without leaking private fields
+  const expPtPay = signActionToken({ act: 'email_portal', mid: (liveM && liveM.id) || 'm_x', phone: (liveM && liveM.phone) || '9494201305', tab: 'loan', openPay: true, payAmt: 600 }, -60000);
+  res = createMockRes();
+  await portalLinkApi({ method: 'POST', headers: {}, body: { pt: expPtPay } }, res);
+  assert.strictEqual(res.statusCode, 410, 'Expired portal link must return 410');
+  assert.strictEqual(res.body.reasonCode, 'EXPIRED');
+  assert.ok(res.body.situation && res.body.situation.kind === 'pay', 'Expired portal link must report exact situation from HMAC token');
+
+  // Replacement request must reject wrong phone against HMAC payload on server
+  res = createMockRes();
+  await portalLinkApi({ method: 'POST', headers: {}, body: { action: 'request_replacement_link', pt: expPtPay, phone: '9999999999' } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Replacement link with mismatched mobile must fail 403 on server');
+
+  // Expired cust_activate on /api/mail-action returns 410 Expiry Screen with fresh activation form
+  const expActTok = signActionToken({ act: 'cust_activate', mid: 'p46ii57o', phone: '9494201305', email: 'test@example.com' }, -60000);
+  res = createMockRes();
+  await mailAction({ method: 'GET', query: { token: expActTok } }, res);
+  assert.strictEqual(res.statusCode, 410, 'Expired activation link GET /api/mail-action must return 410');
+  assert.ok(String(res.body).includes('Activation Link Expired') && String(res.body).includes('reissue'), 'Expired activation link must offer fresh link request');
+
+  // RBAC & Server-side verification for create_field_request, submit_field_request, send_admin_notice, acknowledge_admin_notice
+  for (const act of ['create_field_request', 'close_field_request', 'send_admin_notice', 'close_admin_notice']) {
+    res = createMockRes();
+    await dbHandler({ method: 'POST', headers: { 'x-staff-token': collTok }, body: { action: act, title: 'T', message: 'M', fields: ['std:email'] } }, res);
+    assert.strictEqual(res.statusCode, 403, `Collector role must be blocked 403 on ${act}`);
+  }
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'submit_field_request', requestId: 'freq_1', values: {} } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Unauthenticated submit_field_request must fail 403');
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'acknowledge_admin_notice', noticeId: 'antc_1', acknowledged: true } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Unauthenticated acknowledge_admin_notice must fail 403');
+
+  if (liveM) {
+    const cTokLive = signActionToken({ act: 'cust_session', mid: liveM.id, phone: liveM.phone, secVer: liveM.secVer || 1 }, 60000);
+    // Reject unticked acknowledge even when authenticated
+    res = createMockRes();
+    await dbHandler({ method: 'POST', headers: { 'x-cust-token': cTokLive }, body: { action: 'acknowledge_admin_notice', noticeId: 'antc_nonexistent', acknowledged: false } }, res);
+    assert.strictEqual(res.statusCode, 400, 'Acknowledge without acknowledged===true must fail 400 server-side');
+
+    // Public DB & scoped borrower must never allow borrower to tamper adminNotices or normal loan repay math
+    const secDbSample = {
+      members: [{ id: 'm1', phone: '9494201305', trustedDevices: [] }],
+      txns: [],
+      reqs: [],
+      bugs: [],
+      adminNotices: [{ id: 'antc_1', targetMode: 'all', requireAck: true, active: true, acknowledgedBy: {} }],
+      fieldRequests: [{ id: 'freq_1', targetMode: 'all', active: true, fields: [], fulfilledBy: {} }]
+    };
+    dbHandler._applyScopedCustomerUpdate(secDbSample, secDbSample.members[0], {
+      reqs: [{ id: 'tamper_req', mid: 'm1', amt: 5000, repay: 100, inst: 1, tenure: 20, by: 'Admin' }],
+      adminNotices: [],
+      fieldRequests: []
+    }, '127.0.0.1');
+    assert.strictEqual(secDbSample.adminNotices.length, 1, 'Borrower write must NOT erase server adminNotices');
+    assert.strictEqual(secDbSample.fieldRequests.length, 1, 'Borrower write must NOT erase server fieldRequests');
+    assert.strictEqual(secDbSample.reqs[0].by, 'Borrower', 'Server must overwrite tampered reqs[].by to Borrower');
+    assert.ok(secDbSample.reqs[0].repay >= 6000, 'Server must recompute repayable strictly using calculateLoanMetricsPaise');
+  }
+
+  console.log('[PASS] Single-use portal links, fixed amounts, true PSP/bank verification guards, situational expiry & server-enforced prompts verified.');
+  console.log('ALL SECURITY & API CONTRACT TESTS PASSED! ✓');
+}
+
+run().catch((err) => {
+  console.error('[SECURITY TEST FAILURE]:', err);
+  process.exit(1);
+});

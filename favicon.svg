@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bgGrad" cx="35%" cy="25%" r="85%">
+      <stop offset="0%" stop-color="#242424"/>
+      <stop offset="55%" stop-color="#121212"/>
+      <stop offset="100%" stop-color="#070707"/>
+    </radialGradient>
+    <linearGradient id="redGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF232E"/>
+      <stop offset="52%" stop-color="#E50914"/>
+      <stop offset="100%" stop-color="#9E050D"/>
+    </linearGradient>
+    <linearGradient id="redShade" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#B80710"/>
+      <stop offset="100%" stop-color="#6B0308"/>
+    </linearGradient>
+    <linearGradient id="goldAccent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E5E5E5"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E50914" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#333333" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#E50914" stop-opacity="0.55"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full Bleed Rounded Backdrop -->
+  <rect width="512" height="512" rx="108" fill="url(#bgGrad)"/>
+  <rect x="14" y="14" width="484" height="484" rx="96" fill="none" stroke="url(#rimGrad)" stroke-width="4"/>
+
+  <!-- Subtle Vault Radial Glow -->
+  <circle cx="256" cy="248" r="168" fill="#E50914" fill-opacity="0.09"/>
+
+  <!-- Bespoke G Monogram Crest (Centered in Maskable Safe Zone 116..396) -->
+  <!-- Subtle shadow spine -->
+  <path d="M168 122 L352 122 L352 174 L218 174 L218 338 L302 338 L302 276 L246 276 L246 232 L354 232 L354 390 L168 390 Z" fill="#000000" fill-opacity="0.45" transform="translate(0, 10)"/>
+
+  <!-- Left vertical pillar & horizontal depth bars -->
+  <path d="M162 120 L214 120 L214 392 L162 392 Z" rx="10" fill="url(#redGrad)"/>
+  <!-- Bottom bar -->
+  <path d="M162 338 L350 338 L350 392 L162 392 Z" fill="url(#redShade)"/>
+  <path d="M214 338 L350 338 L350 384 L214 384 Z" fill="url(#redGrad)"/>
+  <!-- Top crown bar -->
+  <path d="M162 120 L350 120 L350 174 L162 174 Z" fill="url(#redGrad)"/>
+  <!-- Right lower stem -->
+  <path d="M298 242 L350 242 L350 392 L298 392 Z" fill="url(#redGrad)"/>
+
+  <!-- Precision Platinum Crossbar + Rupee Notch Detail -->
+  <rect x="242" y="236" width="108" height="46" rx="8" fill="url(#goldAccent)"/>
+  <rect x="242" y="236" width="108" height="10" rx="5" fill="#FFFFFF" fill-opacity="0.9"/>
+
+  <!-- Clean geometric bevel highlights -->
+  <rect x="162" y="120" width="188" height="5" fill="#FF6B72" fill-opacity="0.45"/>
+</svg>

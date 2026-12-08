@@ -1,0 +1,27 @@
+{
+  "name": "gangaya-finance",
+  "version": "1.5.0",
+  "description": "Enterprise Microfinance & Field Collection PWA (Andhra Pradesh)",
+  "main": "index.html",
+  "scripts": {
+    "start": "node server.js",
+    "test:unit": "node test/suite.js",
+    "test:math": "node test/ledgerMath.test.js",
+    "test:security": "node test/security.test.js",
+    "test:views": "node test/test_views.js",
+    "test:adversarial": "node test/adversarial.test.js",
+    "test": "node test/suite.js && node test/ledgerMath.test.js && node test/security.test.js && node test/test_views.js && node test/adversarial.test.js"
+  },
+  "keywords": [
+    "microfinance",
+    "pwa",
+    "field-collection",
+    "ledger",
+    "andhra-pradesh"
+  ],
+  "author": "Gangaya Finance Engineering",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "nodemailer": "^10.6.3"
+  }
+}

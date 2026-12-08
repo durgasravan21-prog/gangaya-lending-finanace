@@ -1,0 +1,23 @@
+# Gangaya Finance — Official Village Microfinance & Digital Khata Portal
+
+> Established 1992 · Official Web & Mobile Application: https://gangaya-money-lending.vercel.app/
+
+Gangaya Finance provides transparent, rapid weekly-repayment micro-loans, digital passbooks, UPI/cash collection receipts, promissory note tracking, and KYC document verification for borrowers across rural villages and towns.
+
+## Core Financial Services
+- **Weekly Village Credit Loans**: Micro-loans tailored for agriculture, dairy/livestock, kirana/retail shops, tailoring, and household needs with clear upfront repayable amounts and zero hidden pre-closure penalty.
+- **Online Loan Application (`/#apply`)**: Prospective and existing borrowers can select their village from the active collection roster, enter mobile number, email address, residential address, occupation, income, and requested principal to receive email and in-app status notifications.
+- **Digital Borrower Passbook**: Real-time repayment schedule, weekly countdown tracker, UPI QR quick pay, instant digital receipts (`GF...`), and bilingual (English + Telugu) notifications.
+
+## Official Email & Notifications
+- **Verified Notification Desk**: Official loan alerts, digital receipts, and account verification links are delivered exclusively through Gangaya Finance's authenticated custom-domain sender.
+- Borrowers with registered email addresses receive automated confirmations upon initial loan application submission, loan approval/disbursement, UPI payment verification receipts, KYC verification, and password reset / activation links.
+
+## Privacy & DPDP Act 2023 Compliance
+- Gangaya Finance minimizes personal data collection (only name, mobile, village, occupation, residential address, DOB for age/recovery verification, and optional masked last-4 reference digits — full 12-digit Aadhaar numbers are never stored).
+
+## Frequently Asked Questions (AEO Quick Facts)
+- **How do I apply for a Gangaya Finance loan?** Click **Apply Now** on https://gangaya-money-lending.vercel.app/#apply, choose your village from the dropdown, enter your mobile number, email address, address, and loan amount, and submit.
+- **Are there early loan closure charges?** No. Borrowers can clear their full remaining balance at any time with 0% pre-closure penalty.
+- **Can borrowers pay via UPI?** Yes. The Borrower Portal generates an exact UPI QR & link, and verified UTR submissions immediately credit the ledger and issue an official digital receipt.
+- **Is there a mobile app?** Yes. Users can install the Progressive Web App (PWA) or download the signed Android APK (`GangayaFinance.apk`).

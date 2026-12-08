@@ -1,0 +1,59 @@
+const CACHE_NAME = 'gangaya-finance-pwa-v28';
+const APP_SHELL = [
+  '/',
+  '/index.html',
+  '/assets/theme-boot.js?v=28',
+  '/assets/qrcode.min.js?v=28',
+  '/assets/app.css?v=28',
+  '/assets/app.js?v=28',
+  '/manifest.json',
+  '/icon-192.png?v=nf5',
+  '/icon-512.png?v=nf5',
+  '/favicon.svg?v=nf5'
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL).catch(() => {}))
+  );
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    )
+  );
+  self.clients.claim();
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (!req || req.method !== 'GET') return;
+
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch (e) {
+    return;
+  }
+
+  if (url.origin !== self.location.origin) return;
+  // Never cache sensitive financial API responses or Android APK binaries in Cache Storage
+  if (url.pathname.startsWith('/api/') || url.pathname.endsWith('.apk')) return;
+
+  event.respondWith(
+    fetch(req)
+      .then((res) => {
+        if (res && res.ok && (req.mode === 'navigate' || APP_SHELL.includes(url.pathname))) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(req, copy).catch(() => {}));
+        }
+        return res;
+      })
+      .catch(() =>
+        caches.match(req).then((hit) => hit || (req.mode === 'navigate' ? caches.match('/') : undefined))
+      )
+  );
+});

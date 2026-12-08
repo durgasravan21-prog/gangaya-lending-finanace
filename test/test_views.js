@@ -1,0 +1,405 @@
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+
+const qrCode = fs.readFileSync(path.join(__dirname, '..', 'assets/qrcode.min.js'), 'utf8');
+const code = fs.readFileSync(path.join(__dirname, '..', 'assets/app.js'), 'utf8');
+
+let lastModalEl = { innerHTML: '', value: '', open: false, style: {}, showModal() { this.open = true; }, close() { this.open = false; }, setAttribute: () => {}, addEventListener: () => {} };
+const _mockEls = {};
+const getMockEl = (sel) => {
+  if (sel === '#dlg') return lastModalEl;
+  if (!_mockEls[sel]) _mockEls[sel] = { innerHTML: '<svg></svg>', textContent: '', value: '', className: '', style: {}, showModal: () => {}, close: () => {}, setAttribute: () => {}, removeAttribute: () => {} };
+  return _mockEls[sel];
+};
+const context = {
+  console,
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  document: {
+    querySelector: getMockEl,
+    querySelectorAll: () => [],
+    createElement: () => ({ style: {}, appendChild: () => {}, remove: () => {}, setAttribute: () => {} }),
+    body: { appendChild: () => {}, remove: () => {} },
+    documentElement: { dataset: {} }
+  },
+  window: {
+    matchMedia: () => ({ matches: false }),
+    addEventListener: () => {},
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+  },
+  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  location: { hash: '', search: '?ac=adm' },
+  navigator: { userAgent: 'node' },
+  AudioContext: class {
+    createOscillator() { return { connect: () => {}, frequency: { value: 0 }, start: () => {}, stop: () => {} }; }
+    createGain() { return { connect: () => {}, gain: { setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} } }; }
+  },
+  crypto: { subtle: { digest: async () => new Uint8Array([1, 2, 3]) } },
+  TextEncoder: global.TextEncoder,
+  Uint8Array: global.Uint8Array,
+  setTimeout: () => {},
+  clearTimeout: () => {},
+  setInterval: () => {},
+  clearInterval: () => {},
+  Date: global.Date
+};
+context.__GF_TEST_HOOK__ = (bridge) => {
+  Object.defineProperty(context, 'S', { get: () => bridge.S, set: (v) => { bridge.S = v; }, enumerable: true, configurable: true });
+  Object.defineProperty(context, 'U', { get: () => bridge.U, set: (v) => { bridge.U = v; }, enumerable: true, configurable: true });
+  Object.defineProperty(context, 'tab', { get: () => bridge.tab, set: (v) => { bridge.tab = v; }, enumerable: true, configurable: true });
+  Object.assign(context, {
+    staff: bridge.staff,
+    client: bridge.client,
+    passkey: bridge.passkey,
+    login: bridge.login,
+    openApplicationForm: bridge.openApplicationForm,
+    mergeUnique: bridge.mergeUnique,
+    dedupeApplicationsClient: bridge.dedupeApplicationsClient,
+    writeBootLoginCache: bridge.writeBootLoginCache,
+    renderGatewaySuccessModal: bridge.renderGatewaySuccessModal,
+    expireGatewayCheckout: bridge.expireGatewayCheckout,
+    openPendingFieldRequestModal: bridge.openPendingFieldRequestModal,
+    openPendingAdminNoticeModal: bridge.openPendingAdminNoticeModal,
+    renderLinkExpiryView: bridge.renderLinkExpiryView
+  });
+};
+
+vm.createContext(context);
+vm.runInContext(qrCode, context);
+vm.runInContext(code, context);
+
+vm.runInContext(`
+  S.members = [
+    { id: 'p46ii57o', name: 'Adeep', vid: 'mc9oizeu', phone: '9494201305' },
+    { id: '2dumvpew', name: 'dinesh', vid: 'ld2shnzh', phone: '6300000079' }
+  ];
+  S.villages = [
+    { id: 'mc9oizeu', te: 'guntur', day: 'Sunday', name: 'guntur' },
+    { id: 'ld2shnzh', te: 'vijaywada', day: 'Sunday', name: 'vijaywada' }
+  ];
+  S.txns = [
+    { d: '2026-11-21', by: 'Admin', id: 'f8yqdgth', ts: 1795256515681, amt: 10000, mid: '2dumvpew', inst: 600, type: 'loan', repay: 12600 }
+  ];
+  S.reqs = [
+    { id: 'f0it1ct9', status: 'waiting', amt: 20000, mid: 'p46ii57o', waitTill: '2026-11-29', waitNote: 'Adjusting money' }
+  ];
+  U = { role: 'a', owner: true, phone: '9000000000' };
+`, context);
+
+const tabs = ['fa', 'lg', 'nl', 'rm', 'nt', 'mb', 'ac', 'rc', 'pn', 'su', 'bg', 'st', 'lk'];
+tabs.forEach((t) => {
+  vm.runInContext(`tab = '${t}'; outHtml = staff();`, context);
+  assert.ok(context.outHtml && context.outHtml.length > 500, `Admin tab '${t}' rendered too short`);
+  console.log(`[PASS] Admin tab '${t}' rendered cleanly (${context.outHtml.length} chars).`);
+});
+vm.runInContext(`tab = 'fa'; outHtml = staff();`, context);
+assert.strictEqual(context.outHtml.includes('Publish Notice to All'), false, 'Home/Collect tab must NOT duplicate Publish Notice quick panel');
+assert.strictEqual(context.outHtml.includes('Admin Action Center & Daily Workflow'), false, 'Home/Collect tab must NOT duplicate multi-section quick panels');
+vm.runInContext(`tab = 'nt'; outHtml = staff();`, context);
+assert.ok(context.outHtml.includes('pub_title'), 'Publish & Email tab must render announcement publisher');
+vm.runInContext(`window.ntSubTab = 'email'; outHtml = staff();`, context);
+assert.ok(
+  context.outHtml.includes('nt_vid') && context.outHtml.includes('nt_mode') && context.outHtml.includes('sendBroadcastEmails') &&
+  context.outHtml.includes('nt_f_bal') && context.outHtml.includes('nt_f_paid') && context.outHtml.includes('nt_f_prin') &&
+  context.outHtml.includes('nt_f_inst') && context.outHtml.includes('nt_f_vil') && context.outHtml.includes('nt_f_note'),
+  'Email & Notices tab must render village, group filters, and per-field balance checkboxes'
+);
+vm.runInContext(`window.ntSubTab = 'fields'; outHtml = staff();`, context);
+assert.ok(context.outHtml.includes('openCustomFieldsManager'), 'Custom Fields sub-tab must render');
+
+// Verify custom fields + announcements rendering in Client Portal & Application Form
+vm.runInContext(`
+  S.customFields = [{ id: 'fld_test1', label: 'Ration Card', te: 'రేషన్ కార్డు', type: 'text', required: false, active: true }];
+  S.announcements = [{ id: 'ann_1', title: 'Sankranti Notice', message: 'Office closed', category: 'NOTICE', tone: 'urgent', vid: 'all', showPublic: true, pinned: true, active: true, ts: Date.now() }];
+`, context);
+vm.runInContext(`openApplicationForm('2dumvpew');`, context);
+assert.ok(lastModalEl.innerHTML.includes('cf_fld_test1'), 'Dynamic custom field must render inside Application Form');
+vm.runInContext(`U = { role: 'c', phone: '9494201305' }; window.cTab = 'loan'; outHtml = client();`, context);
+assert.strictEqual(context.outHtml.includes('Sankranti Notice'), false, 'Notices/announcements must live in Messaging & Notices tab, not Loan home');
+vm.runInContext(`U = { role: 'c', phone: '9494201305' }; window.cTab = 'helpdesk'; outHtml = client();`, context);
+assert.ok(context.outHtml.includes('Sankranti Notice'), 'Published announcement must render inside Messaging & Notices tab');
+assert.strictEqual(context.outHtml.includes('KYC Verification'), false, 'KYC upload must live in Agreement & KYC tab, not duplicated in Messaging');
+vm.runInContext(`U = { role: 'c', phone: '9494201305' }; window.cTab = 'profile'; outHtml = client();`, context);
+assert.ok(context.outHtml.includes('toggleA11y') && context.outHtml.includes('submitDpdpRequest'), 'Borrower profile must include Elderly Large Text & DPDP self-service');
+console.log('[PASS] Organized Navigation, Publisher, Custom Fields, A11y & DPDP verified.');
+
+const clientTabs = ['loan', 'passbook', 'agreement', 'helpdesk', 'profile'];
+clientTabs.forEach((t) => {
+  vm.runInContext(`U = { role: 'c', phone: '9494201305' }; window.cTab = '${t}'; outHtml = client();`, context);
+  assert.ok(context.outHtml && context.outHtml.length > 500, `Client tab '${t}' rendered too short`);
+  console.log(`[PASS] Client tab '${t}' rendered cleanly (${context.outHtml.length} chars).`);
+});
+
+// Verify application modal rules: no guarantor fields & hides loan request when loan exists
+vm.runInContext(`openApplicationForm('2dumvpew');`, context);
+let lastModalHtml = lastModalEl.innerHTML;
+assert.strictEqual(lastModalHtml.includes('ap_gname'), false, 'Guarantor name must not appear');
+assert.strictEqual(lastModalHtml.includes('ap_gph'), false, 'Guarantor phone must not appear');
+assert.strictEqual(lastModalHtml.includes('ap_wantloan'), false, 'Existing active loan holder must NOT see new loan request section');
+assert.strictEqual(lastModalHtml.includes('Active / Pending Loan Detected'), true, 'Existing active loan notice must appear');
+assert.strictEqual(lastModalHtml.includes('ap_vid'), true, 'Village dropdown must appear');
+vm.runInContext(`mem('2dumvpew').appSubmitted = true; openApplicationForm('2dumvpew');`, context);
+assert.strictEqual(lastModalEl.innerHTML.includes('id="ap_send_mail"') && !lastModalEl.innerHTML.includes('id="ap_send_mail" checked'), true, 'Field update email opt-in must default to unchecked');
+
+// New applicant (no active loan) SHOULD see loan request option, still no guarantor
+vm.runInContext(`U = { role: null, phone: null }; openApplicationForm('');`, context);
+lastModalHtml = lastModalEl.innerHTML;
+assert.strictEqual(lastModalHtml.includes('ap_gname'), false, 'Guarantor name must not appear for new applicant');
+assert.strictEqual(lastModalHtml.includes('ap_wantloan'), true, 'New applicant should see loan request option');
+assert.strictEqual(lastModalHtml.includes('ap_vid'), true, 'New applicant should see village dropdown');
+assert.strictEqual(lastModalHtml.includes('ap_dob'), true, 'Mandatory DOB input must render in Application form');
+console.log('[PASS] Application form rules (no guarantor, mandatory DOB, loan hidden when loan exists) verified.');
+
+// Verify login boot cache, Payment Agent UI, Evening Report button & Accept/Reject non-revert merge
+vm.runInContext(`
+  writeBootLoginCache({ phone: '9494201305', name: 'Adeep', village: 'Guntur' });
+  U = { role: null, phone: null };
+  outHtml = login();
+`, context);
+assert.ok(context.outHtml.includes('openForgotPassModal'), 'Login screen must expose Reset Password link');
+assert.ok(context.outHtml.includes('loginCacheBar'), 'Login screen must show cached account bar when cached');
+assert.ok(context.outHtml.includes('cap_box_login') && context.outHtml.includes('cap_ans_login'), 'Login screen must render CAPTCHA box');
+vm.runInContext(`pkOut = passkey();`, context);
+assert.ok(context.pkOut.includes('cap_box_pk') && context.pkOut.includes('cap_ans_pk'), 'Staff passkey screen must render CAPTCHA box');
+assert.ok(context.pkOut.includes('goHomeClean(false)'), 'Passkey Borrower Portal button must leave /admin path cleanly');
+assert.strictEqual(code.includes('Staff Login Portal'), false, 'Public 404 screen must not advertise Staff Login Portal');
+assert.strictEqual(code.includes('lData.mailError'), false, 'Borrower OTP modal must not render raw SMTP/Resend mailError');
+
+// Verify Collector route-forcing guard ('f' cannot navigate to Admin-only 'st' tab)
+vm.runInContext(`
+  U = { role: 'f', owner: false };
+  tab = 'fa';
+  go('st');
+  forcedTab = tab;
+`, context);
+assert.strictEqual(context.forcedTab, 'fa', 'Collector must be blocked from route-forcing Admin Settings tab');
+
+vm.runInContext(`
+  U = { role: 'a', owner: true };
+  tab = 'ac'; outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('runPaymentAgentNow'), 'Admin Verify tab must render Payment Verification & Credit Agent panel');
+vm.runInContext(`tab = 'st'; outHtml = staff();`, context);
+assert.ok(context.outHtml.includes('sendEveningReportNow'), 'Admin Settings must render Send Evening Report Today button');
+
+vm.runInContext(`tab = 'rm'; outHtml = staff();`, context);
+assert.ok(context.outHtml.includes('bulkSendReminders') && context.outHtml.includes('runAutoRemindersNow'), 'Admin Reminders tab must render bulk & automated reminder buttons');
+vm.runInContext(`
+  window.remV = 'all';
+  window.remFilter = 'today';
+  bulkSendReminders();
+`, context);
+console.log('[PASS] Admin Reminders view and bulkSendReminders execution verified without isDueDay ReferenceError.');
+
+// Verify Quarterly Urgency Loan card, full proof modal, Admin Priority queue & creative portfolio widgets
+vm.runInContext(`
+  U = { role: 'c', phone: '9494201305' };
+  window.cTab = 'loan';
+  outHtml = client();
+`, context);
+assert.ok(context.outHtml.includes('openUrgencyLoanM') && context.outHtml.includes('printTrustCertificate'), 'Client loan tab must render Quarterly Urgency Loan card & Trust Certificate button');
+vm.runInContext(`openUrgencyLoanM('2dumvpew');`, context);
+assert.ok(
+  lastModalEl.innerHTML.includes('ur_cat') &&
+  lastModalEl.innerHTML.includes('ur_issuer') &&
+  lastModalEl.innerHTML.includes('ur_docref') &&
+  lastModalEl.innerHTML.includes('ur_incdate') &&
+  lastModalEl.innerHTML.includes('ur_needdate') &&
+  lastModalEl.innerHTML.includes('ur_cname') &&
+  lastModalEl.innerHTML.includes('ur_cphone') &&
+  lastModalEl.innerHTML.includes('ur_reason') &&
+  lastModalEl.innerHTML.includes('ur_img1') &&
+  lastModalEl.innerHTML.includes('ur_declare'),
+  'Urgency Loan modal must include every proof field & declaration'
+);
+vm.runInContext(`
+  S.reqs.push({
+    id: 'urg_view_test',
+    mid: '2dumvpew',
+    amt: 5000,
+    repay: 6000,
+    inst: 600,
+    tenure: 10,
+    by: 'Borrower (Urgent)',
+    status: 'pending',
+    d: '2026-12-06',
+    ts: Date.now(),
+    isUrgent: true,
+    kind: 'urgency',
+    quarterKey: '2026-Q4',
+    quarterLabel: 'Q4 2026 (Oct-Dec)',
+    urgency: { category: 'medical', issuer: 'GGH Guntur', docRef: 'OP-99', incidentDate: '2026-12-06', neededBy: '2026-12-07', payoutMode: 'cash_today', contactName: 'Raju', contactPhone: '9876543210', reason: 'Emergency medical hospitalization' }
+  });
+  U = { role: 'a', owner: true };
+  tab = 'nl';
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('URGENT') && context.outHtml.includes('viewUrgencyProof'), 'Admin New Loans queue must highlight URGENT submission & Inspect Proofs button');
+vm.runInContext(`tab = 'fa'; outHtml = staff();`, context);
+assert.ok(context.outHtml.includes("Route Target") || context.outHtml.includes('openQuickJumpM'), 'Collect tab & staff header must render creative route target & Quick Jump');
+vm.runInContext(`tab = 'lg'; outHtml = staff();`, context);
+assert.ok(context.outHtml.includes('Portfolio Health') && context.outHtml.includes('Urgency Used'), 'Ledger tab must render Portfolio Health & Risk Pulse strip');
+vm.runInContext(`openQuickJumpM();`, context);
+assert.ok(lastModalEl.innerHTML.includes('qj_inp'), 'Quick Command Jump modal must render cleanly');
+vm.runInContext(`
+  const targetM = mem('2dumvpew');
+  targetM.dob = '2006-09-09';
+  targetM.occupation = 'Student';
+  targetM.aadhaarLast4 = '4236';
+  targetM.address = 'jonnalagadda,guntur,ap';
+  tab = 'mb';
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('2006-09-09') && context.outHtml.includes('viewCustomerDetailsM'), 'Admin Members tab must show customer DOB and Details & KYC button');
+vm.runInContext(`editMM('2dumvpew');`, context);
+assert.ok(lastModalEl.innerHTML.includes('m_dob') && lastModalEl.innerHTML.includes('2006-09-09'), 'Edit Member modal must expose DOB field');
+vm.runInContext(`
+  S.kyc = S.kyc || {};
+  S.kyc['2dumvpew'] = { status: 'submitted', addr: 'jonnalagadda,guntur,ap', aadhaar: '4236', consent: Date.now() };
+  tab = 'ac';
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('viewCustomerDetailsM') && context.outHtml.includes('kycM') && context.outHtml.includes('2006-09-09'), 'Admin Verify tab must expose Customer Details, DOB & KYC Doc actions');
+
+(async () => {
+  await vm.runInContext(`viewCustomerDetailsM('2dumvpew');`, context);
+  assert.ok(lastModalEl.innerHTML.includes('FULL CUSTOMER DOSSIER') && lastModalEl.innerHTML.includes('2006-09-09') && lastModalEl.innerHTML.includes('4236'), 'Customer Details & KYC modal must show DOB, Aadhaar & KYC records');
+  console.log('[PASS] Customer Dossier, DOB display & Admin KYC Records verified.');
+
+  // Verify Custom GangayaPay Direct UPI Gateway UI, UPI Apps, Success Receipt Screen & Admin Verify visibility
+  vm.runInContext(`
+    U = { role: 'c', phone: '6300000079' };
+    window.cTab = 'loan';
+    outHtml = client();
+  `, context);
+  assert.ok(context.outHtml.includes('openGatewayM') && context.outHtml.includes('Locked Payable Amount') && !context.outHtml.includes('id="pa"'), 'Borrower loan portal must render non-editable locked amount & GangayaPay CTA');
+  await vm.runInContext(`openGatewayM('2dumvpew', 600);`, context);
+  assert.ok(
+    lastModalEl.innerHTML.includes('gw_locked_amt') &&
+    lastModalEl.innerHTML.includes('data-locked-amt="600"') &&
+    lastModalEl.innerHTML.includes('checkGatewayStatus') &&
+    lastModalEl.innerHTML.includes('gw_notify_paid_btn') &&
+    lastModalEl.innerHTML.includes('gw_mode_bar') &&
+    lastModalEl.innerHTML.includes('switchGatewayQrMode') &&
+    lastModalEl.innerHTML.includes('gw_verify_btn') &&
+    lastModalEl.innerHTML.includes('gw_qr_box') &&
+    lastModalEl.innerHTML.includes('gw_timeout_box') &&
+    lastModalEl.innerHTML.includes('gw_refresh_btn') &&
+    lastModalEl.innerHTML.includes('gw_copy_amt_btn') &&
+    lastModalEl.innerHTML.includes('gw_copy_vpa_btn') &&
+    !lastModalEl.innerHTML.includes('%40') &&
+    !lastModalEl.innerHTML.includes('tez://upi/pay') &&
+    !lastModalEl.innerHTML.includes('&amp;tr=GPAY-') &&
+    !lastModalEl.innerHTML.includes('gw_utr') &&
+    !lastModalEl.innerHTML.includes('gw_img') &&
+    !lastModalEl.innerHTML.includes('gw_manual_fallback') &&
+    lastModalEl.innerHTML.includes('PhonePe') &&
+    lastModalEl.innerHTML.includes('Google Pay') &&
+    lastModalEl.innerHTML.includes('Paytm') &&
+    lastModalEl.innerHTML.includes('BHIM UPI'),
+    'GangayaPay checkout modal must include Option 2 Notify Admin button, No-Limit QR mode toggle, Copy VPA/Amt buttons, raw @ VPA, zero UTR/screenshot fields, and timeout box'
+  );
+  assert.strictEqual(context.window._gwQrMode, 'manual', 'Unverified VPA Checkout must default to No-Limit Scan QR mode');
+  // Test switching to No-Limit Manual QR mode (strips pre-filled am= to prevent bank limit errors)
+  vm.runInContext(`switchGatewayQrMode('manual');`, context);
+  assert.strictEqual(String(getMockEl('#gw_launch_lnk').href || '').includes('&am=') || false, false, 'Manual QR mode must avoid forced pre-filled am=');
+  // 30-Yr QA Test: Verify closure-private state (window.__gwOrder / window.__lastGwSuccess not exposed) & Expiry QR vanish
+  assert.strictEqual(vm.runInContext(`typeof window.__gwOrder === 'undefined' && typeof window.__lastGwSuccess === 'undefined'`, context), true, 'Gateway state must be hidden inside closure, not mutable on window');
+  vm.runInContext(`expireGatewayCheckout();`, context);
+  assert.strictEqual(getMockEl('#gw_qr_box').innerHTML, '', 'Expired QR code must vanish completely');
+  assert.strictEqual(getMockEl('#gw_qr_box').style.display, 'none', 'Expired QR box must be hidden');
+  assert.strictEqual(getMockEl('#gw_timeout_box').style.display, 'block', 'Timeout prompt must become visible after expiry');
+  assert.strictEqual(getMockEl('#gw_timer').textContent, 'Timed Out', 'Timer badge must read Timed Out after expiry');
+  console.log('[PASS] Zero-UTR Gateway Checkout, Closure Privacy & Timeout Vanish UI verified.');
+  vm.runInContext(`
+    renderGatewaySuccessModal({
+      submissionReceiptNo: 'GPRC-20261206-TEST',
+      orderId: 'GPAY-TEST99',
+      gatewayApp: 'PhonePe',
+      utr: '432109876543',
+      vpa: 'gangaya@upi',
+      memberName: 'Adeep',
+      phone: '9494201305',
+      amt: 500,
+      estimatedDueAfter: 1500
+    });
+    S.proofs.push({ id: 'pf_gw_v1', mid: '2dumvpew', amt: 500, utr: '', noUtrMode: true, d: '2026-12-06', status: 'pending', gatewayApp: 'PhonePe', gatewayOrderId: 'GPAY-TEST99' });
+    U = { role: 'a', owner: true };
+    tab = 'ac';
+    outHtml = staff();
+  `, context);
+  assert.ok(lastModalEl.innerHTML.includes('GPRC-20261206-TEST') && lastModalEl.innerHTML.includes('printGatewayReceipt'), 'Success confirmation screen must display submission receipt & PDF print button');
+  assert.ok(context.outHtml.includes('PhonePe · GangayaPay') && context.outHtml.includes('confirmGatewayOrderAdmin') && context.outHtml.includes('ZERO-UTR DIRECT UPI'), 'Admin Verify tab must show 1-tap Bank Confirm CTA and zero-UTR GangayaPay badge');
+  vm.runInContext(`tab = 'st'; outHtml = staff();`, context);
+  assert.ok(context.outHtml.includes('toggleCustomerOtpSetting') && typeof context.resendCustomerLoginOtp === 'function' && typeof context.resendAdmin2faCode === 'function', 'Admin settings must expose Borrower Login OTP toggle and client must export OTP resend helpers');
+  console.log('[PASS] Custom GangayaPay UPI Gateway, Success Screen & Admin Gateway Receipt verified.');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+console.log('[PASS] Quarterly Urgency UI, Proof Packet Modal, Priority Queue & Creative Features verified.');
+
+vm.runInContext(`
+  const localSettled = [{ id: 'pf_t1', status: 'verified', ts: 1000, updatedAt: 5000 }];
+  const staleRemote = [{ id: 'pf_t1', status: 'pending', ts: 1000 }];
+  window.__mergedProofTest = mergeUnique(localSettled, staleRemote);
+  window.__dedupedAppsTest = dedupeApplicationsClient([
+    { id: 'GFAPP1', phone: '9494201305', name: 'Adeep', ts: 100 },
+    { id: 'GFAPP2', phone: '9494201305', name: 'Adeep', email: 'm@example.com', ts: 200 }
+  ]);
+`, context);
+assert.strictEqual(context.window.__mergedProofTest[0].status, 'verified', 'Settled verified proof must NOT revert to stale remote pending');
+assert.strictEqual(context.window.__dedupedAppsTest.length, 1, 'Client application dedupe must collapse duplicate phone rows');
+console.log('[PASS] Login cache, Password reset, Agent/Evening Report UI & Non-reverting merge verified.');
+
+// Verify Mandatory Locked Field Request Modal, Mandatory Admin Notice Acknowledge Modal & Situational Expiry Screen
+vm.runInContext(`
+  U = { role: 'c', phone: '9494201305' };
+  openPendingFieldRequestModal({
+    id: 'freq_t1',
+    title: 'Update Ration Card',
+    reason: 'Verification needed',
+    fields: [{ key: 'custom:fld_test1', customId: 'fld_test1', label: 'Ration Card', te: 'రేషన్ కార్డు', type: 'text', required: true }]
+  });
+`, context);
+assert.strictEqual(lastModalEl.open, true, 'Pending field request must open blocking modal');
+assert.strictEqual(lastModalEl.innerHTML.includes('Cancel'), false, 'Mandatory field request modal must NOT have Cancel button');
+assert.ok(lastModalEl.innerHTML.includes('submitPendingFieldRequest'), 'Mandatory field request modal must bind submitPendingFieldRequest');
+vm.runInContext(`closeM();`, context);
+assert.strictEqual(lastModalEl.open, true, 'Unforced closeM() must NOT dismiss locked field request modal');
+vm.runInContext(`closeM(true);`, context);
+assert.strictEqual(lastModalEl.open, false, 'Forced closeM(true) after server confirmation closes modal');
+
+vm.runInContext(`
+  openPendingAdminNoticeModal({
+    id: 'antc_t1',
+    title: 'Schedule Update',
+    message: 'Sunday collection moved to 9 AM',
+    tone: 'warn',
+    createdAt: Date.now()
+  });
+`, context);
+assert.strictEqual(lastModalEl.open, true, 'Admin direct notice must open blocking acknowledge modal');
+assert.ok(lastModalEl.innerHTML.includes('adm_ntc_ack_chk') && lastModalEl.innerHTML.includes('submitAdminNoticeAck'), 'Admin notice modal must require Acknowledge tick');
+vm.runInContext(`closeM();`, context);
+assert.strictEqual(lastModalEl.open, true, 'Unforced closeM() must NOT dismiss locked Admin notice modal before server ack');
+vm.runInContext(`closeM(true);`, context);
+
+vm.runInContext(`
+  renderLinkExpiryView({ mode: 'portal', reasonCode: 'ALREADY_USED', situation: { kind: 'pay', payAmt: 600, maskedEmail: 'a***@gmail.com', needsDobCheck: false }, ptTok: 'tok123' });
+`, context);
+assert.ok(getMockEl('#app').innerHTML.includes('re_link_ph') && getMockEl('#app').innerHTML.includes('submitReplacementLinkRequest') && getMockEl('#app').innerHTML.includes('600'), 'Situational expiry view must show payment amount context & replacement request form');
+
+vm.runInContext(`
+  U = { role: 'a', owner: true };
+  tab = 'su';
+  window.suM = null;
+  window.suQ = '';
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('Adeep') && context.outHtml.includes('dinesh') && context.outHtml.includes('su_q'), 'Support tab must list ALL active customers with search so Admin can start a message with anyone');
+
+console.log('[PASS] Blocking Field Request popup, Admin Acknowledge popup, Support Customer Directory & Situational Expiry view verified.');
+console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

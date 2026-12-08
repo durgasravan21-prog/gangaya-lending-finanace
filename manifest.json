@@ -1,0 +1,59 @@
+{
+  "id": "/",
+  "name": "Gangaya Finance",
+  "short_name": "Gangaya",
+  "description": "Private Village Credit, Field Collections, Passbook & Promissory Ledger",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "background_color": "#141414",
+  "theme_color": "#E50914",
+  "prefer_related_applications": false,
+  "related_applications": [
+    {
+      "platform": "webapp",
+      "url": "https://gangaya-money-lending.vercel.app/manifest.json"
+    },
+    {
+      "platform": "play",
+      "id": "in.gangayafinance.app"
+    }
+  ],
+  "categories": ["finance", "business"],
+  "icons": [
+    {
+      "src": "/icon-192.png?v=nf5",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png?v=nf5",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.svg?v=nf5",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Borrower Login",
+      "short_name": "Borrower",
+      "url": "/",
+      "icons": [{ "src": "/icon-192.png?v=nf5", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Admin & Collector Portal",
+      "short_name": "Staff",
+      "url": "/admin",
+      "icons": [{ "src": "/icon-192.png?v=nf5", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

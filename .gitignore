@@ -1,0 +1,9 @@
+node_modules
+.vercel
+.env
+.env.*
+data/
+android-app/build
+android-app/gangaya-debug.jks
+*.apk.idsig
+*.log

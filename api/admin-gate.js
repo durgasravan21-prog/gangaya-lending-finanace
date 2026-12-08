@@ -1,0 +1,344 @@
+// Server-Side RBAC Staff Authentication, 2FA OTP, Logout Revocation & Admin IP Gate
+const crypto = require('crypto');
+const { loadDb, saveDb, normalizeIp, isLocalhostIp, clientIpOf, reqMeta, appendAuditLog } = require('../lib/store');
+const {
+  PASS_HASH, COLLECTOR_PASS_HASH, DEFAULT_ADMIN_EMAIL,
+  safeEqual, isValidAdminHash, isAdminRequest, parseJsonBody,
+  setApiHeaders, parseCookies, setHttpOnlySessionCookie, clearHttpOnlySessionCookie,
+  checkRateLimitAsync, verifyTurnstileToken, hashPasswordSha256, hashPasswordScrypt, verifyStoredPassword
+} = require('../lib/security');
+const { signActionToken, verifyActionToken, notifyAdminEvent, sendAdmin2faCodeEmail } = require('../lib/mailer');
+const { getStaffSession, issueLoginCaptcha, verifyLoginCaptcha, touchSessionActivity } = require('../lib/session');
+const { z } = require('../lib/validate');
+const { captureException } = require('../lib/monitor');
+
+function isIpAllowed(db, ip) {
+  const settings = (db && db.settings) || {};
+  if (settings.adminIpLock === false) return true;
+  if (isLocalhostIp(ip)) return true;
+  const list = Array.isArray(settings.allowedAdminIps) ? settings.allowedAdminIps.map(normalizeIp).filter(Boolean) : [];
+  if (!list.length) return true;
+  return list.includes(normalizeIp(ip));
+}
+
+function verifyStaffCredential(role, rawPasskey, passHashIn, db) {
+  const sha = passHashIn ? String(passHashIn).trim() : (rawPasskey ? hashPasswordSha256(rawPasskey) : '');
+  if (role === 'a') {
+    return Boolean(sha && isValidAdminHash(sha));
+  }
+  // Collector role: check custom Collector passhash first (scrypt or SHA-256), then env var, then fallback only if unset
+  const dbColHash = db && db.settings && String(db.settings.collectorPassHash || '').trim();
+  if (dbColHash) {
+    return verifyStoredPassword(rawPasskey || '', sha, dbColHash);
+  }
+  if (COLLECTOR_PASS_HASH) {
+    return Boolean(sha && safeEqual(sha, COLLECTOR_PASS_HASH));
+  }
+  return Boolean(sha && isValidAdminHash(sha));
+}
+
+const verifyPasskeySchema = z.object({
+  action: z.string(),
+  role: z.enum(['a', 'f']).default('a'),
+  passkey: z.string().max(128).optional(),
+  passHash: z.string().max(128).optional(),
+  turnstileToken: z.string().max(4096).optional()
+}, { passthrough: true });
+
+module.exports = async (req, res) => {
+  setApiHeaders(res, 'GET, POST, OPTIONS', req);
+
+  if (req.method === 'OPTIONS') return res.status(200).end();
+
+  const callerIp = clientIpOf(req);
+  try {
+    const db = await loadDb();
+    const allowed = isIpAllowed(db, callerIp);
+    const lockEnabled = !(db.settings && db.settings.adminIpLock === false);
+
+    if (req.method === 'GET') {
+      const q = req.query || {};
+      if (q.captcha === '1') {
+        const cap = issueLoginCaptcha();
+        return res.status(200).json(Object.assign({ ok: true }, cap));
+      }
+      const sess = getStaffSession(req, null, db);
+      const revealIps = allowed && sess.ok && sess.role === 'a';
+      return res.status(200).json({
+        ok: true,
+        ip: callerIp || '127.0.0.1',
+        allowed,
+        lockEnabled,
+        authenticatedRole: sess.ok ? sess.role : null,
+        hasDedicatedCollectorKey: Boolean((db.settings && db.settings.collectorPassHash) || COLLECTOR_PASS_HASH),
+        admin2faEnabled: Boolean(db.settings && db.settings.admin2faEnabled),
+        customerOtpEnabled: !(db.settings && db.settings.customerOtpEnabled === false),
+        allowedIps: revealIps ? (db.settings.allowedAdminIps || []) : undefined
+      });
+    }
+
+    if (req.method === 'POST') {
+      const parsed = parseJsonBody(req);
+      if (!parsed.ok) return res.status(parsed.status).json({ ok: false, error: parsed.error });
+      const body = parsed.body;
+      const act = String(body.action || '').trim();
+
+      if (act === 'logout') {
+        const h = (req && req.headers) || {};
+        const cookies = parseCookies(req);
+        const tokens = [cookies.gf_staff_sess, h['x-staff-token'], body.staffToken]
+          .map((x) => String(x || '').trim())
+          .filter(Boolean);
+        let dirty = false;
+        for (const st of tokens) {
+          const v = verifyActionToken(st);
+          if (v.ok && v.data && v.data.nonce) {
+            db.revokedNonces = Array.isArray(db.revokedNonces) ? db.revokedNonces : [];
+            if (!db.revokedNonces.includes(v.data.nonce)) {
+              db.revokedNonces.unshift(v.data.nonce);
+              dirty = true;
+            }
+          }
+        }
+        if (dirty) {
+          db.revokedNonces = db.revokedNonces.slice(0, 500);
+          await saveDb(db);
+        }
+        clearHttpOnlySessionCookie(res, 'gf_staff_sess', req);
+        return res.status(200).json({ ok: true, loggedOut: true });
+      }
+
+      if (act === 'request_ip_email') {
+        const rl = await checkRateLimitAsync(`ip_email:${callerIp || 'local'}`, 5, 10 * 60 * 1000);
+        if (!rl.allowed) {
+          res.setHeader('Retry-After', String(rl.retryAfterSec));
+          return res.status(429).json({ ok: false, error: `Too many approval requests. Try again in ${rl.retryAfterSec}s.` });
+        }
+        const meta = reqMeta(req);
+        const sent = await notifyAdminEvent('ip_authorize_request', {
+          ip: callerIp || 'unknown',
+          ua: meta.uaRaw,
+          city: meta.city,
+          region: meta.region,
+          country: meta.country
+        }, db, { force: true });
+        await saveDb(db);
+        return res.status(200).json(Object.assign({ ok: Boolean(sent.ok), ip: callerIp }, sent));
+      }
+
+      if (act === 'verify_passkey') {
+        const rl = await checkRateLimitAsync(`passkey:${callerIp || 'local'}`, 15, 5 * 60 * 1000);
+        if (!rl.allowed) {
+          res.setHeader('Retry-After', String(rl.retryAfterSec));
+          return res.status(429).json({ ok: false, error: `Too many passkey attempts. Wait ${rl.retryAfterSec}s.` });
+        }
+        const vBody = verifyPasskeySchema.safeParse(body);
+        if (!vBody.ok) return res.status(400).json({ ok: false, error: vBody.error });
+
+        const tsSecret = String(process.env.TURNSTILE_SECRET_KEY || '').trim();
+        const capChk = tsSecret
+          ? await verifyTurnstileToken(vBody.data.turnstileToken, callerIp)
+          : verifyLoginCaptcha(body.captchaToken, body.captchaAnswer, db);
+        if (!capChk.ok) {
+          return res.status(403).json({ ok: false, error: capChk.error, captchaError: true });
+        }
+
+        const role = vBody.data.role === 'f' ? 'f' : 'a';
+        const credOk = verifyStaffCredential(role, vBody.data.passkey || '', vBody.data.passHash || '', db);
+        if (!credOk) {
+          return res.status(403).json({ ok: false, error: 'Incorrect passkey', ip: callerIp, allowed });
+        }
+        if (role === 'a' && !allowed) {
+          return res.status(403).json({ ok: false, ipBlocked: true, ip: callerIp, error: 'Admin login blocked from unauthorized IP' });
+        }
+
+        // Admin Email 2FA challenge when enabled
+        if (role === 'a' && db.settings && db.settings.admin2faEnabled) {
+          const code = String(crypto.randomInt(100000, 1000000));
+          const challengeId = '2fa_' + crypto.randomBytes(8).toString('hex');
+          db.pending2fa = Array.isArray(db.pending2fa) ? db.pending2fa : [];
+          db.pending2fa = db.pending2fa.filter((c) => c && c.exp > Date.now()).slice(-10);
+          db.pending2fa.push({
+            id: challengeId,
+            codeHash: hashPasswordSha256(code),
+            ip: callerIp,
+            tries: 0,
+            lastSentAt: Date.now(),
+            exp: Date.now() + 10 * 60 * 1000
+          });
+          await saveDb(db);
+          const to = (db.settings.adminEmail || DEFAULT_ADMIN_EMAIL).trim();
+          const mailRes = await sendAdmin2faCodeEmail(to, code, reqMeta(req), db).catch((err) => ({ ok: false, code: 'MAIL_EXCEPTION', error: (err && err.message) || 'Mail send error' }));
+          await saveDb(db);
+          const maskedEmail = to.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
+          return res.status(200).json({
+            ok: true,
+            requires2fa: true,
+            challengeId,
+            maskedEmail,
+            emailSent: Boolean(mailRes && mailRes.ok),
+            mailError: (mailRes && !mailRes.ok) ? String(mailRes.error || mailRes.reason || 'Email delivery failed') : '',
+            mailCode: (mailRes && mailRes.code) || '',
+            mailProvider: (mailRes && mailRes.provider) || '',
+            ip: callerIp,
+            allowed
+          });
+        }
+
+        const staffToken = signActionToken({ act: 'staff_session', role, ip: callerIp }, 12 * 3600 * 1000);
+        touchSessionActivity(db, staffToken);
+        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, 12 * 3600, req);
+        appendAuditLog(db, { actor: role === 'f' ? 'collector' : 'admin', ip: callerIp, action: 'staff_login', details: `Verified ${role === 'f' ? 'Collector' : 'Admin'} passkey` });
+        await saveDb(db);
+        return res.status(200).json({ ok: true, ip: callerIp, allowed, staffToken, role });
+      }
+
+      if (act === 'resend_2fa') {
+        const rl = await checkRateLimitAsync(`resend_2fa:${callerIp || 'local'}`, 8, 5 * 60 * 1000);
+        if (!rl.allowed) {
+          res.setHeader('Retry-After', String(rl.retryAfterSec));
+          return res.status(429).json({ ok: false, error: `Too many resend attempts. Wait ${rl.retryAfterSec}s.` });
+        }
+        const challengeId = String(body.challengeId || body.challengeToken || '').trim();
+        db.pending2fa = Array.isArray(db.pending2fa) ? db.pending2fa : [];
+        const idx = db.pending2fa.findIndex((c) => c && c.id === challengeId);
+        if (idx === -1) return res.status(400).json({ ok: false, error: '2FA challenge not found or expired' });
+        const ch = db.pending2fa[idx];
+        if (Date.now() > Number(ch.exp || 0)) {
+          db.pending2fa.splice(idx, 1);
+          await saveDb(db);
+          return res.status(400).json({ ok: false, error: '2FA code expired. Please sign in again.' });
+        }
+        if (Number(ch.tries || 0) >= 5) {
+          db.pending2fa.splice(idx, 1);
+          await saveDb(db);
+          return res.status(429).json({ ok: false, error: 'Too many invalid 2FA attempts. Sign in again.' });
+        }
+        const elapsed = Date.now() - Number(ch.lastSentAt || 0);
+        if (elapsed < 15000) {
+          const waitSec = Math.max(1, Math.ceil((15000 - elapsed) / 1000));
+          return res.status(429).json({ ok: false, error: `Please wait ${waitSec}s before resending 2FA code.` });
+        }
+        const code = String(crypto.randomInt(100000, 1000000));
+        ch.codeHash = hashPasswordSha256(code);
+        ch.lastSentAt = Date.now();
+        ch.exp = Date.now() + 10 * 60 * 1000;
+        await saveDb(db);
+        const to = ((db.settings && db.settings.adminEmail) || DEFAULT_ADMIN_EMAIL).trim();
+        const mailRes = await sendAdmin2faCodeEmail(to, code, reqMeta(req), db).catch((err) => ({ ok: false, code: 'MAIL_EXCEPTION', error: (err && err.message) || 'Mail send error' }));
+        await saveDb(db);
+        const maskedEmail = to.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
+        return res.status(200).json({
+          ok: true,
+          challengeId,
+          maskedEmail,
+          emailSent: Boolean(mailRes && mailRes.ok),
+          mailError: (mailRes && !mailRes.ok) ? String(mailRes.error || mailRes.reason || 'Email delivery failed') : '',
+          mailCode: (mailRes && mailRes.code) || '',
+          mailProvider: (mailRes && mailRes.provider) || ''
+        });
+      }
+
+      if (act === 'verify_2fa') {
+        const challengeId = String(body.challengeId || body.challengeToken || '').trim();
+        const code = String(body.code || '').trim();
+        db.pending2fa = Array.isArray(db.pending2fa) ? db.pending2fa : [];
+        const idx = db.pending2fa.findIndex((c) => c && c.id === challengeId);
+        if (idx === -1) return res.status(400).json({ ok: false, error: '2FA challenge not found or expired' });
+        const ch = db.pending2fa[idx];
+        if (Date.now() > Number(ch.exp || 0)) {
+          db.pending2fa.splice(idx, 1);
+          await saveDb(db);
+          return res.status(400).json({ ok: false, error: '2FA code expired. Please sign in again.' });
+        }
+        if (Number(ch.tries || 0) >= 5) {
+          db.pending2fa.splice(idx, 1);
+          await saveDb(db);
+          return res.status(429).json({ ok: false, error: 'Too many invalid 2FA attempts. Sign in again.' });
+        }
+        if (!safeEqual(hashPasswordSha256(code), ch.codeHash)) {
+          ch.tries = Number(ch.tries || 0) + 1;
+          await saveDb(db);
+          return res.status(403).json({ ok: false, error: 'Invalid 2FA verification code' });
+        }
+        db.pending2fa.splice(idx, 1);
+        const staffToken = signActionToken({ act: 'staff_session', role: 'a', ip: callerIp }, 12 * 3600 * 1000);
+        touchSessionActivity(db, staffToken);
+        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, 12 * 3600, req);
+        appendAuditLog(db, { actor: 'admin', ip: callerIp, action: 'staff_login_2fa', details: 'Verified Admin passkey + 2FA' });
+        await saveDb(db);
+        return res.status(200).json({ ok: true, ip: callerIp, allowed, staffToken, role: 'a' });
+      }
+
+      // Admin-only management actions below (Collectors blocked 403)
+      const sess = getStaffSession(req, body, db);
+      if (!sess.ok || sess.role !== 'a' || !allowed) {
+        return res.status(403).json({ ok: false, error: 'Unauthorized IP or Admin credentials required', ip: callerIp, allowed });
+      }
+
+      db.settings = db.settings || {};
+      db.settings.allowedAdminIps = Array.isArray(db.settings.allowedAdminIps) ? db.settings.allowedAdminIps : [];
+
+      if (act === 'set_collector_passkey') {
+        const pass = String(body.collectorPasskey || body.passkey || '').trim();
+        if (pass.length < 6 || pass.length > 64) {
+          return res.status(400).json({ ok: false, error: 'Collector passkey must be 6-64 characters long' });
+        }
+        db.settings.collectorPassHash = hashPasswordScrypt(pass);
+        appendAuditLog(db, { actor: 'admin', ip: callerIp, action: 'collector_key_rotated', details: 'Updated separate Collector passkey' });
+        await saveDb(db);
+        return res.status(200).json({ ok: true, hasDedicatedCollectorKey: true });
+      }
+
+      if (act === 'toggle_2fa') {
+        db.settings.admin2faEnabled = Boolean(body.enabled);
+        appendAuditLog(db, { actor: 'admin', ip: callerIp, action: 'toggle_2fa', details: `enabled=${db.settings.admin2faEnabled}` });
+        await saveDb(db);
+        return res.status(200).json({ ok: true, admin2faEnabled: db.settings.admin2faEnabled });
+      }
+
+      if (act === 'toggle_customer_otp') {
+        db.settings.customerOtpEnabled = Boolean(body.enabled);
+        appendAuditLog(db, { actor: 'admin', ip: callerIp, action: 'toggle_customer_otp', details: `enabled=${db.settings.customerOtpEnabled}` });
+        await saveDb(db);
+        return res.status(200).json({ ok: true, customerOtpEnabled: db.settings.customerOtpEnabled });
+      }
+
+      if (act === 'add_ip') {
+        const target = normalizeIp(body.ip || callerIp);
+        if (!target || target.length < 3 || !/^[a-fA-F0-9:.]+$/.test(target)) {
+          return res.status(400).json({ ok: false, error: 'Enter a valid IPv4 or IPv6 address' });
+        }
+        if (!db.settings.allowedAdminIps.includes(target)) {
+          db.settings.allowedAdminIps.push(target);
+          await saveDb(db);
+        }
+        return res.status(200).json({ ok: true, ip: callerIp, allowedIps: db.settings.allowedAdminIps, lockEnabled: db.settings.adminIpLock !== false });
+      }
+
+      if (act === 'remove_ip') {
+        const target = normalizeIp(body.ip);
+        const remaining = db.settings.allowedAdminIps.filter((x) => normalizeIp(x) !== target);
+        if (remaining.length === 0) {
+          return res.status(400).json({ ok: false, error: 'Cannot remove the last authorized IP while IP lock is enabled.' });
+        }
+        db.settings.allowedAdminIps = remaining;
+        await saveDb(db);
+        return res.status(200).json({ ok: true, ip: callerIp, allowedIps: db.settings.allowedAdminIps, lockEnabled: db.settings.adminIpLock !== false });
+      }
+
+      if (act === 'toggle_lock') {
+        db.settings.adminIpLock = Boolean(body.enabled);
+        await saveDb(db);
+        return res.status(200).json({ ok: true, ip: callerIp, allowedIps: db.settings.allowedAdminIps, lockEnabled: db.settings.adminIpLock !== false });
+      }
+
+      return res.status(400).json({ ok: false, error: 'Unknown admin-gate action' });
+    }
+
+    return res.status(405).json({ error: 'Method not allowed' });
+  } catch (err) {
+    await captureException(err, { route: '/api/admin-gate', ip: callerIp });
+    return res.status(500).json({ ok: false, error: 'Internal server error' });
+  }
+};

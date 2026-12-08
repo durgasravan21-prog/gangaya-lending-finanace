@@ -1,0 +1,154 @@
+// Local Development & Preview Server for Gangaya Finance
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const url = require('url');
+
+const PORT = process.env.PORT || 3000;
+const PUBLIC_DIR = path.resolve(__dirname);
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
+
+const PUBLIC_FILES = new Set([
+  '/index.html',
+  '/redirect.html',
+  '/manifest.json',
+  '/sw.js',
+  '/robots.txt',
+  '/sitemap.xml',
+  '/llms.txt',
+  '/favicon.svg',
+  '/favicon.ico',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/GangayaFinance.apk'
+]);
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.apk': 'application/vnd.android.package-archive'
+};
+
+function parseBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+        return;
+      }
+      body += chunk;
+    });
+    req.on('end', () => {
+      if (req.headers['content-type']?.includes('application/json')) {
+        try {
+          resolve(body ? JSON.parse(body) : {});
+        } catch (e) {
+          reject(new Error('Invalid JSON'));
+        }
+      } else {
+        resolve(body);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const parsedUrl = url.parse(req.url, true);
+  let pathname = parsedUrl.pathname || '/';
+
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+
+  if (req.method === 'OPTIONS') {
+    res.statusCode = 200;
+    return res.end();
+  }
+
+  if (pathname === '/.well-known/assetlinks.json') {
+    pathname = '/api/assetlinks';
+  }
+
+  if (pathname.startsWith('/api/')) {
+    const apiName = pathname.slice(5).split('?')[0];
+    if (!/^[a-zA-Z0-9_-]+$/.test(apiName)) {
+      res.statusCode = 400;
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(JSON.stringify({ error: 'Invalid API endpoint name' }));
+    }
+    const apiFile = path.resolve(PUBLIC_DIR, 'api', `${apiName}.js`);
+    if (!apiFile.startsWith(path.resolve(PUBLIC_DIR, 'api') + path.sep) || !fs.existsSync(apiFile)) {
+      res.statusCode = 404;
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(JSON.stringify({ error: 'Endpoint not found' }));
+    }
+
+    try {
+      const handler = require(apiFile);
+      req.query = parsedUrl.query;
+      req.body = await parseBody(req);
+
+      const resHelper = {
+        setHeader: (k, v) => res.setHeader(k, v),
+        status: (code) => {
+          res.statusCode = code;
+          return resHelper;
+        },
+        json: (data) => {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify(data));
+        },
+        send: (data) => {
+          if (!res.getHeader('Content-Type')) res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.end(data);
+        },
+        end: (data) => res.end(data)
+      };
+
+      return await handler(req, resHelper);
+    } catch (err) {
+      res.statusCode = err.message === 'Payload too large' ? 413 : (err.message === 'Invalid JSON' ? 400 : 500);
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(JSON.stringify({ ok: false, error: res.statusCode === 500 ? 'Internal server error' : err.message }));
+    }
+  }
+
+  if (pathname === '/') {
+    pathname = '/index.html';
+  }
+
+  if (PUBLIC_FILES.has(pathname)) {
+    const filePath = path.resolve(PUBLIC_DIR, pathname.slice(1));
+    if (filePath.startsWith(PUBLIC_DIR + path.sep) && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+      const ext = path.extname(filePath).toLowerCase();
+      res.setHeader('Content-Type', MIME_TYPES[ext] || 'application/octet-stream');
+      return fs.createReadStream(filePath).pipe(res);
+    }
+  }
+
+  const indexPath = path.join(PUBLIC_DIR, 'index.html');
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  fs.createReadStream(indexPath).pipe(res);
+});
+
+server.listen(PORT, () => {
+  console.log(`Gangaya Finance server live on http://localhost:${PORT}`);
+});

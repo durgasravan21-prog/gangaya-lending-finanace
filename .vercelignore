@@ -1,0 +1,12 @@
+node_modules
+.git
+.vercel
+.env
+.env.*
+data
+Gangaya Finance.html
+supabase
+test
+android-app
+*.apk.idsig
+*.log

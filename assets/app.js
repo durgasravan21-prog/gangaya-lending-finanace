@@ -1,0 +1,12290 @@
+(function(global){
+'use strict';
+if (typeof window !== 'undefined' && window.__G_MOVED) { throw new Error('Moved to official domain'); }
+/* ---------- core: store, i18n, helpers ---------- */
+const _isRealBrowserDom = (typeof document !== 'undefined' && document && document.nodeType === 9) ||
+  (typeof location !== 'undefined' && location && /^https?:$/i.test(String(location.protocol || '')));
+const _isTestMode = !_isRealBrowserDom && typeof global.__GF_TEST_HOOK__ === 'function';
+const _nativeFetch = (typeof fetch === 'function') ? fetch.bind(global) : null;
+const safeFetch = (url, opts) => {
+  const fn = _isTestMode ? (typeof fetch === 'function' ? fetch : _nativeFetch) : (_nativeFetch || (typeof fetch === 'function' ? fetch : null));
+  if (!fn) return Promise.reject(new Error('Network unavailable'));
+  return fn(url, opts);
+};
+const safeJson = async (res) => { try { return res ? await res.json() : null; } catch (e) { return null; } };
+const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
+let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
+let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
+let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v28';
+let _staffToken = '';
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const safeMediaUrl=u=>{const s=String(u||'').trim();if(/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s))return s;if(/^https:\/\/[^\s"'<>]+$/i.test(s))return esc(s);return '';};
+let lang='en';try{lang=localStorage.getItem('g_lang')||'en'}catch(e){}
+const tr=(e,t)=>lang==='te'?t:e;
+const inr=n=>'₹'+Number(n).toLocaleString('en-IN');
+const ist=()=>new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'});
+const dow=()=>new Date().toLocaleDateString('en-US',{weekday:'long',timeZone:'Asia/Kolkata'});
+const DAYS={Sunday:'ఆదివారం',Monday:'సోమవారం',Tuesday:'మంగళవారం',Wednesday:'బుధవారం',Thursday:'గురువారం',Friday:'శుక్రవారం',Saturday:'శనివారం'};
+const day=d=>tr(d,DAYS[d]);
+const uid=()=>Math.random().toString(36).slice(2,10);
+const emptyDB=()=>({villages:[],members:[],txns:[],proofs:[],notifs:[],locks:{},blocked:{},blockedPhones:{},reqs:[],chats:{},bugs:[],rcpts:[],kyc:{},pnotes:[],applications:[],announcements:[],customFields:[],fieldRequests:[],adminNotices:[],pendingFieldRequests:[],pendingAdminNotices:[],mailLogs:[]});
+let S;try{S=JSON.parse(localStorage.getItem('g_db'))}catch(e){}if(!S)S=emptyDB();
+S.locks=S.locks||{};S.blocked=S.blocked||{};S.blockedPhones=S.blockedPhones||{};S.pnotes=S.pnotes||[];S.applications=S.applications||[];S.announcements=S.announcements||[];S.customFields=S.customFields||[];S.fieldRequests=S.fieldRequests||[];S.adminNotices=S.adminNotices||[];S.pendingFieldRequests=S.pendingFieldRequests||[];S.pendingAdminNotices=S.pendingAdminNotices||[];S.mailLogs=S.mailLogs||[];
+
+// Purge legacy mock data from browser cache
+const fakeIds=['m101','m102','m103','m1','m2','m3','m4','v1','v2','v3'];
+const badTxnIds=['9vlspwej','6h4d74eh','1d0xyz4u'];
+if(S&&S.members){
+  S.members=S.members.filter(m=>!fakeIds.includes(m.id));
+  S.villages=(S.villages||[]).filter(v=>!fakeIds.includes(v.id));
+  S.txns=(S.txns||[]).filter(t=>!fakeIds.includes(t.mid)&&!badTxnIds.includes(t.id));
+  S.proofs=(S.proofs||[]).filter(p=>!fakeIds.includes(p.mid));
+  S.rcpts=(S.rcpts||[]).filter(r=>!fakeIds.includes(r.mid)&&!badTxnIds.includes(r.tid)&&r.amt!==1);
+  S.rcpts.forEach(r=>{if(r.amt===18001)r.amt=18000;});
+  S.notifs=(S.notifs||[]).filter(n=>!fakeIds.includes(n.mid));
+}
+
+// Cloud / Server DB Synchronization
+let syncTimer=null;
+let pendingLockOps=0;
+let lockSyncInFlight=false;
+
+function deviceSummary(){
+  try{
+    const ua=(typeof navigator!=='undefined'&&navigator.userAgent)?navigator.userAgent:'';
+    let os='Device';
+    if(/Android/i.test(ua))os='Android';
+    else if(/iPhone|iPad|iPod/i.test(ua))os='iOS';
+    else if(/Windows/i.test(ua))os='Windows';
+    else if(/Mac/i.test(ua))os='Mac';
+    else if(/Linux/i.test(ua))os='Linux';
+    let br='';
+    if(/Edg\//i.test(ua))br='Edge';
+    else if(/Chrome\//i.test(ua))br='Chrome';
+    else if(/Firefox\//i.test(ua))br='Firefox';
+    else if(/Safari\//i.test(ua))br='Safari';
+    return br?`${os} · ${br}`:os;
+  }catch(e){return 'Device';}
+}
+
+function clientGeoHint(){
+  try{
+    const scr=(typeof screen!=='undefined'&&screen.width&&screen.height)?`${screen.width}x${screen.height}`:'';
+    const tz=(typeof Intl!=='undefined'&&Intl.DateTimeFormat)?(Intl.DateTimeFormat().resolvedOptions().timeZone||''):'';
+    return {screen:scr,tz};
+  }catch(e){return {screen:'',tz:''};}
+}
+
+function recordKnownUser(info){
+  try{
+    if(info&&typeof info==='object')localStorage.setItem('g_last_user',JSON.stringify(Object.assign({ts:Date.now()},info)));
+  }catch(e){}
+}
+
+function getKnownUser(){
+  try{
+    if(typeof U!=='undefined'&&U&&U.phone){
+      const m=(S.members||[]).find(x=>x.phone===U.phone);
+      if(m){const v=vil(m.vid);return {role:'Borrower',name:m.name,te:m.te,phone:m.phone,mid:m.id,village:v?v.name:''};}
+    }
+    if(typeof window!=='undefined'&&window.curPhone&&/^\d{10}$/.test(window.curPhone)){
+      const m=(S.members||[]).find(x=>x.phone===window.curPhone);
+      if(m){const v=vil(m.vid);return {role:'Borrower (Sign-in)',name:m.name,te:m.te,phone:m.phone,mid:m.id,village:v?v.name:''};}
+      return {role:'Typed Mobile',name:'',phone:window.curPhone};
+    }
+    const raw=localStorage.getItem('g_last_user');
+    if(raw)return JSON.parse(raw);
+  }catch(e){}
+  return null;
+}
+
+const getPhoneBlock=p=>{
+  if(!p)return null;
+  if(S.blockedPhones&&S.blockedPhones[p])return S.blockedPhones[p];
+  const m=(S.members||[]).find(x=>x.phone===p&&x.blocked);
+  return m?{ts:Date.now(),name:m.name,reason:tr('Blocked by Administrator','అడ్మిన్ ద్వారా బ్లాక్ చేయబడింది')}:null;
+};
+const isPhoneBlocked=p=>Boolean(getPhoneBlock(p));
+
+function syncSecurityState(data){
+  if(!data||typeof data!=='object'||pendingLockOps>0)return false;
+  const prev=JSON.stringify({l:S.locks||{},b:S.blocked||{},p:S.blockedPhones||{}});
+  const wasLocked=Boolean(S.locks&&typeof dev!=='undefined'&&S.locks[dev]);
+  if(data.locks&&typeof data.locks==='object')S.locks=Object.assign({},data.locks);
+  if(data.blocked&&typeof data.blocked==='object')S.blocked=Object.assign({},data.blocked);
+  if(data.blockedPhones&&typeof data.blockedPhones==='object')S.blockedPhones=Object.assign({},data.blockedPhones);
+  if(Array.isArray(S.members)){
+    S.members.forEach(m=>{if(m&&m.phone)m.blocked=Boolean(S.blockedPhones&&S.blockedPhones[m.phone]);});
+  }
+  try{localStorage.setItem('g_db',JSON.stringify(S))}catch(e){}
+  const next=JSON.stringify({l:S.locks||{},b:S.blocked||{},p:S.blockedPhones||{}});
+  if(typeof U!=='undefined'&&U.role==='c'){
+    const devBlk=typeof dev!=='undefined'&&S.blocked&&S.blocked[dev];
+    const phBlk=isPhoneBlocked(U.phone);
+    if(devBlk||phBlk){
+      if(typeof window!=='undefined'&&phBlk)window.lastBlockedInfo={phone:U.phone,blk:getPhoneBlock(U.phone)};
+      setU({role:null,phone:null});
+      return true;
+    }
+  }
+  if(wasLocked&&typeof dev!=='undefined'&&!(S.locks&&S.locks[dev])){
+    if(typeof fails!=='undefined')fails=0;
+    try{localStorage.removeItem('g_pk_fails')}catch(e){}
+  }
+  return prev!==next;
+}
+
+function getStaffHeaders(extra){
+  const h=Object.assign({},extra||{});
+  if(typeof isStaff==='function'&&isStaff()){
+    if(_staffToken)h['X-Staff-Token']=_staffToken;
+  } else if(typeof U!=='undefined'&&U&&U.role==='c'&&typeof getCustomerToken==='function'){
+    const tok=getCustomerToken();
+    if(tok)h['X-Cust-Token']=tok;
+  }
+  return h;
+}
+
+async function postLockAction(action, payload){
+  if(typeof safeFetch!=='function')return;
+  pendingLockOps++;
+  try{
+    const reqBody = Object.assign({action}, payload||{});
+    const res=await safeFetch('/api/db',{
+      method:'POST',
+      credentials:'same-origin',
+      headers:getStaffHeaders({'Content-Type':'application/json'}),
+      body:JSON.stringify(reqBody)
+    });
+    if(res&&res.ok){
+      const data=await safeJson(res);
+      pendingLockOps=Math.max(0,pendingLockOps-1);
+      const changed=data?syncSecurityState(data):false;
+      if(data&&(data.unlocked||data.blockedDev)){
+        if(typeof fails!=='undefined')fails=0;
+        try{localStorage.removeItem('g_pk_fails')}catch(e){}
+      }
+      if(changed&&typeof safeDraw==='function')safeDraw();
+      return data;
+    }
+  }catch(e){}finally{
+    if(pendingLockOps>0)pendingLockOps=Math.max(0,pendingLockOps-1);
+  }
+}
+
+async function refreshLocks(silent){
+  if(typeof safeFetch!=='function'||lockSyncInFlight)return;
+  lockSyncInFlight=true;
+  try{
+    const res=await safeFetch('/api/db?lite=1', { cache: 'no-store', credentials: 'same-origin', headers: getStaffHeaders() });
+    if(res&&res.ok){
+      const data=await safeJson(res);
+      const wasLocked=Boolean(S.locks&&typeof dev!=='undefined'&&S.locks[dev]);
+      const wasBorrower=(typeof U!=='undefined'&&U.role==='c');
+      const changed=data?syncSecurityState(data):false;
+      const kickedBorrower=wasBorrower&&(typeof U!=='undefined'&&U.role!=='c');
+      if(kickedBorrower||(wasLocked&&typeof dev!=='undefined'&&!(S.locks&&S.locks[dev])&&!(S.blocked&&S.blocked[dev]))){
+        if(!kickedBorrower&&typeof toast==='function')toast(tr('Device unlocked by Admin','అడ్మిన్ పరికరాన్ని అన్‌లాక్ చేశారు'));
+        if(typeof draw==='function')draw();
+      }else if(changed){
+        if(typeof safeDraw==='function')safeDraw();
+      }
+      if(!silent&&typeof toast==='function')toast(tr('Security status refreshed','భద్రతా వివరాలు అప్‌డేట్ అయ్యాయి'));
+    }
+  }catch(e){}finally{
+    lockSyncInFlight=false;
+  }
+}
+
+window.appNet = window.appNet || {
+  online: typeof navigator !== 'undefined' ? (navigator.onLine !== false) : true,
+  booting: false,
+  slow: false,
+  syncing: false,
+  loadError: null,
+  syncPending: false,
+  saveError: null,
+  lastSyncAt: 0,
+  dismissedOffline: false
+};
+window.__initialBootDone = window.__initialBootDone || false;
+window.__appFatalError = window.__appFatalError || null;
+
+function hasPopulatedDB() {
+  return Boolean(S && ((S.members && S.members.length > 0) || (S.villages && S.villages.length > 0) || (S.txns && S.txns.length > 0) || (S.pnotes && S.pnotes.length > 0)));
+}
+function normalizePathname() {
+  try {
+    const raw = (typeof location !== 'undefined' && typeof location.pathname === 'string' && location.pathname) ? location.pathname : '/';
+    return raw.replace(/\/+$/, '') || '/';
+  } catch (e) { return '/'; }
+}
+function isKnownPathname(p) {
+  const lp = String(p || '/').toLowerCase();
+  return lp === '/' || lp === '/index.html' || lp === '/admin' || lp.startsWith('/admin/') || lp === '/apply' || lp === '/privacy' || /^\/(vr-[a-z0-9_-]{3,40}|verify\/[a-z0-9_-]{3,40})$/i.test(lp);
+}
+function goHomeClean(isAdmTarget) {
+  window.__appFatalError = null;
+  if (window.appNet) {
+    window.appNet.loadError = null;
+    window.appNet.booting = false;
+    window.appNet.slow = false;
+  }
+  try {
+    const targetUrl = isAdmTarget ? '/admin#fa' : '/';
+    if (typeof history !== 'undefined' && history.replaceState) history.replaceState(null, '', targetUrl);
+  } catch (e) {}
+  tab = isAdmTarget ? 'fa' : '';
+  if (typeof window !== 'undefined') window.cTab = 'loan';
+  draw();
+}
+function retryCloudSync(manual) {
+  if (typeof window !== 'undefined' && window.appNet) {
+    window.appNet.loadError = null;
+    window.appNet.dismissedOffline = false;
+    window.appNet.online = typeof navigator !== 'undefined' ? (navigator.onLine !== false) : true;
+  }
+  window.__appFatalError = null;
+  if (window.appNet && window.appNet.syncPending) save();
+  if (typeof loadServerDB === 'function') loadServerDB(true);
+  else draw();
+  if (manual && typeof toast === 'function') toast(tr('Checking server connection...', 'సర్వర్ కనెక్షన్ తనిఖీ చేస్తోంది...'));
+}
+function dismissOfflineMode() {
+  if (window.appNet) window.appNet.dismissedOffline = true;
+  window.__appFatalError = null;
+  if (tab === 'offline' || tab === 'error') {
+    tab = '';
+    try { location.hash = ''; } catch (e) {}
+  }
+  draw();
+}
+function renderNetStatusBanner() {
+  const net = (typeof window !== 'undefined' && window.appNet) ? window.appNet : null;
+  if (!net || typeof fetch !== 'function') return '';
+  if (!net.online) {
+    return `<div class="nf-net-banner offline" role="status">
+      <span>● ${tr('OFFLINE MODE · No internet connection. Viewing locally cached records.','ఆఫ్‌లైన్ మోడ్ · ఇంటర్నెట్ లేదు. పరికరంలో నిల్వ ఉన్న వివరాలు చూపబడుతున్నాయి.')}${net.syncPending ? ' · <b>' + tr('Pending changes queued','మార్పులు క్యూలో ఉన్నాయి') + '</b>' : ''}</span>
+      <button class="ghost" onclick="retryCloudSync(true)">⟳ ${tr('Retry','మళ్లీ ప్రయత్నించు')}</button>
+    </div>`;
+  }
+  if (net.slow && (net.booting || net.syncing)) {
+    return `<div class="nf-net-banner slow" role="status">
+      <span><i class="nf-pulse-dot" style="background:var(--warn)"></i>${tr('SLOW NETWORK / LAGGING · Connection is weak; syncing ledger safely in background...','నెట్‌వర్క్ నెమ్మదిగా ఉంది · క్లౌడ్ లెడ్జర్‌తో కనెక్ట్ అవుతోంది...')}</span>
+      <button class="ghost" onclick="retryCloudSync(true)">⟳ ${tr('Retry Sync','మళ్లీ సింక్')}</button>
+    </div>`;
+  }
+  if (net.loadError) {
+    const codeTxt = net.loadError.code ? ` (${esc(net.loadError.code)})` : '';
+    return `<div class="nf-net-banner err" role="alert">
+      <span>! ${tr('CLOUD SYNC ERROR','క్లౌడ్ సింక్ లోపం')}${codeTxt} · ${tr('Could not reach cloud server. Local data is safe.','సర్వర్‌ను చేరుకోలేకపోయాము. లోకల్ డేటా సురక్షితంగా ఉంది.')}</span>
+      <button class="ghost" onclick="retryCloudSync(true)">⟳ ${tr('Retry Sync','మళ్లీ ప్రయత్నించు')}</button>
+    </div>`;
+  }
+  if (net.syncPending) {
+    return `<div class="nf-net-banner slow" role="status">
+      <span><i class="nf-pulse-dot" style="background:var(--warn)"></i>${tr('PENDING CLOUD SYNC · Local changes are waiting to upload.','క్లౌడ్ సింక్ పెండింగ్ · లోకల్ మార్పులు అప్‌లోడ్ కోసం వేచి ఉన్నాయి.')}</span>
+      <button class="ghost" onclick="retryCloudSync(true)">⟳ ${tr('Sync Now','ఇప్పుడే సింక్')}</button>
+    </div>`;
+  }
+  return '';
+}
+
+function getCustomerToken(){
+  try {
+    if (_custToken) return _custToken;
+    if (_ephemeralEmailSession) return '';
+    return (typeof localStorage !== 'undefined' && localStorage.getItem('g_ctok')) || '';
+  } catch (e) { return ''; }
+}
+function setCustomerToken(tok, opts){
+  try {
+    _custToken = tok || '';
+    if (typeof localStorage !== 'undefined') {
+      if (tok && !(opts && opts.ephemeral) && !_ephemeralEmailSession) {
+        localStorage.setItem('g_ctok', tok);
+      } else {
+        localStorage.removeItem('g_ctok');
+      }
+    }
+  } catch (e) {}
+}
+
+function getApiAuthPayload(opts){
+  if(typeof isStaff === 'function' && isStaff()){
+    return { staffToken: _staffToken || '' };
+  }
+  if(typeof U !== 'undefined' && U.role === 'c' && U.phone){
+    const m = (S.members || []).find(x => x && x.phone === U.phone && !x.arch);
+    return {
+      _auth: {
+        role: 'c',
+        phone: U.phone,
+        custToken: getCustomerToken(),
+        passHash: _custAuthHash || (m ? (m.pass || '') : ''),
+        oldPassHash: (opts && opts.oldPassHash) || '',
+        secVer: (U && U.secVer) || (m && m.secVer) || 1
+      }
+    };
+  }
+  return {};
+}
+
+const save=(opts)=>{
+  const nowTs=Date.now();
+  if(typeof window!=='undefined'){
+    window.__lastLocalMutationTs=nowTs;
+    if(window.appNet)window.appNet.syncPending=true;
+  }
+  try{localStorage.setItem('g_db',JSON.stringify(S))}catch(e){setTimeout(()=>toast('Storage full: data could not be saved'),0)}
+  clearTimeout(syncTimer);
+  const delay=(opts&&opts.immediate)?10:400;
+  syncTimer=setTimeout(async()=>{
+    if(typeof fetch!=='function')return;
+    const authPart = getApiAuthPayload(opts);
+    if (!isStaff() && !authPart._auth) return;
+    if(typeof navigator!=='undefined'&&navigator.onLine===false){
+      if(window.appNet){window.appNet.online=false;window.appNet.saveError='offline';}
+      return;
+    }
+    if(typeof window!=='undefined')window.__saveInFlight=true;
+    try{
+      const payload = Object.assign({}, S, authPart);
+      const res=await safeFetch('/api/db',{
+        method:'POST',
+        credentials:'same-origin',
+        headers:getStaffHeaders({'Content-Type':'application/json'}),
+        body:JSON.stringify(payload)
+      });
+      const data = res ? await res.json().catch(() => null) : null;
+      if(res&&res.ok&&data&&data.ok!==false&&data.cloud!==false){
+        if (data && data.custToken) setCustomerToken(data.custToken);
+        if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;window.appNet.online=true;window.appNet.lastSyncAt=Date.now();}
+        if(typeof window!=='undefined')window.__lastLocalMutationTs=Date.now();
+        if(syncSecurityState(data)&&typeof safeDraw==='function')safeDraw();
+        if(opts && typeof opts.onSuccess==='function'){
+          try{ opts.onSuccess(data); }catch(cbErr){}
+        }
+      } else {
+        const errMsg = (data && data.error) || ('HTTP '+(res?res.status:'ERR'));
+        if(window.appNet) window.appNet.saveError = errMsg;
+        if (typeof toast === 'function') toast(tr('Cloud DB sync failed — please check internet & retry', 'డేటాబేస్ సేవ్ కాలేదు — దయచేసి మళ్లీ ప్రయత్నించండి'));
+      }
+    }catch(e){
+      if(window.appNet){
+        window.appNet.saveError=e&&e.message||'Network error';
+        if(typeof navigator!=='undefined'&&navigator.onLine===false)window.appNet.online=false;
+      }
+    } finally {
+      if(typeof window!=='undefined')window.__saveInFlight=false;
+    }
+  },delay);
+};
+
+async function syncAndNotifyAdmin(event, payload) {
+  if (typeof safeFetch !== 'function') return;
+  try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
+  const authPart = getApiAuthPayload();
+  try {
+    clearTimeout(syncTimer);
+    if (isStaff() || authPart._auth) {
+      await safeFetch('/api/db', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(Object.assign({}, S, authPart))
+      });
+      if (window.appNet) { window.appNet.syncPending = false; window.appNet.online = true; window.appNet.lastSyncAt = Date.now(); }
+    }
+  } catch (e) {}
+  try {
+    safeFetch('/api/mail-notify', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ event, payload: payload || {} }, authPart))
+    }).catch(() => {});
+  } catch (e) {}
+}
+
+window.deferredPwaPrompt = null;
+window.pwaInstalled = false;
+window.relatedAppsInstalled = false;
+function isAppInstalled() {
+  try {
+    if (window.pwaInstalled || window.relatedAppsInstalled) return true;
+    if (typeof window.GangayaAndroid !== 'undefined') return true;
+    if (typeof navigator !== 'undefined' && /GangayaFinanceApp/i.test(navigator.userAgent || '')) return true;
+    if (typeof document !== 'undefined' && document.referrer && document.referrer.startsWith('android-app://')) return true;
+    if (typeof window.matchMedia === 'function') {
+      const modes = ['(display-mode: standalone)', '(display-mode: minimal-ui)', '(display-mode: fullscreen)', '(display-mode: window-controls-overlay)'];
+      for (let i = 0; i < modes.length; i++) {
+        if (window.matchMedia(modes[i]).matches) return true;
+      }
+    }
+    if (typeof navigator !== 'undefined' && navigator.standalone === true) return true;
+    if (typeof localStorage !== 'undefined' && localStorage.getItem('g_app_installed') === '1') return true;
+  } catch (e) {}
+  return false;
+}
+function markPhoneAppInstalled(closeModal) {
+  window.pwaInstalled = true;
+  window.deferredPwaPrompt = null;
+  try {
+    localStorage.setItem('g_app_installed', '1');
+    localStorage.setItem('g_notif_on', '1');
+  } catch (e) {}
+  enablePhoneNotifications(true);
+  if (closeModal && typeof closeM === 'function') closeM();
+  if (typeof safeDraw === 'function' && typeof U !== 'undefined') safeDraw();
+}
+if (typeof navigator !== 'undefined' && typeof navigator.getInstalledRelatedApps === 'function') {
+  try {
+    navigator.getInstalledRelatedApps().then((apps) => {
+      if (Array.isArray(apps) && apps.length > 0) {
+        window.relatedAppsInstalled = true;
+        window.pwaInstalled = true;
+        window.deferredPwaPrompt = null;
+        try { localStorage.setItem('g_app_installed', '1'); } catch (e) {}
+        if (typeof safeDraw === 'function' && typeof U !== 'undefined') safeDraw();
+      }
+    }).catch(() => {});
+  } catch (e) {}
+}
+function isNotificationGranted() {
+  try {
+    if (typeof window.GangayaAndroid !== 'undefined' || (typeof navigator !== 'undefined' && /GangayaFinanceApp/i.test(navigator.userAgent || ''))) return true;
+    if (typeof Notification !== 'undefined') return Notification.permission === 'granted';
+  } catch (e) {}
+  return false;
+}
+function areNotificationsOn() {
+  try {
+    if (localStorage.getItem('g_notif_on') === '1' && isNotificationGranted()) return true;
+    return isNotificationGranted();
+  } catch (e) {}
+  return false;
+}
+async function enablePhoneNotifications(silent) {
+  try { localStorage.setItem('g_notif_on', '1'); } catch (e) {}
+  if (S && S.settings) { S.settings.deviceNotifs = true; try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {} }
+  if (typeof window.GangayaAndroid !== 'undefined') {
+    if (!silent && typeof toast === 'function') toast(tr('Phone notifications are ON ✓', 'ఫోన్ నోటిఫికేషన్లు ఆన్‌లో ఉన్నాయి ✓'));
+    if (typeof safeDraw === 'function' && typeof U !== 'undefined') safeDraw();
+    return true;
+  }
+  if (typeof Notification !== 'undefined' && typeof Notification.requestPermission === 'function') {
+    try {
+      const p = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+      if (p === 'granted') {
+        if (!silent) {
+          triggerDeviceNotification('Gangaya Finance', tr('Instant alerts & notifications enabled!', 'తక్షణ నోటిఫికేషన్లు ఆన్ చేయబడ్డాయి!'), 'https://gangaya-money-lending.vercel.app/');
+          if (typeof toast === 'function') toast(tr('Phone notifications enabled ✓', 'ఫోన్ నోటిఫికేషన్లు ఆన్ అయ్యాయి ✓'));
+        }
+        if (typeof safeDraw === 'function' && typeof U !== 'undefined') safeDraw();
+        return true;
+      } else if (!silent && typeof toast === 'function') {
+        toast(tr('Please allow Notifications in your browser/phone settings', 'దయచేసి బ్రౌజర్ సెట్టింగ్స్‌లో నోటిఫికేషన్లు అనుమతించండి'));
+      }
+    } catch (e) {}
+  }
+  return false;
+}
+function triggerDeviceNotification(title, body, targetUrl) {
+  try {
+    if (localStorage.getItem('g_notif_on') === '0') return;
+  } catch (e) {}
+  try {
+    if (typeof window.GangayaAndroid !== 'undefined' && typeof window.GangayaAndroid.notify === 'function') {
+      window.GangayaAndroid.notify(title || 'Gangaya Finance', body || '', targetUrl || 'https://gangaya-money-lending.vercel.app/');
+      return;
+    }
+  } catch (e) {}
+  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try {
+      if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+        navigator.serviceWorker.ready.then((reg) => {
+          if (reg && typeof reg.showNotification === 'function') {
+            reg.showNotification(title || 'Gangaya Finance', { body: body || '', icon: '/icon-192.png?v=nf5', badge: '/icon-192.png?v=nf5', data: { url: targetUrl || '/' } });
+          }
+        }).catch(() => {});
+        return;
+      }
+      new Notification(title || 'Gangaya Finance', { body: body || '', icon: '/icon-192.png?v=nf5' });
+    } catch (e) {}
+  }
+}
+
+window.adminIpGate = window.adminIpGate || {
+  checked: typeof fetch !== 'function',
+  checking: false,
+  allowed: typeof fetch !== 'function',
+  authenticatedRole: typeof fetch !== 'function' ? 'a' : null,
+  ip: '',
+  lockEnabled: true,
+  allowedIps: []
+};
+
+async function checkAdminIpGate(force) {
+  if (typeof safeFetch !== 'function') return;
+  const g = window.adminIpGate;
+  if (g.checking || (g.checked && !force)) return;
+  g.checking = true;
+  try {
+    const res = await safeFetch('/api/admin-gate?t=' + Date.now(), {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: getStaffHeaders()
+    });
+    const data = (res && res.ok) ? await safeJson(res) : null;
+    if (res && res.ok && data) {
+      g.checked = true;
+      g.allowed = Boolean(data.allowed);
+      g.authenticatedRole = data.authenticatedRole || null;
+      g.ip = data.ip || '';
+      g.lockEnabled = data.lockEnabled !== false;
+      g.hasDedicatedCollectorKey = Boolean(data.hasDedicatedCollectorKey);
+      g.admin2faEnabled = Boolean(data.admin2faEnabled);
+      g.customerOtpEnabled = data.customerOtpEnabled !== false;
+      if (Array.isArray(data.allowedIps)) g.allowedIps = data.allowedIps;
+      // Never allow stale client sessionStorage state to bypass server authentication
+      if (!g.authenticatedRole && typeof isStaff === 'function' && isStaff()) {
+        _staffToken = '';
+        setU({ role: null, phone: null });
+        try { sessionStorage.removeItem('g_u'); } catch (e) {}
+        S = emptyDB();
+      }
+    } else {
+      g.checked = true;
+      g.allowed = false;
+      g.authenticatedRole = null;
+    }
+  } catch (e) {
+    g.checked = true;
+    g.authenticatedRole = null;
+  } finally {
+    g.checking = false;
+    if (typeof draw === 'function' && typeof U !== 'undefined') draw();
+  }
+}
+
+async function requestPhoneIpApproval() {
+  if (typeof safeFetch !== 'function') return;
+  toast(tr('Sending IP authorization link to Admin email...', 'అడ్మిన్ ఈమెయిల్‌కు IP ఆమోదం లింక్ పంపుతోంది...'));
+  try {
+    const res = await safeFetch('/api/admin-gate', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'request_ip_email' })
+    });
+    const out = await safeJson(res);
+    if (res && res.ok && out && out.ok) {
+      toast(tr('Approval link sent to Administrator email! Check inbox.', 'అడ్మిన్ ఈమెయిల్‌కు లింక్ పంపబడింది! ఇన్‌బాక్స్ చూడండి.'));
+    } else {
+      toast((out && out.error) || tr('Could not send approval email', 'ఈమెయిల్ పంపలేకపోయాము'));
+    }
+  } catch (e) {
+    toast(tr('Network error sending request', 'నెట్‌వర్క్ లోపం'));
+  }
+}
+
+async function manageAdminIp(action, ipVal, extra) {
+  if (typeof safeFetch !== 'function') return;
+  try {
+    const res = await safeFetch('/api/admin-gate', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action, ip: ipVal || '' }, getApiAuthPayload(), extra || {}))
+    });
+    const out = await safeJson(res);
+    if (res && res.ok && out && out.ok) {
+      window.adminIpGate.allowedIps = out.allowedIps || [];
+      window.adminIpGate.lockEnabled = out.lockEnabled !== false;
+      window.adminIpGate.ip = out.ip || window.adminIpGate.ip;
+      toast(tr('Authorized Admin IPs updated ✓', 'అధీకృత అడ్మిన్ IPలు అప్‌డేట్ అయ్యాయి ✓'));
+      draw();
+    } else {
+      toast((out && out.error) || tr('Failed to update IP list', 'IP అప్‌డేట్ విఫలమైంది'));
+    }
+  } catch (e) {
+    toast(tr('Network error updating IP list', 'నెట్‌వర్క్ లోపం'));
+  }
+}
+if (isAppInstalled()) {
+  window.pwaInstalled = true;
+  try {
+    localStorage.setItem('g_app_installed', '1');
+    if (localStorage.getItem('g_notif_on') === null) localStorage.setItem('g_notif_on', '1');
+  } catch (e) {}
+  enablePhoneNotifications(true);
+}
+if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof location !== 'undefined' && /^https?:/.test(location.protocol || '')) {
+  try { navigator.serviceWorker.register('/sw.js').catch(() => {}); } catch (e) {}
+}
+if (typeof addEventListener === 'function') {
+  addEventListener('beforeinstallprompt', (e) => {
+    try { e.preventDefault(); } catch (x) {}
+    if (isAppInstalled()) { window.deferredPwaPrompt = null; return; }
+    window.deferredPwaPrompt = e;
+    if (typeof safeDraw === 'function' && typeof U !== 'undefined') safeDraw();
+  });
+  addEventListener('appinstalled', () => {
+    window.deferredPwaPrompt = null;
+    window.pwaInstalled = true;
+    try {
+      localStorage.setItem('g_app_installed', '1');
+      localStorage.setItem('g_notif_on', '1');
+    } catch (e) {}
+    enablePhoneNotifications(false);
+    if (typeof toast === 'function') toast(tr('App installed! Notifications turned ON.', 'యాప్ ఇన్‌స్టాల్ అయింది! నోటిఫికేషన్లు ఆన్ చేయబడ్డాయి.'));
+    if (typeof safeDraw === 'function' && typeof U !== 'undefined') safeDraw();
+  });
+}
+
+async function triggerPwaInstall() {
+  const dp = window.deferredPwaPrompt;
+  if (dp && typeof dp.prompt === 'function') {
+    try {
+      await dp.prompt();
+      const ch = await dp.userChoice;
+      window.deferredPwaPrompt = null;
+      if (ch && ch.outcome === 'accepted') {
+        window.pwaInstalled = true;
+        try {
+          localStorage.setItem('g_app_installed', '1');
+          localStorage.setItem('g_notif_on', '1');
+        } catch (e) {}
+        enablePhoneNotifications(false);
+        toast(tr('App added to phone! Notifications enabled.', 'యాప్ జోడించబడింది! నోటిఫికేషన్లు ఆన్ అయ్యాయి.'));
+      }
+      draw();
+      return;
+    } catch (e) {}
+  }
+  openPhoneInstallM();
+}
+
+function openPhoneInstallM() {
+  const hasPrompt = Boolean(window.deferredPwaPrompt);
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+      <h3 style="margin:0">${tr('Install Gangaya Finance Phone App', 'గంగయ్య ఫైనాన్స్ ఫోన్ యాప్ ఇన్‌స్టాల్ చేయండి')}</h3>
+      <p class="mute" style="margin:4px 0 0">${tr('Install as a 1-tap Home Screen App (Android & iPhone) or download the native Android APK.', 'మీ ఫోన్‌లో యాప్‌గా ఇన్‌స్టాల్ చేయండి లేదా Android APK డౌన్‌లోడ్ చేయండి.')}</p>
+    </div>
+    <div style="display:grid;gap:12px">
+      <div style="background:var(--well);border:1px solid var(--line);border-left:4px solid var(--brass);border-radius:6px;padding:14px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <b>1. ${tr('Android Native APK App (.apk)', 'ఆండ్రాయిడ్ APK యాప్ (.apk)')}</b>
+          <span class="chip ok">Android 7+</span>
+        </div>
+        <p class="mute" style="margin:6px 0 10px;font-size:13px">${tr('Direct installable Android app file with full Aadhaar/Xerox upload, UPI app launch, WhatsApp, and offline retry.', 'ఆధార్/జిరాక్స్ అప్‌లోడ్, UPI యాప్ & వాట్సాప్ సపోర్ట్‌తో పూర్తి ఆండ్రాయిడ్ యాప్.')}</p>
+        <a class="btn gold" href="/GangayaFinance.apk" download="GangayaFinance.apk" onclick="markPhoneAppInstalled(true)" style="width:100%">↓ ${tr('Download GangayaFinance.apk (Android App)', 'GangayaFinance.apk డౌన్‌లోడ్ చేయండి')}</a>
+      </div>
+      <div style="background:var(--well);border:1px solid var(--line);border-left:4px solid var(--ok);border-radius:6px;padding:14px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <b>2. ${tr('Add to Phone Home Screen (Instant PWA)', 'హోమ్ స్క్రీన్ యాప్ (Android & iPhone)')}</b>
+          <span class="chip">${tr('Zero Storage', 'ఫోన్ స్పేస్ ఆదా')}</span>
+        </div>
+        <p class="mute" style="margin:6px 0 10px;font-size:13px">
+          ${tr('On Android Chrome: tap Menu (3 dots) -> Add to Home Screen / Install App. On iPhone Safari: tap Share button -> Add to Home Screen.', 'ఆండ్రాయిడ్ క్రోమ్: 3 చుక్కలు -> Add to Home Screen. ఐఫోన్ Safari: Share -> Add to Home Screen.')}
+        </p>
+        ${hasPrompt ? `<button class="gold" style="width:100%" onclick="closeM();triggerPwaInstall()">+ ${tr('Install Home Screen App Now', 'ఇప్పుడే హోమ్ స్క్రీన్‌కు జోడించు')}</button>` : ''}
+      </div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button class="ghost" onclick="markPhoneAppInstalled(true);toast(tr('Install prompt hidden ✓','యాప్ ఇన్‌స్టాల్ బటన్ దాచబడింది ✓'))">${tr('Already Installed ✓', 'ఇన్‌స్టాల్ అయింది ✓')}</button>
+      <button class="ghost grow" onclick="closeM()">${tr('Close', 'మూసివేయి')}</button>
+    </div>
+  `);
+}
+
+function dedupeApplicationsClient(list) {
+  if (!Array.isArray(list)) return [];
+  const byPhone = new Map();
+  const order = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const phoneKey = String(item.phone || '').replace(/\D+/g, '').slice(-10);
+    const key = phoneKey || String(item.id || '');
+    if (!key) continue;
+    if (!byPhone.has(key)) {
+      byPhone.set(key, item);
+      order.push(key);
+    } else {
+      const prev = byPhone.get(key);
+      const prevTs = Math.max(prev.updatedAt || 0, prev.ts || 0);
+      const itemTs = Math.max(item.updatedAt || 0, item.ts || 0);
+      const newer = itemTs >= prevTs ? item : prev;
+      const older = itemTs >= prevTs ? prev : item;
+      const merged = Object.assign({}, older, newer);
+      if (!merged.email && older.email) merged.email = older.email;
+      if ((!merged.amt || Number(merged.amt) <= 0) && Number(older.amt) > 0) merged.amt = older.amt;
+      byPhone.set(key, merged);
+    }
+  }
+  return order.map(k => byPhone.get(k));
+}
+
+function readBootLoginCache() {
+  try {
+    if (typeof window !== 'undefined' && window.__loginCache && typeof window.__loginCache === 'object') {
+      return window.__loginCache;
+    }
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('g_login_cache') : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === 'object') ? parsed : null;
+  } catch (e) { return null; }
+}
+function writeBootLoginCache(info) {
+  try {
+    const prev = readBootLoginCache() || {};
+    const next = Object.assign({}, prev, info || {}, { ts: Date.now() });
+    if (typeof window !== 'undefined') window.__loginCache = next;
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('g_login_cache', JSON.stringify(next));
+    }
+  } catch (e) {}
+}
+function clearBootLoginCache() {
+  try {
+    if (typeof window !== 'undefined') window.__loginCache = null;
+    if (typeof localStorage !== 'undefined' && typeof localStorage.removeItem === 'function') {
+      localStorage.removeItem('g_login_cache');
+    }
+  } catch (e) {}
+  if (typeof window !== 'undefined') window.curPhone = '';
+  toast(tr('Cleared login device cache', 'లాగిన్ క్యాష్ క్లియర్ చేయబడింది'));
+  if (typeof draw === 'function') draw();
+}
+function bootCacheInit() {
+  try {
+    const lc = readBootLoginCache();
+    if (lc && lc.phone && /^\d{10}$/.test(lc.phone) && (typeof window !== 'undefined') && !window.curPhone) {
+      window.curPhone = lc.phone;
+    }
+    if (typeof localStorage !== 'undefined') {
+      const cachedDb = localStorage.getItem('g_db');
+      if (cachedDb) {
+        const p = JSON.parse(cachedDb);
+        if (p && Array.isArray(p.applications)) S.applications = dedupeApplicationsClient(p.applications);
+      }
+    }
+  } catch (e) {}
+}
+bootCacheInit();
+
+function mergeUnique(localArr, remoteArr) {
+  if (!Array.isArray(localArr)) return Array.isArray(remoteArr) ? remoteArr : [];
+  if (!Array.isArray(remoteArr)) return localArr;
+  const map = new Map();
+  for (const item of localArr) {
+    if (item && item.id) map.set(item.id, item);
+  }
+  for (const item of remoteArr) {
+    if (item && item.id) {
+      if (!map.has(item.id)) {
+        map.set(item.id, item);
+      } else {
+        const local = map.get(item.id);
+        const remoteTs = Math.max(item.ts || 0, item.waitSetAt || 0, item.updatedAt || 0);
+        const localTs = Math.max(local.ts || 0, local.waitSetAt || 0, local.updatedAt || 0);
+        const localSettled = local.status && local.status !== 'pending';
+        const remotePending = item.status === 'pending';
+        const allowStatusDowngrade = !(localSettled && remotePending && remoteTs <= localTs);
+        if (allowStatusDowngrade && (remoteTs > localTs || (!localSettled && item.status !== local.status) || item.blocked !== local.blocked)) {
+          map.set(item.id, Object.assign({}, local, item));
+        }
+      }
+    }
+  }
+  return [...map.values()];
+}
+
+async function loadServerDB(manual){
+  if(typeof fetch!=='function')return;
+  if(!manual && typeof window!=='undefined'){
+    if((window.appNet && window.appNet.syncPending) || window.__saveInFlight || (Date.now() - (window.__lastLocalMutationTs || 0) < 3500)){
+      return;
+    }
+  }
+  const net = window.appNet;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    net.online = false;
+    net.booting = false;
+    net.slow = false;
+    net.syncing = false;
+    net.loadError = { code: 'OFFLINE', en: 'Device is offline. Please connect to mobile data or Wi-Fi.', te: 'పరికరం ఆఫ్‌లైన్‌లో ఉంది. దయచేసి ఇంటర్నెట్ ఆన్ చేయండి.' };
+    window.__initialBootDone = true;
+    if (typeof safeDraw === 'function' && typeof U !== 'undefined') safeDraw();
+    return;
+  }
+  net.online = true;
+  net.syncing = true;
+  net.slow = false;
+  net.loadError = null;
+  net.booting = false;
+
+  let lagTimer = null;
+  let abortTimer = null;
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  lagTimer = setTimeout(() => {
+    if (net.syncing) {
+      net.slow = true;
+    }
+  }, 3000);
+  if (ctrl) {
+    abortTimer = setTimeout(() => {
+      try { ctrl.abort(); } catch (e) {}
+    }, 12000);
+  }
+
+  try{
+    const fetchOpts = { cache: 'no-store', credentials: 'same-origin', headers: getStaffHeaders() };
+    if (ctrl) fetchOpts.signal = ctrl.signal;
+    const devQs = (typeof dev !== 'undefined' && dev) ? ('&dev=' + encodeURIComponent(dev)) : '';
+    const roleQs = (typeof U !== 'undefined' && U.role === 'c') ? '&role=c' : '';
+    const res = await safeFetch('/api/db?lite=1&t=' + Date.now() + devQs + roleQs, fetchOpts);
+    clearTimeout(lagTimer);
+    if (abortTimer) clearTimeout(abortTimer);
+    if(!res || !res.ok){
+      throw { status: res ? res.status : 500, message: 'Server returned HTTP ' + (res ? res.status : 'Error') };
+    }
+    const data = await res.json();
+    if (!_isTestMode && typeof window !== 'undefined' && data && data.appVer && data.appVer !== CLIENT_APP_VER && !window.__appReloadScheduled && !window.__saveInFlight && !(net && net.syncPending)) {
+      window.__appReloadScheduled = true;
+      try { if (window.caches) caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k)))).catch(() => {}); } catch (ex) {}
+      if (typeof toast === 'function') toast(tr('New version available · Reloading app...', 'కొత్త వెర్షన్ అందుబాటులో ఉంది · రీలోడ్ అవుతోంది...'));
+      setTimeout(() => { if (typeof hardRefreshApp === 'function') hardRefreshApp(); else if (window.location) window.location.reload(); }, 300);
+      return;
+    }
+    net.online = true;
+    net.syncing = false;
+    net.booting = false;
+    net.slow = false;
+    net.loadError = null;
+    net.lastSyncAt = Date.now();
+    window.__initialBootDone = true;
+
+    const prevAlertSnap = {
+      reqs: (S.reqs || []).filter(r => r.status === 'pending' || r.status === 'waiting').length,
+      proofs: (S.proofs || []).filter(p => p.status === 'pending').length,
+      kyc: Object.values(S.kyc || {}).filter(k => k && k.status === 'submitted' && !k.redo).length,
+      pnotes: (S.pnotes || []).filter(n => (n.status || 'approved') === 'pending_review').length,
+      bugs: (S.bugs || []).filter(b => b.status === 'open').length,
+      unreadClient: (typeof U !== 'undefined' && U.role === 'c') ? (S.notifs || []).filter(n => !n.read).length : 0
+    };
+    const wasBootedBefore = Boolean(window.__firstSyncDone);
+
+    syncSecurityState(data);
+    if (data && data.scope === 'public') {
+      if (typeof fetch === 'function' && typeof U !== 'undefined' && U.role === 'c') {
+        _custSessionVerified = false;
+        setCustomerToken('');
+        setU({ role: null, phone: null });
+        try { sessionStorage.removeItem('g_u'); } catch (e) {}
+        S = emptyDB();
+      }
+      if (Array.isArray(data.villages) && data.villages.length) S.villages = mergeUnique(S.villages || [], data.villages);
+      if (Array.isArray(data.announcements)) S.announcements = data.announcements;
+      if (Array.isArray(data.customFields)) S.customFields = data.customFields;
+      if (data.settings) S.settings = Object.assign({}, S.settings || {}, data.settings);
+      window.__firstSyncDone = true;
+      if (typeof draw === 'function' && typeof U !== 'undefined' && !_ptConsumeInFlight) draw();
+      return;
+    }
+    if(data && Array.isArray(data.members)){
+      if (data.scope === 'customer') {
+        _custSessionVerified = true;
+      } else if (typeof U !== 'undefined' && U.role === 'c') {
+        _custSessionVerified = false;
+        setCustomerToken('');
+        setU({ role: null, phone: null });
+        try { sessionStorage.removeItem('g_u'); } catch (e) {}
+        S = emptyDB();
+        if (typeof safeDraw === 'function') safeDraw();
+        return;
+      }
+      if (data._rev) S._rev = Number(data._rev);
+      const localCount = (S && S.members) ? S.members.length : 0;
+      const remoteCount = data.members.length;
+      const hasRemoteSec = Boolean((data.locks && Object.keys(data.locks).length > 0) || (data.blocked && Object.keys(data.blocked).length > 0) || (data.blockedPhones && Object.keys(data.blockedPhones).length > 0));
+
+      // CRITICAL PROTECTION: Never overwrite a populated local database with an empty server state!
+      if (localCount > 0 && remoteCount === 0 && (typeof isStaff === 'function' && isStaff())) {
+        save(); // Push populated local data to re-hydrate cloud database
+        try{ localStorage.setItem('g_db', JSON.stringify(S)); }catch(e){}
+        if (typeof safeDraw === 'function' && typeof U !== 'undefined') safeDraw();
+        return;
+      }
+
+      // Scoped customer session: replace only self-scoped arrays cleanly without keeping stale other-member records
+      if (data.scope === 'customer') {
+        const selfM = data.members[0];
+        if (selfM && selfM.id) {
+          S.villages = mergeUnique(S.villages || [], data.villages || []);
+          S.members = [selfM];
+          S.txns = data.txns || [];
+          S.rcpts = data.rcpts || [];
+          const prevReqMap = new Map((S.reqs || []).filter(Boolean).map(r => [r.id, r]));
+          S.reqs = (data.reqs || []).map(r => {
+            const old = r && prevReqMap.get(r.id);
+            if (!old) return r;
+            const mR = Object.assign({}, r);
+            if (!mR.urgencyProofImg && old.urgencyProofImg) mR.urgencyProofImg = old.urgencyProofImg;
+            if (!mR.urgencyProofImg2 && old.urgencyProofImg2) mR.urgencyProofImg2 = old.urgencyProofImg2;
+            return mR;
+          });
+          const prevProofMap = new Map((S.proofs || []).filter(Boolean).map(p => [p.id, p]));
+          S.proofs = (data.proofs || []).map(p => {
+            const old = p && prevProofMap.get(p.id);
+            return (old && !p.img && old.img) ? Object.assign({}, p, { img: old.img }) : p;
+          });
+          S.notifs = data.notifs || [];
+          S.kyc = data.kyc || {};
+          S.chats = data.chats || {};
+          S.bugs = data.bugs || [];
+          S.pnotes = data.pnotes || [];
+          if (Array.isArray(data.announcements)) S.announcements = data.announcements;
+          if (Array.isArray(data.customFields)) S.customFields = data.customFields;
+          S.pendingFieldRequests = Array.isArray(data.pendingFieldRequests) ? data.pendingFieldRequests : [];
+          S.pendingAdminNotices = Array.isArray(data.pendingAdminNotices) ? data.pendingAdminNotices : [];
+          if (data.settings) S.settings = Object.assign({}, S.settings || {}, data.settings);
+          try{ localStorage.setItem('g_db', JSON.stringify(S)); }catch(e){}
+        }
+      } else if (remoteCount > 0 || (data.villages && data.villages.length > 0) || hasRemoteSec) {
+        const badTxnIds = ['9vlspwej', '6h4d74eh', '1d0xyz4u'];
+        S.villages = mergeUnique(S.villages || [], data.villages || []);
+        S.members = mergeUnique(S.members || [], data.members || []);
+        S.txns = mergeUnique(S.txns || [], data.txns || []).filter(t => !badTxnIds.includes(t.id));
+        S.rcpts = mergeUnique(S.rcpts || [], data.rcpts || []).filter(r => !badTxnIds.includes(r.tid) && r.amt !== 1);
+        S.rcpts.forEach(r => { if (r.amt === 18001) r.amt = 18000; });
+        const prevReqMapStaff = new Map((S.reqs || []).filter(Boolean).map(r => [r.id, r]));
+        S.reqs = mergeUnique(S.reqs || [], data.reqs || []).map(r => {
+          const old = r && prevReqMapStaff.get(r.id);
+          if (!old) return r;
+          const mR = Object.assign({}, r);
+          if (!mR.urgencyProofImg && old.urgencyProofImg) mR.urgencyProofImg = old.urgencyProofImg;
+          if (!mR.urgencyProofImg2 && old.urgencyProofImg2) mR.urgencyProofImg2 = old.urgencyProofImg2;
+          return mR;
+        });
+        const prevProofMap = new Map((S.proofs || []).filter(Boolean).map(p => [p.id, p]));
+        S.proofs = mergeUnique(S.proofs || [], data.proofs || []).map(p => {
+          const old = p && prevProofMap.get(p.id);
+          return (old && !p.img && old.img) ? Object.assign({}, p, { img: old.img }) : p;
+        });
+        S.notifs = mergeUnique(S.notifs || [], data.notifs || []);
+        S.settings = Object.assign({}, S.settings || {}, data.settings || {});
+        const nextKyc = Object.assign({}, S.kyc || {});
+        if (data.kyc && typeof data.kyc === 'object') {
+          for (const [mid, rk] of Object.entries(data.kyc)) {
+            if (!rk || typeof rk !== 'object') continue;
+            const ok = nextKyc[mid] || {};
+            const merged = Object.assign({}, ok, rk);
+            if (!rk.photo && ok.photo) merged.photo = ok.photo;
+            if (!rk.aadharPhoto && ok.aadharPhoto) merged.aadharPhoto = ok.aadharPhoto;
+            if (!rk.xeroxPhoto && ok.xeroxPhoto) merged.xeroxPhoto = ok.xeroxPhoto;
+            if (!rk.digSign && ok.digSign) merged.digSign = ok.digSign;
+            nextKyc[mid] = merged;
+          }
+        }
+        S.kyc = nextKyc;
+        S.chats = Object.assign({}, S.chats || {}, data.chats || {});
+        S.bugs = mergeUnique(S.bugs || [], data.bugs || []);
+        S.pnotes = mergeUnique(S.pnotes || [], data.pnotes || []);
+        if (Array.isArray(data.applications)) S.applications = dedupeApplicationsClient(mergeUnique(S.applications || [], data.applications));
+        if (Array.isArray(data.announcements)) S.announcements = data.announcements;
+        if (Array.isArray(data.customFields)) S.customFields = data.customFields;
+        if (Array.isArray(data.fieldRequests)) S.fieldRequests = data.fieldRequests;
+        if (Array.isArray(data.adminNotices)) S.adminNotices = data.adminNotices;
+        if (Array.isArray(data.mailLogs)) S.mailLogs = data.mailLogs;
+        if (Array.isArray(data.agentRuns)) S.agentRuns = data.agentRuns;
+        if (data.lastMonthlyReportKey) S.lastMonthlyReportKey = data.lastMonthlyReportKey;
+        if (data.lastEveningReportKey) S.lastEveningReportKey = data.lastEveningReportKey;
+        syncSecurityState(data);
+        try{ localStorage.setItem('g_db', JSON.stringify(S)); }catch(e){}
+      }
+    }
+    window.__firstSyncDone = true;
+    if (wasBootedBefore && typeof triggerDeviceNotification === 'function' && typeof U !== 'undefined') {
+      if (U.role === 'a' || U.role === 'f') {
+        const nr = (S.reqs || []).filter(r => r.status === 'pending' || r.status === 'waiting').length - prevAlertSnap.reqs;
+        const np = (S.proofs || []).filter(p => p.status === 'pending').length - prevAlertSnap.proofs;
+        const nk = Object.values(S.kyc || {}).filter(k => k && k.status === 'submitted' && !k.redo).length - prevAlertSnap.kyc;
+        const npn = (S.pnotes || []).filter(n => (n.status || 'approved') === 'pending_review').length - prevAlertSnap.pnotes;
+        const nb = (S.bugs || []).filter(b => b.status === 'open').length - prevAlertSnap.bugs;
+        const notes = [];
+        if (nr > 0) notes.push(`${nr} new loan request(s)`);
+        if (np > 0) notes.push(`${np} new UPI proof(s)`);
+        if (nk > 0) notes.push(`${nk} KYC/Xerox upload(s)`);
+        if (npn > 0) notes.push(`${npn} Promissory Note(s) for review`);
+        if (nb > 0) notes.push(`${nb} issue report(s)`);
+        if (notes.length) {
+          triggerDeviceNotification('Gangaya Finance · New Alert', notes.join(', '), 'https://gangaya-money-lending.vercel.app/admin#ac');
+        }
+      } else if (U.role === 'c') {
+        const curMem = (S.members || []).find(x => x.phone === U.phone);
+        const curUnread = (S.notifs || []).filter(n => curMem && n.mid === curMem.id && !n.read);
+        if (curUnread.length > prevAlertSnap.unreadClient && curUnread.length > 0) {
+          const latest = curUnread[curUnread.length - 1];
+          triggerDeviceNotification('Gangaya Finance', tr(latest.en, latest.te), 'https://gangaya-money-lending.vercel.app/');
+        }
+      }
+    }
+    if (net.syncPending) save();
+    if (typeof safeDraw === 'function' && typeof U !== 'undefined') safeDraw();
+  }catch(e){
+    clearTimeout(lagTimer);
+    if (abortTimer) clearTimeout(abortTimer);
+    net.syncing = false;
+    net.booting = false;
+    net.slow = false;
+    window.__initialBootDone = true;
+    const isOfflineNow = (typeof navigator !== 'undefined' && navigator.onLine === false) || (e && e.name === 'TypeError' && /fetch|network/i.test(String(e.message || '')));
+    if (isOfflineNow) {
+      net.online = false;
+      net.loadError = { code: 'OFFLINE', en: 'No internet connection. Unable to reach cloud server.', te: 'ఇంటర్నెట్ కనెక్షన్ లేదు. సర్వర్‌ను చేరుకోలేకపోయాము.' };
+    } else if (e && e.name === 'AbortError') {
+      net.loadError = { code: 'TIMEOUT', en: 'Network request timed out due to heavy lag. Please try again.', te: 'నెట్‌వర్క్ నెమ్మదిగా ఉండటం వలన సమయం ముగిసింది. దయచేసి మళ్లీ ప్రయత్నించండి.' };
+    } else {
+      net.loadError = { code: (e && e.status) ? ('HTTP ' + e.status) : 'SYNC_ERR', en: (e && e.message) || 'Failed to load data from server.', te: 'సర్వర్ నుండి వివరాలు లోడ్ చేయడంలో లోపం జరిగింది.' };
+    }
+    if (typeof U !== 'undefined' && U.role === 'c' && !_custSessionVerified) {
+      setCustomerToken('');
+      setU({ role: null, phone: null });
+      try { sessionStorage.removeItem('g_u'); } catch (ex) {}
+    }
+    if (typeof safeDraw === 'function' && typeof U !== 'undefined') safeDraw();
+  }
+}
+if (typeof addEventListener === 'function') {
+  addEventListener('offline', () => {
+    if (window.appNet) {
+      window.appNet.online = false;
+      window.appNet.booting = false;
+      window.appNet.slow = false;
+    }
+    if (typeof toast === 'function') toast(tr('You are offline · Local cache active', 'మీరు ఆఫ్‌లైన్‌లో ఉన్నారు · లోకల్ డేటా చూపబడుతోంది'));
+    if (typeof safeDraw === 'function' && typeof U !== 'undefined') safeDraw();
+  });
+  addEventListener('online', () => {
+    if (window.appNet) {
+      window.appNet.online = true;
+      window.appNet.loadError = null;
+      window.appNet.dismissedOffline = false;
+    }
+    if (typeof toast === 'function') toast(tr('Back online · Syncing with cloud...', 'మళ్లీ ఆన్‌లైన్‌లోకి వచ్చారు · సింక్ అవుతోంది...'));
+    retryCloudSync(false);
+  });
+  addEventListener('error', ev => {
+    if (ev && ev.message && !/Script error|ResizeObserver/i.test(ev.message)) {
+      const canShowDiag = _isTestMode || (typeof isStaff === 'function' && isStaff());
+      window.__appFatalError = {
+        code: 'RUNTIME_ERR',
+        message: canShowDiag ? ev.message : tr('An unexpected display error occurred. Please reload the app.', 'అనుకోని సాంకేతిక లోపం జరిగింది. దయచేసి యాప్ రీలోడ్ చేయండి.'),
+        detail: canShowDiag && ev.filename ? (ev.filename.split('/').pop() + ':' + ev.lineno) : ''
+      };
+      if (typeof draw === 'function' && typeof U !== 'undefined') { try { draw(); } catch (e) {} }
+    }
+  });
+  addEventListener('unhandledrejection', ev => {
+    const r = ev && ev.reason;
+    const msg = r && r.message ? r.message : String(r || '');
+    if (msg && /ReferenceError|TypeError|SyntaxError/i.test(msg)) {
+      const canShowDiag = _isTestMode || (typeof isStaff === 'function' && isStaff());
+      window.__appFatalError = {
+        code: 'ASYNC_ERR',
+        message: canShowDiag ? msg : tr('An unexpected operation error occurred. Please retry.', 'అనుకోని సాంకేతిక లోపం జరిగింది. దయచేసి మళ్లీ ప్రయత్నించండి.')
+      };
+      if (typeof draw === 'function' && typeof U !== 'undefined') { try { draw(); } catch (e) {} }
+    }
+  });
+}
+
+S.settings=S.settings||{upiId:'gangaya@upi',adminPhone:'9000000000',firm:'Gangaya Finance',adminEmail:'',emailAlerts:true,monthlyEmailReport:true};
+if(S.settings.adminEmail===undefined)S.settings.adminEmail='';
+S.reqs=S.reqs||[];S.chats=S.chats||{};S.bugs=S.bugs||[];S.rcpts=S.rcpts||[];S.kyc=S.kyc||{};S.locks=S.locks||{};S.blocked=S.blocked||{};S.blockedPhones=S.blockedPhones||{};S.applications=S.applications||[];S.announcements=S.announcements||[];S.customFields=S.customFields||[];S.mailLogs=S.mailLogs||[];
+const dev=(()=>{try{return localStorage.g_dev||(localStorage.g_dev='d_'+uid())}catch(e){return 'd_'+uid()}})();
+let U={role:null,phone:null};try{U=JSON.parse(sessionStorage.g_u)||U}catch(e){}
+const setU=(u,opts)=>{
+  U=u;
+  try{
+    if((opts&&opts.ephemeral)||(u&&u.ephemeral)||_ephemeralEmailSession){
+      sessionStorage.removeItem('g_u');
+    }else{
+      sessionStorage.g_u=JSON.stringify(u);
+    }
+  }catch(e){}
+};
+const mem=id=>S.members.find(m=>m.id===id),vil=id=>S.villages.find(v=>v.id===id)||{name:'-',te:'-',day:''};
+const vl=v=>v?tr(v.name||'General',v.te||v.name||'సాధారణ'):tr('General','సాధారణ'),nm=m=>m?tr(m.name||'Borrower',m.te||m.name||'సభ్యుడు'):tr('Deleted Member','తొలగించిన సభ్యుడు');
+function loanCycle(m) {
+  if (!m) return { hasLoan: false, isClosed: true, due: 0, totalPaid: 0, allRepay: 0, allAmt: 0, amt: 0, repay: 0, inst: 0, totalInst: 0, paidCount: 0, remInst: 0, activePaid: 0, activeLoan: null };
+  const allTxns = (S.txns || []).filter(t => t.mid === m.id).sort((a,b) => (a.ts||0) - (b.ts||0));
+  const loans = allTxns.filter(t => t.type === 'loan');
+  const allPays = allTxns.filter(t => t.type === 'pay');
+  const allLoanRepay = loans.reduce((s,t) => s + (t.repay || 0), 0);
+  const allLoanAmt = loans.reduce((s,t) => s + (t.amt || 0), 0);
+  const totalPaid = allPays.reduce((s,t) => s + (t.amt || 0), 0);
+  const netDue = Math.max(0, allLoanRepay - totalPaid);
+
+  if (loans.length === 0 || netDue <= 0) {
+    const lastLoan = loans[loans.length - 1] || { amt: 0, repay: 0, inst: 0 };
+    return {
+      hasLoan: loans.length > 0,
+      isClosed: true,
+      due: 0,
+      totalPaid,
+      allRepay: allLoanRepay,
+      allAmt: allLoanAmt,
+      amt: lastLoan.amt || 0,
+      repay: lastLoan.repay || 0,
+      inst: lastLoan.inst || 0,
+      totalInst: 0,
+      paidCount: 0,
+      remInst: 0,
+      activePaid: 0,
+      activeLoan: null
+    };
+  }
+
+  // Active open loan exists
+  const activeLoan = loans[loans.length - 1];
+  const priorLoans = loans.slice(0, loans.length - 1);
+  const priorRepay = priorLoans.reduce((s,t) => s + (t.repay || 0), 0);
+  const activePaid = Math.max(0, totalPaid - priorRepay);
+  
+  const lAmt = activeLoan.amt || 0;
+  const lRepay = activeLoan.repay || lAmt;
+  const lInst = (activeLoan.inst && activeLoan.inst > 0) ? activeLoan.inst : Math.max(1, Math.round(lRepay / 20));
+  const rawTotalInst = Math.ceil(lRepay / lInst);
+  const totalInst = Math.min(52, Math.max(1, rawTotalInst));
+  const paidCount = Math.min(totalInst, Math.floor(activePaid / lInst));
+  const remInst = Math.max(0, Math.ceil(netDue / lInst));
+
+  return {
+    hasLoan: true,
+    isClosed: false,
+    due: netDue,
+    totalPaid,
+    allRepay: allLoanRepay,
+    allAmt: allLoanAmt,
+    amt: lAmt,
+    repay: lRepay,
+    inst: lInst,
+    totalInst,
+    paidCount,
+    remInst,
+    activePaid,
+    activeLoan
+  };
+}
+const loanOf = m => { const c = loanCycle(m); return { amt: c.amt, repay: c.repay, inst: c.inst, allRepay: c.allRepay, allAmt: c.allAmt, isClosed: c.isClosed }; };
+const paidOf = m => S.txns.filter(t => t.mid === (m ? m.id : '') && t.type === 'pay').reduce((a,t) => a + t.amt, 0);
+const due = m => loanCycle(m).due;
+
+const URGENCY_CATS = {
+  medical: { en: 'Medical Emergency', te: 'వైద్య అత్యవసరం' },
+  education: { en: 'Education / Exam Fees', te: 'విద్య / పరీక్ష ఫీజు' },
+  funeral_family: { en: 'Family Bereavement / Crisis', te: 'కుటుంబ అత్యవసర పరిస్థితి' },
+  crop_business: { en: 'Crop / Livelihood Emergency', te: 'పంట / జీవనోపాధి అత్యవసరం' },
+  housing_repair: { en: 'Disaster / Urgent House Repair', te: 'ఇంటి మరమ్మతు అత్యవసరం' }
+};
+
+function getIstQuarterInfo(d) {
+  const ymd = (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.trim())) ? d.trim() : ist();
+  const year = Number(ymd.slice(0, 4)) || new Date().getUTCFullYear();
+  const month = Number(ymd.slice(5, 7)) || 1;
+  const quarter = Math.floor((month - 1) / 3) + 1;
+  const spans = ['', 'Jan-Mar', 'Apr-Jun', 'Jul-Sep', 'Oct-Dec'];
+  const nextQuarter = quarter === 4 ? 1 : quarter + 1;
+  const nextYear = quarter === 4 ? year + 1 : year;
+  const nextMonths = ['', '01', '04', '07', '10'];
+  const nextNames = ['', 'Jan 1', 'Apr 1', 'Jul 1', 'Oct 1'];
+  return {
+    ymd,
+    year,
+    quarter,
+    key: `${year}-Q${quarter}`,
+    label: `Q${quarter} ${year} (${spans[quarter]})`,
+    nextQuarterKey: `${nextYear}-Q${nextQuarter}`,
+    nextQuarterStart: `${nextYear}-${nextMonths[nextQuarter]}-01`,
+    nextQuarterLabel: `Q${nextQuarter} ${nextYear} (${nextNames[nextQuarter]})`
+  };
+}
+
+function getMemberQuarterlyUrgencyStatus(mid, dateStr) {
+  const qInfo = getIstQuarterInfo(dateStr || ist());
+  const allUrg = (S.reqs || []).filter(r => r && r.mid === mid && (r.isUrgent || r.kind === 'urgency')).slice().sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  const curQuarterReqs = allUrg.filter(r => (r.quarterKey || getIstQuarterInfo(r.d).key) === qInfo.key);
+  const usedReq = curQuarterReqs.find(r => r.status !== 'rejected') || null;
+  const activePendReq = curQuarterReqs.find(r => r.status === 'pending' || r.status === 'waiting') || allUrg.find(r => r.status === 'pending' || r.status === 'waiting') || null;
+  const lastRejectedReq = !usedReq ? (curQuarterReqs.find(r => r.status === 'rejected') || null) : null;
+  const m = mem(mid);
+  const blocked = Boolean(!m || m.blocked || isPhoneBlocked(m.phone));
+  return {
+    qInfo,
+    eligible: Boolean(m && !blocked && !usedReq),
+    blocked,
+    usedReq,
+    activePendReq,
+    lastRejectedReq,
+    history: allUrg
+  };
+}
+
+function borrowerTrustScore(m) {
+  if (!m) return { score: 550, tier: 'New Member', closedLoans: 0, totalPays: 0, kycOk: false, limit: 10000, streak: 0, nextTierName: 'Silver', nextTierScore: 620, nextTierLimit: 15000, tierPct: 0 };
+  const txns = (S.txns || []).filter(t => t.mid === m.id).sort((a,b) => (a.ts||0) - (b.ts||0));
+  const loans = txns.filter(t => t.type === 'loan');
+  const pays = txns.filter(t => t.type === 'pay');
+  const totalPaid = pays.reduce((s,t) => s + (t.amt || 0), 0);
+  let cumRepay = 0;
+  let closedLoans = 0;
+  for (const ln of loans) {
+    cumRepay += (ln.repay || ln.amt || 0);
+    if (totalPaid >= cumRepay && cumRepay > 0) closedLoans++;
+  }
+  const cyc = loanCycle(m);
+  const streak = cyc ? cyc.paidCount : pays.length;
+  const kycOk = Boolean(S.kyc && S.kyc[m.id] && S.kyc[m.id].status === 'verified');
+  const isBlk = isPhoneBlocked(m.phone);
+  let score = 550 + Math.min(180, closedLoans * 60) + Math.min(120, pays.length * 6) + (kycOk ? 50 : 0) - (isBlk ? 150 : 0);
+  score = Math.max(300, Math.min(900, score));
+  let tier = tr('Starter', 'ప్రారంభం');
+  let limit = 10000;
+  let nextTierName = tr('Silver', 'సిల్వర్');
+  let nextTierScore = 620;
+  let nextTierLimit = 15000;
+  let prevTierScore = 550;
+  if (score >= 800) {
+    tier = tr('Platinum', 'ప్లాటినం'); limit = 50000;
+    nextTierName = tr('Max Tier Reached', 'అత్యున్నత స్థాయి'); nextTierScore = 900; nextTierLimit = 50000; prevTierScore = 800;
+  } else if (score >= 700) {
+    tier = tr('Gold', 'గోల్డ్'); limit = 30000;
+    nextTierName = tr('Platinum', 'ప్లాటినం'); nextTierScore = 800; nextTierLimit = 50000; prevTierScore = 700;
+  } else if (score >= 620) {
+    tier = tr('Silver', 'సిల్వర్'); limit = 15000;
+    nextTierName = tr('Gold', 'గోల్డ్'); nextTierScore = 700; nextTierLimit = 30000; prevTierScore = 620;
+  }
+  if (isBlk) limit = 0;
+  const tierPct = Math.max(0, Math.min(100, Math.round(((score - prevTierScore) / Math.max(1, nextTierScore - prevTierScore)) * 100)));
+  return { score, tier, closedLoans, totalPays: pays.length, kycOk, limit, streak, nextTierName, nextTierScore, nextTierLimit, tierPct };
+}
+
+function nextCollectionInfo(m) {
+  const v = m ? vil(m.vid) : null;
+  const targetDay = v && v.day ? v.day.trim() : '';
+  const names = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  const idx = names.findIndex(d => d.toLowerCase() === targetDay.toLowerCase());
+  if (idx === -1) return { dateStr: '', label: tr('Weekly Visit','వారపు సందర్శన'), daysLeft: -1, isToday: false };
+  const todayIst = ist();
+  const curName = dow();
+  const curIdx = names.findIndex(d => d.toLowerCase() === curName.toLowerCase());
+  const diff = curIdx === -1 ? 0 : (idx - curIdx + 7) % 7;
+  const base = new Date(todayIst + 'T00:00:00Z');
+  base.setUTCDate(base.getUTCDate() + diff);
+  const dateStr = base.toISOString().slice(0, 10);
+  const shortLabel = base.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' });
+  const label = diff === 0 ? tr('Due Today','ఈ రోజు గడువు') : (diff === 1 ? tr('Tomorrow','రేపు') : `${tr('In','మరో')} ${diff} ${tr('days','రోజుల్లో')}`);
+  return { dateStr, shortLabel, label, daysLeft: diff, isToday: diff === 0 };
+}
+
+function markNotifsRead(mid, silent) {
+  let changed = false;
+  (S.notifs || []).forEach(n => {
+    if (n.mid === mid && !n.read) {
+      n.read = true;
+      n._justViewed = !!silent;
+      changed = true;
+    }
+  });
+  if (changed) {
+    save();
+    if (!silent) toast(tr('All alerts marked as read','అన్ని నోటిఫికేషన్లు చదివినట్లు గుర్తించబడ్డాయి'));
+    draw();
+  }
+}
+
+function openClientHelpdesk(mid) {
+  window.cTab = 'helpdesk';
+  let changed = false;
+  (S.notifs || []).forEach(n => {
+    if (n.mid === mid && !n.read) {
+      n.read = true;
+      n._justViewed = true;
+      changed = true;
+    }
+  });
+  if (changed) save();
+  draw();
+}
+
+function markSupportSeen(mid) {
+  const msgs = (S.chats || {})[mid];
+  if (!msgs || !msgs.length) return false;
+  let changed = false;
+  msgs.forEach(m => { if (m.from === 'm' && !m.seenByAdmin) { m.seenByAdmin = true; changed = true; } });
+  if (changed) save();
+  return changed;
+}
+
+function exportPassbookCSV(mid) {
+  const m = mem(mid);
+  if (!m) return;
+  const rows = ['Date,Type,Mode,UTR,Amount_INR,Running_Due_INR'];
+  let bal = 0;
+  (S.txns || []).filter(t => t.mid === m.id).sort((a,b) => (a.ts||0) - (b.ts||0)).forEach(t => {
+    const isLoan = t.type === 'loan';
+    if (isLoan) bal += (t.repay || t.amt || 0);
+    else bal = Math.max(0, bal - (t.amt || 0));
+    const mode = isLoan ? (t.by || 'Disbursement') : (t.mode || 'cash');
+    rows.push([t.d || '', isLoan ? 'Loan' : 'Repayment', mode, t.utr || '', t.amt || 0, bal].map(x => `"${String(x).replace(/"/g,'""')}"`).join(','));
+  });
+  try {
+    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `Gangaya_Statement_${m.name.replace(/\s+/g,'_')}_${ist()}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast(tr('CSV statement downloaded','CSV స్టేట్‌మెంట్ డౌన్‌లోడ్ అయింది'));
+  } catch (e) {}
+}
+const toast=m=>{const e=document.createElement('div');e.className='toast';e.setAttribute('role','status');e.setAttribute('aria-live','polite');e.textContent=m;document.body.appendChild(e);setTimeout(()=>e.remove(),2400)};
+const copyTextSafe=(txt,msg)=>{const s=String(txt??'');const fb=()=>{try{const ta=document.createElement('textarea');ta.value=s;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();document.execCommand('copy');ta.remove();if(msg)toast(msg);}catch(e){}};try{if(navigator.clipboard&&typeof navigator.clipboard.writeText==='function'){navigator.clipboard.writeText(s).then(()=>{if(msg)toast(msg);}).catch(fb);}else{fb();}}catch(e){fb();}};
+const openM=(h,opts)=>{
+  const d=$('#dlg');
+  if(!d)return;
+  if(!_dlgCancelBound && typeof d.addEventListener==='function'){
+    _dlgCancelBound=true;
+    d.addEventListener('cancel',(ev)=>{if(_modalLocked)ev.preventDefault();});
+  }
+  _modalLocked=Boolean(opts&&opts.locked);
+  d.innerHTML=h;
+  if(!d.open&&typeof d.showModal==='function')d.showModal();
+},closeM=(force)=>{
+  if(_modalLocked && !force)return;
+  _modalLocked=false;
+  _pendingCustOtp=null;
+  _pending2fa=null;
+  const d=$('#dlg');
+  if(d&&d.open&&typeof d.close==='function')d.close();
+};
+function chime(){try{const c=new AudioContext(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);o.frequency.value=880;g.gain.setValueAtTime(.15,c.currentTime);g.gain.exponentialRampToValueAtTime(.001,c.currentTime+.4);o.start();o.stop(c.currentTime+.4)}catch(e){}}
+
+async function hashStr(s){
+  const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(String(s)));
+  return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+
+/* ---------- financial integrity: ONE validator used by every entry point ---------- */
+function chk(m,amt,utr){amt=Number(amt);const d=due(m);
+if(!Number.isInteger(amt)||amt<=0)return tr('Enter a whole amount above ₹0','₹0 కంటే ఎక్కువ పూర్తి మొత్తం నమోదు చేయండి');
+if(d<=0)return tr('Loan already fully cleared','రుణం ఇప్పటికే పూర్తిగా చెల్లించబడింది');
+if(amt>d)return tr('Maximum payable is '+inr(d),'గరిష్ట చెల్లింపు '+inr(d));
+if(utr&&!/^\d{12}$/.test(utr))return tr('UTR must be 12 digits','UTR 12 అంకెలు ఉండాలి');return null}
+function rec(mid,amt,mode,utr,by,opts){const m=mem(mid),e=m?chk(m,amt,utr):'Unknown member';if(e)return e;
+if(!['cash','upi'].includes(mode))return 'Invalid mode';
+const now=Date.now();const t={id:uid(),mid,type:'pay',amt:Number(amt),mode,utr:utr||'',d:ist(),ts:now,updatedAt:now,by,sent:false};S.txns.push(t);const r={id:rid(),tid:t.id,mid,amt:t.amt,mode,utr:t.utr,d:t.d,ts:t.ts,updatedAt:now,by,bal:due(m)};S.rcpts.push(r);if(typeof window!=='undefined')window.__lastRcptId=r.id;
+const mailAfterSync=()=>{if(!(opts&&opts.skipReceiptEmail)&&typeof isStaff==='function'&&isStaff()&&m&&m.email&&typeof notifyCustomerByEmail==='function'){notifyCustomerByEmail(m.id,{badge:'OFFICIAL RECEIPT #' + r.id,title:`Payment Receipt #${r.id} (${inr(t.amt)})`,subject:`[Gangaya Finance] Payment Receipt #${r.id} · ${inr(t.amt)}`,ctaLabel:tr('Verify Receipt Online','రసీదు ఆన్‌లైన్‌లో ధృవీకరించండి'),ctaUrl:`https://gangaya-money-lending.vercel.app/#vr-${r.id}`,pairs:[['Receipt No',r.id],['Borrower',nm(m)],['Amount Credited',inr(t.amt)],['Payment Mode',mode.toUpperCase()],['UTR Reference',utr||'-'],['Remaining Balance',inr(r.bal)],['Date (IST)',t.d]]});}};
+save({immediate:true,onSuccess:mailAfterSync});return null}
+
+
+const getUpiId=()=>(S.settings&&S.settings.upiId)?S.settings.upiId.trim():UPI_ID;
+const getAdminPhone=()=>(S.settings&&S.settings.adminPhone)?S.settings.adminPhone.trim():ADMIN_PHONE;
+
+/* ---------- routing & auth ---------- */
+const MGMT=['fa','lg','nl','rm','nt','mb','ac','rc','pn','su','bg','st','lk'];
+const STAFF_TAB_ALIASES={vr:'ac',co:'fa'};
+const COLLECTOR_TABS=['fa','lg','nl','rm','rc','pn'];
+const ADMIN_ONLY_TABS=['nt','mb','ac','su','bg','st','lk'];
+const CLIENT_TABS=['loan','passbook','agreement','helpdesk','profile'];
+let _custSessionVerified = (typeof fetch !== 'function');
+let tab=location.hash.slice(1)||'',cflt='all',pay=null,remV='all',memV='all',q='';
+const isStaff=()=>U.role==='a'||U.role==='f';
+
+function normalizeTabRoute(t) {
+  const s = String(t || '').trim();
+  if (isStaff() && STAFF_TAB_ALIASES[s]) return STAFF_TAB_ALIASES[s];
+  return s;
+}
+
+function isTabAllowed(t) {
+  t = normalizeTabRoute(t);
+  if (!t || t === 'privacy' || t === 'apply' || t.startsWith('vr-') || t === 'offline' || t === 'ac=adm') return true;
+  if (t === 'error') return isStaff() || _isTestMode;
+  if (MGMT.includes(t)) {
+    if (!isStaff()) return false;
+    if (typeof fetch === 'function' && (!window.adminIpGate || !window.adminIpGate.authenticatedRole)) return false;
+    if (U.role === 'f' && ADMIN_ONLY_TABS.includes(t)) return false;
+    return true;
+  }
+  if (CLIENT_TABS.includes(t)) {
+    if (U.role !== 'c') return false;
+    if (typeof fetch === 'function' && !_custSessionVerified) return false;
+    return true;
+  }
+  return false;
+}
+
+addEventListener('hashchange',()=>{
+  const nextTab = normalizeTabRoute(location.hash.slice(1) || '');
+  if (!isTabAllowed(nextTab)) {
+    try { history.replaceState(null, '', (location.pathname || '/') + (location.search || '')); } catch (e) {}
+    if (isStaff() && U.role === 'f' && ADMIN_ONLY_TABS.includes(nextTab)) {
+      tab = 'fa';
+      toast(tr('Admin permission required for this section', 'ఈ విభాగానికి అడ్మిన్ అనుమతి అవసరం'));
+    } else if (!isStaff() && U.role !== 'c' && (MGMT.includes(nextTab) || nextTab === 'error')) {
+      tab = '';
+    }
+    return draw();
+  }
+  tab = nextTab;
+  if(tab==='lk'&&typeof refreshLocks==='function')refreshLocks(true);
+  draw();
+});
+addEventListener('storage',()=>{try{S=JSON.parse(localStorage.g_db)}catch(e){}safeDraw()});
+const go=t=>{
+  t = normalizeTabRoute(t);
+  if (!isTabAllowed(t)) {
+    if (isStaff() && U.role === 'f' && ADMIN_ONLY_TABS.includes(t)) {
+      toast(tr('Admin permission required for this section', 'ఈ విభాగానికి అడ్మిన్ అనుమతి అవసరం'));
+      t = 'fa';
+    } else {
+      return draw();
+    }
+  }
+  tab=t;
+  if(t==='lk'&&typeof refreshLocks==='function')refreshLocks(true);
+  if(t==='su'){const ids=Object.keys(S.chats||{}).filter(k=>(S.chats[k]||[]).length&&mem(k));const sel=ids.includes(window.suM)?window.suM:ids[0];if(sel){window.suM=sel;markSupportSeen(sel);}}
+  try {
+    const curP = normalizePathname().toLowerCase();
+    if (!isStaff() && (curP === '/privacy' || curP === '/apply' || curP.startsWith('/vr-') || curP.startsWith('/verify/')) && typeof history !== 'undefined' && history.replaceState) {
+      history.replaceState(null, '', '/' + (t ? '#' + t : ''));
+    } else if (location.hash.slice(1) !== t) {
+      location.hash = t;
+    }
+  } catch(e) {}
+  draw();
+};
+const focusLoginPhone=()=>{if(!U.role&&typeof document!=='undefined')document.getElementById('ph')?.focus();};
+const setSearchQ=(v)=>{q=String(v??'');clearTimeout(window.dt);window.dt=setTimeout(()=>{draw();const i=$('input[data-live][placeholder]');if(i){i.focus();try{i.setSelectionRange(q.length,q.length);}catch(e){}}},250);};
+const resetFaFilters=()=>{q='';window.faV='all';window.faFlt='all';draw();};
+const setRemFilter=(v)=>{cflt=v||'all';draw();};
+const setRemVillage=(v)=>{remV=v||'all';draw();};
+const resetRemFilters=()=>{cflt='all';remV='all';draw();};
+const setMemVillage=(v)=>{memV=v||'all';draw();};
+const resetMemFilters=()=>{q='';memV='all';draw();};
+const setPayStep=(step)=>{if(pay){pay.step=step;draw();}};
+const printPromissoryNoteById=(id)=>{const n=(S.pnotes||[]).find(x=>x&&x.id===id);if(n)printPromissoryNoteDoc(n);};
+
+function blockedDeviceView(blk){
+  const bTime=blk&&blk.ts?new Date(blk.ts).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'-';
+  return head(tr('Access Blocked','యాక్సెస్ నిరోధించబడింది'),'')+`
+    <div class="card auth" style="border:1.5px solid var(--bad)">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <span class="chip bad-t">${tr('Device Permanently Blocked','పరికరం శాశ్వతంగా బ్లాక్ చేయబడింది')}</span>
+        <span class="mute" style="font-size:12px">ID: <b>${esc(dev)}</b></span>
+      </div>
+      <h2>${tr('Access Blocked by Administrator','అడ్మిన్ ద్వారా యాక్సెస్ బ్లాక్ చేయబడింది')}</h2>
+      <p class="mute">${tr('This device has been permanently blocked from accessing Gangaya Finance. Contact management directly for assistance.','ఈ పరికరం గంగయ్య ఫైనాన్స్‌ను ఉపయోగించకుండా శాశ్వతంగా బ్లాక్ చేయబడింది. సహాయం కోసం నిర్వహణను సంప్రదించండి.')}</p>
+      <div style="margin-top:12px;padding:10px 12px;border-radius:6px;background:var(--well);border:1px solid var(--line);font-size:13px">
+        <div><b>${tr('Reason','కారణం')}:</b> ${esc((blk&&blk.reason)||tr('Security policy violation','భద్రతా కారణాలు'))}</div>
+        <div class="mute" style="margin-top:4px">${tr('Blocked on','బ్లాక్ చేసిన సమయం')}: ${esc(bTime)}</div>
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button class="ghost grow" onclick="refreshLocks(false)">⟳ ${tr('Check Status','స్టేటస్ చూడండి')}</button>
+      </div>
+    </div>`;
+}
+
+function blockedAccountView(blk, phone){
+  const bTime=blk&&blk.ts?new Date(blk.ts).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'';
+  return head(tr('Account Blocked','ఖాతా బ్లాక్ చేయబడింది'),'')+`
+    <div class="card auth" style="border:1.5px solid var(--bad)">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <span class="chip bad-t">${tr('Account Access Blocked','ఖాతా యాక్సెస్ బ్లాక్ చేయబడింది')}</span>
+        ${phone?`<span class="mute" style="font-size:12px">Mobile: <b>${esc(phone)}</b></span>`:''}
+      </div>
+      <h2>${tr('Access Blocked by Administrator','అడ్మిన్ ద్వారా ఖాతా బ్లాక్ చేయబడింది')}</h2>
+      <p class="mute">${tr('Your borrower portal access has been blocked by Gangaya Finance management. Please contact your field collector or Admin directly.','మీ రుణగ్రహీత పోర్టల్ యాక్సెస్ గంగయ్య ఫైనాన్స్ అడ్మిన్ ద్వారా నిరోధించబడింది. దయచేసి మీ కలెక్టర్ లేదా అడ్మిన్‌ను సంప్రదించండి.')}</p>
+      <div style="margin-top:12px;padding:10px 12px;border-radius:6px;background:var(--well);border:1px solid var(--line);font-size:13px">
+        <div><b>${tr('Reason','కారణం')}:</b> ${esc((blk&&blk.reason)||tr('Blocked by Administrator','అడ్మిన్ ద్వారా బ్లాక్ చేయబడింది'))}</div>
+        ${bTime?`<div class="mute" style="margin-top:4px">${tr('Blocked on','బ్లాక్ చేసిన సమయం')}: ${esc(bTime)}</div>`:''}
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button class="ghost grow" onclick="if(typeof window!=='undefined'){window.lastBlockedInfo=null;window.curPhone='';}draw()">← ${tr('Back to Sign In','లాగిన్‌కు తిరిగి వెళ్లండి')}</button>
+        <button class="gold" onclick="refreshLocks(false)">⟳ ${tr('Check Status','స్టేటస్ చూడండి')}</button>
+      </div>
+    </div>`;
+}
+
+function emptyStateHtml(opts) {
+  const o = opts || {};
+  const tag = o.tag || tr('NO RECORDS', 'రికార్డులు లేవు');
+  const title = o.teTitle ? tr(o.title, o.teTitle) : (o.title || tr('Nothing to show here', 'ఇక్కడ వివరాలు లేవు'));
+  const desc = o.teDesc ? tr(o.desc, o.teDesc) : (o.desc || '');
+  const cls = o.compact ? 'nf-empty-box compact' : 'nf-empty-box';
+  return `<div class="${cls}">
+    <span class="chip">${esc(tag)}</span>
+    <div class="nf-empty-title">${esc(title)}</div>
+    ${desc ? `<div class="nf-empty-desc">${esc(desc)}</div>` : ''}
+    ${o.actionsHtml ? `<div class="row" style="justify-content:center;margin-top:6px">${o.actionsHtml}</div>` : ''}
+  </div>`;
+}
+
+function loadingScreenView(isSlow) {
+  return head(tr('Loading Portal', 'పోర్టల్ లోడ్ అవుతోంది'), '') + `
+    <div class="nf-state-shell">
+      <div class="nf-state-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <span class="chip ${isSlow ? 'warn' : ''}">
+            <i class="nf-pulse-dot" style="background:${isSlow ? 'var(--warn)' : 'var(--brass)'}"></i>
+            ${isSlow ? tr('SLOW NETWORK / LAGGING', 'నెట్‌వర్క్ నెమ్మదిగా ఉంది') : tr('SYNCING LEDGER', 'లెడ్జర్ సింక్ అవుతోంది')}
+          </span>
+          <span class="mute" style="font-size:12px">${VER}</span>
+        </div>
+        <h2 style="margin-top:14px;font-size:24px">${isSlow ? tr('Connection Is Taking Longer Than Usual...', 'కనెక్షన్ సాధారణం కంటే ఎక్కువ సమయం తీసుకుంటోంది...') : tr('Loading Gangaya Finance Cloud Ledger...', 'గంగయ్య ఫైనాన్స్ క్లౌడ్ లెడ్జర్ లోడ్ అవుతోంది...')}</h2>
+        <p class="mute" style="margin-top:6px">${isSlow
+          ? tr('Mobile or village network signal looks slow. We are still trying to fetch your latest loan records safely without losing data.', 'మొబైల్ లేదా గ్రామీణ నెట్‌వర్క్ నెమ్మదిగా ఉన్నట్లుంది. దయచేసి వేచి ఉండండి లేదా మళ్లీ ప్రయత్నించండి.')
+          : tr('Securely fetching latest borrower accounts, village schedules, and repayment logs.', 'సభ్యుల ఖాతాలు, గ్రామ షెడ్యూల్‌లు మరియు చెల్లింపు వివరాలను సురక్షితంగా తెస్తోంది.')}</p>
+        <div class="nf-skeleton-grid">
+          <div class="nf-sk-card"><div class="nf-sk-line sm"></div><div class="nf-sk-line lg"></div><div class="nf-sk-line"></div></div>
+          <div class="nf-sk-card"><div class="nf-sk-line sm"></div><div class="nf-sk-line lg"></div><div class="nf-sk-line"></div></div>
+          <div class="nf-sk-card"><div class="nf-sk-line sm"></div><div class="nf-sk-line lg"></div><div class="nf-sk-line"></div></div>
+        </div>
+        ${isSlow ? `
+          <div class="row" style="margin-top:18px">
+            <button class="gold" onclick="retryCloudSync(true)">⟳ ${tr('Retry Connection Now', 'ఇప్పుడే మళ్లీ ప్రయత్నించు')}</button>
+            <button class="ghost" onclick="dismissOfflineMode()">${tr('Continue Without Waiting', 'వేచి ఉండకుండా కొనసాగు')}</button>
+          </div>` : ''}
+      </div>
+    </div>`;
+}
+
+function offlineScreenView(errObj) {
+  const cachedReady = hasPopulatedDB();
+  return head(tr('Offline Mode', 'ఆఫ్‌లైన్ మోడ్'), '') + `
+    <div class="nf-state-shell">
+      <div class="nf-state-card" style="border-top-color:var(--bad)">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <span class="chip bad-t">${tr('NO INTERNET CONNECTION', 'ఇంటర్నెట్ కనెక్షన్ లేదు')}</span>
+          <span class="mute" style="font-size:12px">${esc(deviceSummary())}</span>
+        </div>
+        <div class="nf-state-code">OFFLINE</div>
+        <h2 style="font-size:24px">${tr('You Are Currently Offline', 'మీరు ప్రస్తుతం ఆఫ్‌లైన్‌లో ఉన్నారు')}</h2>
+        <p class="mute">${tr('Gangaya Finance cannot reach the cloud server because your device has lost internet connectivity.', 'మీ పరికరానికి ఇంటర్నెట్ కనెక్షన్ లేనందున క్లౌడ్ సర్వర్‌ను చేరుకోలేకపోతున్నాము.')}</p>
+        <div class="nf-state-list">
+          <div>1. ${tr('Check if Mobile Data or Wi-Fi is turned ON and Airplane Mode is OFF.', 'మొబైల్ డేటా లేదా Wi-Fi ఆన్‌లో ఉందో తనిఖీ చేయండి.')}</div>
+          <div>2. ${tr('If signal is weak in the village area, move to open signal and tap Retry.', 'గ్రామంలో సిగ్నల్ తక్కువగా ఉంటే మెరుగైన సిగ్నల్ ఉన్న చోట Retry నొక్కండి.')}</div>
+          ${errObj && errObj.en ? `<div>3. ${esc(tr(errObj.en, errObj.te || errObj.en))}</div>` : ''}
+        </div>
+        <div class="row">
+          <button class="gold grow" onclick="retryCloudSync(true)">⟳ ${tr('Retry Internet Connection', 'మళ్లీ కనెక్ట్ చేయి')}</button>
+          ${cachedReady ? `<button class="ghost" onclick="dismissOfflineMode()">${tr('Open Saved Device Data', 'సేవ్ చేసిన డేటా చూడు')}</button>` : ''}
+          <button class="ghost" onclick="goHomeClean(false)">${tr('Go Home', 'హోమ్‌కు వెళ్లు')}</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function errorScreenView(err) {
+  const canShowDiag = _isTestMode || isStaff();
+  const code = (err && err.code) ? String(err.code) : 'APP_ERROR';
+  const enMsg = (err && (err.en || err.message)) ? (canShowDiag ? String(err.en || err.message) : tr('An unexpected application issue occurred. Please reload or retry safely.', 'అనుకోని సాంకేతిక లోపం జరిగింది. దయచేసి మళ్లీ ప్రయత్నించండి.')) : 'An unexpected application or server error occurred.';
+  const teMsg = (err && err.te) ? String(err.te) : 'అనుకోని సాంకేతిక లేదా సర్వర్ లోపం జరిగింది. దయచేసి మళ్లీ ప్రయత్నించండి.';
+  const detail = (canShowDiag && err && err.detail) ? String(err.detail) : '';
+  const diagText = canShowDiag ? `[Gangaya Finance ${VER}] Code: ${code} | ${enMsg}${detail ? ' | ' + detail : ''}` : `Ref: ${code}`;
+  return head(tr('Application Error', 'అప్లికేషన్ లోపం'), '') + `
+    <div class="nf-state-shell">
+      <div class="nf-state-card" style="border-top-color:var(--bad)">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <span class="chip bad-t">${tr('SYSTEM / SYNC ERROR', 'సిస్టమ్ / సింక్ లోపం')}</span>
+          <span class="mute" style="font-size:12px"><code>${esc(code)}</code></span>
+        </div>
+        <div class="nf-state-code">${esc(code)}</div>
+        <h2 style="font-size:24px">${tr('Something Went Wrong', 'లోపం సంభవించింది')}</h2>
+        <p class="mute">${esc(tr(enMsg, teMsg))}</p>
+        <div class="nf-state-list">
+          <div><b>${tr('Reference Code', 'సూచన కోడ్')}:</b> <code>${esc(diagText)}</code></div>
+          <div style="margin-top:4px">${tr('Your stored records in local browser storage remain safe.', 'మీ పరికరంలో ఉన్న పాత రికార్డులు సురక్షితంగా ఉన్నాయి.')}</div>
+        </div>
+        <div class="row">
+          <button class="gold" onclick="retryCloudSync(true)">⟳ ${tr('Retry Sync', 'మళ్లీ ప్రయత్నించు')}</button>
+          <button class="ghost" onclick="goHomeClean(${isStaff() ? 'true' : 'false'})">${tr('Back to Safe Home', 'హోమ్‌కు తిరిగి వెళ్లు')}</button>
+          ${canShowDiag ? `<button class="ghost" onclick="copyTextSafe('${esc(diagText).replace(/'/g, '')}',tr('Error code copied','లోపం కోడ్ కాపీ అయింది'))">${tr('Copy Details', 'వివరాలు కాపీ')}</button>` : ''}
+          <button class="ghost" onclick="hardRefreshApp()">${tr('Reload App', 'యాప్ రీలోడ్')}</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function notFoundView(badRoute, scope) {
+  const isStaffScope = scope === 'admin' || scope === 'collector';
+  const isClientScope = scope === 'client';
+  const cleanRoute = esc(badRoute || normalizePathname());
+  const inner = `
+    <div class="nf-state-card" style="border-top-color:var(--brass)">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <span class="chip warn">${tr('404 · PAGE NOT FOUND', '404 · పేజీ కనుగొనబడలేదు')}</span>
+        <span class="mute" style="font-size:12px"><code>${cleanRoute}</code></span>
+      </div>
+      <div class="nf-state-code">404</div>
+      <h2 style="font-size:24px">${isStaffScope && U.role === 'f' ? tr('Section Not Found or Restricted', 'ఈ విభాగం అందుబాటులో లేదు') : tr('Requested Page Not Found', 'మీరు వెతికిన పేజీ లేదు')}</h2>
+      <p class="mute">${tr('The link or section you opened does not exist or is not accessible from your current account role.', 'మీరు తెరిచిన లింక్ లేదా విభాగం తప్పుగా ఉంది లేదా మీ ఖాతాకు అందుబాటులో లేదు.')}</p>
+      <div class="nf-state-list">
+        <div><b>${tr('Attempted Route', 'తెరిచిన లింక్')}:</b> <code>${cleanRoute}</code></div>
+        <div style="margin-top:4px">${tr('Use one of the verified destinations below to continue smoothly.', 'కొనసాగించడానికి క్రింది సరైన లింక్‌లను ఎంచుకోండి.')}</div>
+      </div>
+      <div class="row">
+        ${isStaffScope ? `
+          <button class="gold" onclick="go('fa')">${tr('Go to Collections', 'వసూళ్లకు వెళ్లు')}</button>
+          <button class="ghost" onclick="go('pn')">${tr('Promissory Notes', 'ప్రామిసరీ నోట్స్')}</button>
+          <button class="ghost" onclick="go('rc')">${tr('Receipts', 'రసీదులు')}</button>
+        ` : isClientScope ? `
+          <button class="gold" onclick="window.cTab='loan';try{location.hash='';}catch(e){}draw()">${tr('Go to My Khata', 'నా ఖాతాకు వెళ్లు')}</button>
+          <button class="ghost" onclick="window.cTab='passbook';try{location.hash='';}catch(e){}draw()">${tr('Passbook & Receipts', 'పాస్‌బుక్')}</button>
+          <button class="ghost" onclick="window.cTab='agreement';try{location.hash='';}catch(e){}draw()">${tr('Agreement', 'ఒప్పందం')}</button>
+        ` : `
+          <button class="gold" onclick="goHomeClean(false)">${tr('Go to Home Portal', 'హోమ్ పేజీకి వెళ్లు')}</button>
+          <button class="ghost" onclick="try{if(history.replaceState)history.replaceState(null,'','/');}catch(e){}go('privacy')">${tr('Privacy Policy', 'గోప్యతా విధానం')}</button>
+        `}
+      </div>
+    </div>`;
+  if (isStaffScope || isClientScope) return inner;
+  return head(tr('Page Not Found', 'పేజీ కనబడలేదు'), '') + `<div class="nf-state-shell">${inner}</div>`;
+}
+
+function ipRestrictedView(ipAddr) {
+  if (typeof fetch === 'function' && typeof window !== 'undefined' && !window.__ipGatePoll) {
+    window.__ipGatePoll = setInterval(() => {
+      const g = window.adminIpGate;
+      const lp = normalizePathname().toLowerCase();
+      const onAdm = typeof location !== 'undefined' && ((location.search || '').includes('ac=adm') || (location.hash || '').includes('ac=adm') || lp === '/admin' || lp.startsWith('/admin/'));
+      if (!onAdm || (g && g.allowed)) {
+        clearInterval(window.__ipGatePoll);
+        window.__ipGatePoll = null;
+        return;
+      }
+      if (typeof checkAdminIpGate === 'function') checkAdminIpGate(true);
+    }, 4000);
+  }
+  return head(tr('IP Access Restricted', 'IP యాక్సెస్ నిరోధించబడింది'), '') + `
+    <div class="nf-state-shell">
+      <div class="nf-state-card" style="border-top-color:var(--bad)">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <span class="chip bad-t">${tr('403 · IP ACCESS RESTRICTED', '403 · అధీకృత IP మాత్రమే')}</span>
+          ${ipAddr ? `<span class="mute" style="font-size:12px">IP: <code>${esc(ipAddr)}</code></span>` : ''}
+        </div>
+        <div class="nf-state-code">403</div>
+        <h2 style="font-size:24px">${tr('Admin Portal Locked to Authorized IPs', 'అడ్మిన్ ఖాతా కేవలం అధీకృత IPలకు మాత్రమే పరిమితం')}</h2>
+        <p class="mute">${tr('Only the owner PC and authorized phone IP addresses can access the Gangaya Finance Admin portal.', 'కేవలం యజమాని కంప్యూటర్ మరియు ఆమోదించబడిన ఫోన్ IP మాత్రమే అడ్మిన్ ఖాతాను తెరవగలవు.')}</p>
+        <div class="nf-state-list">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <span><b>${tr('Your Current Network IP', 'మీ ప్రస్తుత IP చిరునామా')}:</b> <code>${esc(ipAddr || 'Detecting...')}</code></span>
+            ${ipAddr ? `<button type="button" class="ghost" style="padding:4px 10px;font-size:12px" onclick="copyTextSafe('${esc(ipAddr)}',tr('Phone IP copied! Add it in PC Admin -> Settings or approve via email.','IP కాపీ అయింది!'))">${tr('Copy IP', 'IP కాపీ')}</button>` : ''}
+          </div>
+          <div style="margin-top:6px">${tr('Tap "Send IP Approval Link" below, approve inside Gmail, then return here (auto-unlocks in ~4 sec or tap Check IP).', 'క్రింది బటన్ నొక్కి Gmail లో ఆమోదించండి — ఈ యాప్ స్వయంచాలకంగా తెరుచుకుంటుంది.')}</div>
+        </div>
+        <div class="row">
+          <button class="gold grow" onclick="requestPhoneIpApproval()">${tr('Send IP Approval Link to Owner Email', 'అడ్మిన్ ఈమెయిల్‌కు IP ఆమోదం లింక్ పంపు')}</button>
+          <button class="ghost" onclick="checkAdminIpGate(true)">⟳ ${tr('Check IP Again', 'మళ్లీ తనిఖీ చేయి')}</button>
+          <button class="ghost" onclick="goHomeClean(false)">← ${tr('Borrower Home', 'హోమ్ పేజీ')}</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function updateRobotsMeta() {
+  try {
+    if (typeof document === 'undefined' || !document.querySelector) return;
+    const m = document.querySelector('meta[name="robots"]');
+    if (!m || !m.setAttribute) return;
+    const srch = (typeof location !== 'undefined' && location.search) || '';
+    const hsh = (typeof location !== 'undefined' && location.hash) || '';
+    const lp = normalizePathname().toLowerCase();
+    const isPrivate = Boolean(
+      (typeof U !== 'undefined' && U && U.role) ||
+      srch.includes('ac=adm') || srch.includes('reset=') || srch.includes('activated=') ||
+      hsh.includes('ac=adm') || lp === '/admin' || lp.startsWith('/admin/') || (typeof tab === 'string' && tab && tab !== 'apply')
+    );
+    m.setAttribute('content', isPrivate
+      ? 'noindex, nofollow, noarchive'
+      : 'index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1');
+  } catch (e) {}
+}
+
+function draw(){
+  updateRobotsMeta();
+  const a=$('#app'),f=document.activeElement;
+  if(f&&/INPUT|TEXTAREA/.test(f.tagName)&&a.contains(f)&&!(f.dataset.live))return;
+  try {
+    if (typeof window !== 'undefined' && window.__appFatalError) {
+      a.innerHTML = errorScreenView(window.__appFatalError);
+      return;
+    }
+    if (tab === 'error') {
+      if (!(isStaff() || _isTestMode)) {
+        a.innerHTML = notFoundView('#error', 'public');
+        return;
+      }
+      a.innerHTML = errorScreenView((typeof window !== 'undefined' && window.appNet && window.appNet.loadError) || { code: 'ERR_DIAG', en: 'Diagnostic error view requested.', te: 'ఎర్రర్ వివరాల పేజీ.' });
+      return;
+    }
+    if (tab === 'offline') {
+      a.innerHTML = offlineScreenView(typeof window !== 'undefined' && window.appNet ? window.appNet.loadError : null);
+      return;
+    }
+    if (tab.startsWith('vr-')) {
+      a.innerHTML = verifyView(tab.slice(3));
+      return;
+    }
+    if (tab === 'privacy') {
+      a.innerHTML = privacyView();
+      return;
+    }
+
+    const curPath = normalizePathname();
+    const curPathLow = curPath.toLowerCase();
+    if (!isKnownPathname(curPath)) {
+      a.innerHTML = notFoundView(curPath, 'public');
+      return;
+    }
+    if (curPathLow === '/privacy') {
+      a.innerHTML = privacyView();
+      return;
+    }
+    const pathVrMatch = curPath.match(/^\/(?:vr-|verify\/)([a-z0-9_-]{3,40})$/i);
+    if (pathVrMatch) {
+      a.innerHTML = verifyView(pathVrMatch[1]);
+      return;
+    }
+
+    const net = (typeof window !== 'undefined' && window.appNet) ? window.appNet : null;
+    if (net && net.booting) net.booting = false;
+
+    const blk=(S.blocked&&S.blocked[dev])?S.blocked[dev]:null;
+    if(blk && !isStaff()){
+      if(U.role==='c') setU({role:null,phone:null});
+      a.innerHTML=blockedDeviceView(blk);
+      return;
+    }
+
+    // Admin and Collector login is available via /admin (or legacy ?ac=adm)
+    const isAdmUrl = (typeof location !== 'undefined' && ((location.search || '').includes('ac=adm') || (location.hash || '').includes('ac=adm') || curPathLow === '/admin' || curPathLow.startsWith('/admin/')));
+
+    if(isAdmUrl){
+      const gate = (typeof window !== 'undefined' && window.adminIpGate) ? window.adminIpGate : { checked: true, allowed: true };
+      if (!gate.checked && typeof fetch === 'function') {
+        checkAdminIpGate(false);
+        a.innerHTML = head(tr('Verifying IP Access', 'IP తనిఖీ చేస్తోంది'), '') + `<div class="nf-state-shell"><div class="nf-state-card"><span class="chip">${tr('SECURITY CHECK', 'భద్రతా తనిఖీ')}</span><h2 style="margin-top:12px">${tr('Verifying Authorized Network IP...', 'అధీకృత నెట్‌వర్క్ IP తనిఖీ చేస్తోంది...')}</h2><p class="mute">${tr('Checking this device IP against Admin Security Allowlist.', 'అడ్మిన్ IP జాబితాతో తనిఖీ చేస్తోంది.')}</p></div></div>`;
+        return;
+      }
+      if (!gate.allowed && typeof fetch === 'function') {
+        if (U.role === 'a') setU({ role: null, phone: null });
+        a.innerHTML = ipRestrictedView(gate.ip);
+        return;
+      }
+      if (typeof fetch === 'function' && isStaff() && !gate.authenticatedRole) {
+        setU({ role: null, phone: null });
+        try { sessionStorage.removeItem('g_u'); } catch (e) {}
+        a.innerHTML = passkey();
+        return;
+      }
+      if(isStaff()){
+        if (tab === 'ac=adm' || tab === '') tab = 'fa';
+        a.innerHTML=staff();
+      } else {
+        a.innerHTML=passkey();
+      }
+      return;
+    }
+
+    // Standard Borrower view
+    if(U.role==='c'){
+      if (typeof fetch === 'function' && !_custSessionVerified) {
+        if (typeof window !== 'undefined' && !window.__custVerifyWatch) {
+          window.__custVerifyWatch = setTimeout(() => {
+            window.__custVerifyWatch = null;
+            if (typeof U !== 'undefined' && U.role === 'c' && !_custSessionVerified && typeof loadServerDB === 'function') {
+              loadServerDB(true);
+            }
+          }, 5000);
+        }
+        a.innerHTML = head(tr('Verifying Borrower Session', 'ఖాతా సెషన్ తనిఖీ చేస్తోంది'), `<button class="ghost" onclick="out()">${tr('Sign In Again','మళ్లీ లాగిన్')}</button>`) + `<div class="nf-state-shell"><div class="nf-state-card"><span class="chip">${tr('SECURITY CHECK', 'భద్రతా తనిఖీ')}</span><h2 style="margin-top:12px">${tr('Verifying Active Session...', 'మీ లాగిన్ సెషన్ తనిఖీ చేస్తోంది...')}</h2><p class="mute">${tr('Checking server session cookie for account safety.', 'ఖాతా భద్రత కోసం సర్వర్‌తో తనిఖీ చేస్తోంది.')}</p><div class="row" style="margin-top:14px"><button class="gold" onclick="retryCloudSync(true)">⟳ ${tr('Retry Verification','మళ్లీ తనిఖీ చేయి')}</button><button class="ghost" onclick="out()">${tr('Back to Login','లాగిన్‌కు వెళ్లు')}</button></div></div></div>`;
+        return;
+      }
+      const pBlk=getPhoneBlock(U.phone);
+      if(pBlk){
+        if(typeof window!=='undefined')window.lastBlockedInfo={phone:U.phone,blk:pBlk};
+        setU({role:null,phone:null});
+        a.innerHTML=blockedAccountView(pBlk,U.phone);
+        return;
+      }
+      const cm = S.members.find(x => x.phone === U.phone && !x.arch);
+      if (cm && ((cm.secVer && U.secVer && U.secVer !== cm.secVer) || (cm.deviceLock && Array.isArray(cm.trustedDevices) && cm.trustedDevices.length > 0 && !cm.trustedDevices.includes(dev)))) {
+        setU({ role: null, phone: null });
+        a.innerHTML = login();
+        toast(tr('Session signed out for your security. Please log in again.', 'భద్రత కోసం సెషన్ ముగిసింది. మళ్లీ లాగిన్ చేయండి.'));
+        return;
+      }
+      if (['loan','passbook','agreement','helpdesk','profile'].includes(tab)) {
+        window.cTab = tab;
+      } else if (tab && tab !== '') {
+        a.innerHTML = head(tr('Page Not Found','పేజీ కనబడలేదు'), `<button class="ghost" onclick="out()">${tr('Sign out','సైన్ అవుట్')}</button>`) + `<div class="nf-state-shell">${notFoundView('#' + tab, 'client')}</div>`;
+        return;
+      }
+      if (typeof window !== 'undefined' && window.__pendingGwCb && typeof checkGatewayStatus === 'function') {
+        const cb = window.__pendingGwCb;
+        window.__pendingGwCb = null;
+        setTimeout(() => checkGatewayStatus(cb.orderId, cb), 80);
+      }
+      a.innerHTML=client();
+      if (typeof fetch === 'function' && _custSessionVerified && !_modalLocked) {
+        setTimeout(() => { if (typeof maybeOpenMandatoryPrompts === 'function') maybeOpenMandatoryPrompts(); }, 25);
+      }
+      return;
+    }
+
+    if (tab && tab !== '' && tab !== 'ac=adm' && tab !== 'apply') {
+      a.innerHTML = notFoundView('#' + tab, 'public');
+      return;
+    }
+
+    if(typeof window!=='undefined'&&window.lastBlockedInfo&&isPhoneBlocked(window.lastBlockedInfo.phone)){
+      a.innerHTML=blockedAccountView(getPhoneBlock(window.lastBlockedInfo.phone),window.lastBlockedInfo.phone);
+    } else {
+      a.innerHTML=login();
+      if (typeof location !== 'undefined' && location.search && !window.__handledAuthQueryOnce) {
+        const qp = new URLSearchParams(location.search);
+        const ptTok = qp.get('pt') || '';
+        const gwCb = qp.get('gw_cb') || '';
+        const rstTok = qp.get('reset') || '';
+        const actDone = qp.get('activated') || '';
+        if (ptTok && typeof consumeEmailPortalToken === 'function') {
+          window.__handledAuthQueryOnce = true;
+          a.innerHTML = head(tr('Opening One-Time Portal...', 'వన్-టైమ్ పోర్టల్ తెరుస్తోంది...'), '') + `<main><div class="card" style="text-align:center;padding:34px 20px"><span class="chip ok">${tr('ONE-TIME EMAIL LINK','వన్-టైమ్ ఈమెయిల్ లింక్')}</span><h2 style="margin:12px 0 6px">${tr('Verifying Your Private Portal Link...','మీ ప్రైవేట్ పోర్టల్ లింక్ తనిఖీ చేస్తోంది...')}</h2><p class="mute">${tr('This secure session opens only once and ends immediately when you close this tab.','ఈ సురక్షిత సెషన్ ఒక్కసారి మాత్రమే తెరుచుకుంటుంది మరియు ట్యాబ్ మూసివేసిన వెంటనే ముగుస్తుంది.')}</p></div></main>`;
+          setTimeout(() => consumeEmailPortalToken(ptTok), 20);
+          return;
+        } else if (gwCb && typeof window !== 'undefined') {
+          window.__pendingGwCb = {
+            orderId: gwCb,
+            utrFromApp: qp.get('ApprovalRefNo') || qp.get('txnRef') || qp.get('utr') || qp.get('rrn') || '',
+            appStatus: qp.get('Status') || qp.get('status') || ''
+          };
+          try { if (history && history.replaceState) history.replaceState(null, '', '/'); } catch (e) {}
+        } else if (rstTok && typeof openResetTokenModal === 'function') {
+          window.__handledAuthQueryOnce = true;
+          setTimeout(() => openResetTokenModal(rstTok), 80);
+        } else if (actDone === '1') {
+          window.__handledAuthQueryOnce = true;
+          setTimeout(() => toast(tr('Account activated! Sign in with your mobile & strong password ✓', 'ఖాతా యాక్టివేట్ అయింది! మీ మొబైల్ & పాస్‌వర్డ్‌తో లాగిన్ చేయండి ✓')), 80);
+        }
+      }
+      if ((tab === 'apply' || curPathLow === '/apply') && typeof openApplicationForm === 'function' && !window.__openedApplyOnce) {
+        window.__openedApplyOnce = true;
+        setTimeout(() => openApplicationForm(), 60);
+      }
+    }
+  } catch (err) {
+    const canShowDiag = _isTestMode || (typeof isStaff === 'function' && isStaff());
+    const errObj = {
+      code: 'RENDER_ERR',
+      message: canShowDiag ? ((err && err.message) || String(err)) : tr('An unexpected display error occurred. Please reload the app.', 'అనుకోని సాంకేతిక లోపం జరిగింది. దయచేసి యాప్ రీలోడ్ చేయండి.')
+    };
+    if (typeof window !== 'undefined') window.__appFatalError = errObj;
+    a.innerHTML = errorScreenView(errObj);
+  }
+}
+
+/* ---------- Netflix Cinema Intro Controller (Startup Only) ---------- */
+let introTimer = null;
+function finishIntro(skip){
+  try{
+    if(introTimer){clearTimeout(introTimer);introTimer=null}
+    if(typeof window!=='undefined')window.__nfIntroPlayed=true;
+    const el=typeof document!=='undefined'&&document.getElementById?document.getElementById('nfIntro'):null;
+    if(el){
+      el.classList.add('hide');
+      el.setAttribute('aria-hidden','true');
+      if(skip)el.style.display='none';
+    }
+  }catch(e){}
+}
+(function startOpeningIntro(){
+  try{
+    if(typeof document==='undefined'||!document.getElementById)return;
+    if(typeof window!=='undefined'&&window.__nfIntroPlayed)return;
+    const el=document.getElementById('nfIntro');
+    if(!el)return;
+    if(typeof window!=='undefined')window.__nfIntroPlayed=true;
+    el.style.display='flex';
+    el.classList.remove('hide');
+    el.setAttribute('aria-hidden','false');
+    introTimer=setTimeout(()=>finishIntro(false),2350);
+  }catch(e){}
+})();
+
+function head(sub,btns,midLinks){
+  const installed = typeof isAppInstalled === 'function' && isAppInstalled();
+  const notifOn = typeof areNotificationsOn === 'function' && areNotificationsOn();
+  const notifBtn = (installed && !notifOn && typeof Notification !== 'undefined')
+    ? `<button class="gold" onclick="enablePhoneNotifications(false)">${tr('Enable Alerts','అలర్ట్స్ ఆన్')}</button>`
+    : '';
+  const installBtn = !installed
+    ? `<button class="ghost" onclick="openPhoneInstallM()" title="${tr('Install Phone App / Download APK','ఫోన్ యాప్ ఇన్‌స్టాల్ / APK డౌన్‌లోడ్')}">${window.deferredPwaPrompt ? '+ ' + tr('Install App','యాప్ ఇన్‌స్టాల్') : tr('Phone App','ఫోన్ యాప్')}</button>`
+    : '';
+  const a11yLarge = typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset.a11y === 'large';
+  return `<header class="nf-topbar">
+  <div style="display:flex;align-items:center;gap:14px;min-width:0">
+    <div class="nf-brand" title="${esc(sub)}" onclick="focusLoginPhone()">
+      <div class="nf-brand-word">GANGAYA</div>
+      <span class="nf-brand-tag">EST. 1992</span>
+    </div>
+    ${midLinks?`<div class="nf-top-links">${midLinks}</div>`:''}
+  </div>
+  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+    ${btns||''}
+    ${notifBtn}
+    ${installBtn}
+    <button class="ghost" onclick="toggleA11y()" title="${tr('Large Text Mode (Elderly Friendly)','పెద్ద అక్షరాలు (చదవడానికి సులభం)')}">${a11yLarge ? 'A-' : 'A+'}</button>
+    <button class="ghost" onclick="thm()">${tr('Theme','థీమ్')}</button>
+    <button class="ghost" onclick="lng()">${lang==='en'?'తెలుగు':'English'}</button>
+  </div>
+</header><div class="nf-head-gap"></div>`}
+const lng=()=>{lang=lang==='en'?'te':'en';try{localStorage.g_lang=lang}catch(e){}draw()};
+const toggleA11y=()=>{try{const d=document.documentElement;const next=d.dataset.a11y==='large'?'':'large';if(next)d.dataset.a11y='large';else delete d.dataset.a11y;localStorage.g_a11y=next;}catch(e){}draw()};
+function clearClientAuthCaches(){
+  try{
+    localStorage.removeItem('g_db');
+    localStorage.removeItem('g_cache');
+    if(typeof window!=='undefined'){
+      window.__lastLocalMutationTs=0;
+      if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
+    }
+    if(typeof caches!=='undefined'&&caches.keys){
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v28')).map(k=>caches.delete(k)))).catch(()=>{});
+    }
+  }catch(e){}
+}
+
+/* ---------- Home Interactive Calculator, Categories & FAQ Helpers ---------- */
+window.calcAmt = window.calcAmt || 10000;
+window.calcWeeks = window.calcWeeks || 20;
+window.openFaqIdx = (typeof window.openFaqIdx === 'number') ? window.openFaqIdx : 0;
+window.homePlanCat = window.homePlanCat || 'all';
+
+function setHomePlanCat(cat) {
+  window.homePlanCat = cat || 'all';
+  draw();
+}
+
+function calcLoanMetrics(amt, weeks) {
+  const a = Math.max(1000, Math.min(200000, Math.round(Number(amt) || 10000)));
+  const w = Math.max(4, Math.min(52, Math.round(Number(weeks) || 20)));
+  const aPaise = a * 100;
+  const rateBps = w <= 12 ? 1200 : (w <= 20 ? 2000 : 2500);
+  const rawRepayPaise = Math.round((aPaise * (10000 + rateBps)) / 10000);
+  const weekly = Math.max(1, Math.round(rawRepayPaise / (w * 100)));
+  const repay = weekly * w;
+  const fee = Math.max(0, repay - a);
+  return { amt: a, weeks: w, repay, weekly, fee };
+}
+
+function updateCalcValues(amt, weeks) {
+  if (amt !== undefined) window.calcAmt = Number(amt);
+  if (weeks !== undefined) window.calcWeeks = Number(weeks);
+  const m = calcLoanMetrics(window.calcAmt, window.calcWeeks);
+  const pPct = m.repay > 0 ? Math.round(m.amt / m.repay * 100) : 100;
+  const elA = $('#calcDispAmt'), elW = $('#calcDispWeeks'), elR = $('#calcDispRepay'), elI = $('#calcDispWeekly'), elF = $('#calcDispFee');
+  if (elA) elA.textContent = inr(m.amt);
+  if (elW) elW.textContent = m.weeks + ' ' + tr('Weeks','వారాలు');
+  if (elR) elR.textContent = inr(m.repay);
+  if (elI) elI.textContent = inr(m.weekly) + ' / ' + tr('wk','వారం');
+  if (elF) elF.textContent = inr(m.fee);
+  if ($('#calcRatioPrin')) $('#calcRatioPrin').textContent = `${tr('Principal Ratio','అసలు వాటా')} ${pPct}%`;
+  if ($('#calcRatioMargin')) $('#calcRatioMargin').textContent = `${tr('Margin Ratio','వడ్డీ వాటా')} ${100 - pPct}%`;
+  if ($('#calcRatioBar')) $('#calcRatioBar').style.width = pPct + '%';
+}
+
+function selectCalcPlan(amt, weeks) {
+  window.calcAmt = amt;
+  window.calcWeeks = weeks;
+  window.prefillLoanAmt = amt;
+  window.prefillLoanWeeks = weeks;
+  draw();
+  setTimeout(() => {
+    const el = document.getElementById('loan-calc');
+    if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, 40);
+}
+
+function applyFromHomeCalc() {
+  window.prefillLoanAmt = window.calcAmt || 10000;
+  window.prefillLoanWeeks = window.calcWeeks || 20;
+  toast(tr('Plan selected: Sign in to request ', 'ప్లాన్ ఎంచుకోబడింది: రుణం కోసం సైన్ ఇన్ చేయండి ') + inr(window.prefillLoanAmt));
+  const ph = document.getElementById('ph');
+  if (ph) {
+    ph.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    ph.focus();
+  }
+}
+
+function toggleFaq(idx) {
+  window.openFaqIdx = window.openFaqIdx === idx ? -1 : idx;
+  draw();
+}
+
+/* ---------- Dynamic Custom Fields Builder & App Announcements Publisher ---------- */
+function getCustomFields(includeInactive) {
+  const list = Array.isArray(S.customFields) ? S.customFields : [];
+  return includeInactive ? list : list.filter(f => f && f.active !== false);
+}
+
+function renderCustomFieldInputs(existingData, colSpanStyle) {
+  const fields = getCustomFields(false);
+  if (!fields.length) return '';
+  const data = (existingData && typeof existingData === 'object') ? existingData : {};
+  return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line-strong)${colSpanStyle ? ';' + colSpanStyle : ''}">
+    ${fields.map(f => {
+      const val = data[f.id] ?? '';
+      const reqMark = f.required ? ' *' : '';
+      const lbl = esc(tr(f.label, f.te || f.label)) + reqMark;
+      const eid = 'cf_' + esc(f.id);
+      if (f.type === 'select') {
+        const opts = Array.isArray(f.options) ? f.options : String(f.options || '').split(',').map(x => x.trim()).filter(Boolean);
+        return `<div><label for="${eid}"><b>${lbl}</b></label><select id="${eid}">
+          <option value="">${tr('Select...','ఎంచుకోండి...')}</option>
+          ${opts.map(o => `<option value="${esc(o)}" ${String(val) === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}
+        </select></div>`;
+      }
+      if (f.type === 'textarea') {
+        return `<div style="grid-column:1 / -1"><label for="${eid}"><b>${lbl}</b></label><textarea id="${eid}" rows="2" placeholder="${esc(f.placeholder || '')}">${esc(val)}</textarea></div>`;
+      }
+      const inpType = f.type === 'number' ? 'number' : (f.type === 'date' ? 'date' : 'text');
+      return `<div><label for="${eid}"><b>${lbl}</b></label><input id="${eid}" type="${inpType}" value="${esc(val)}" placeholder="${esc(f.placeholder || '')}"></div>`;
+    }).join('')}
+  </div>`;
+}
+
+function readCustomFieldInputs() {
+  const fields = getCustomFields(false);
+  const data = {};
+  for (const f of fields) {
+    const el = document.querySelector('#cf_' + f.id);
+    const val = el ? String(el.value || '').trim() : '';
+    if (f.required && !val) {
+      return { ok: false, error: tr(`Please fill required field: ${f.label}`, `దయచేసి అవసరమైన ఫీల్డ్ పూరించండి: ${f.te || f.label}`) };
+    }
+    if (val) data[f.id] = val;
+  }
+  return { ok: true, data };
+}
+
+function renderCustomDataTags(customData) {
+  if (!customData || typeof customData !== 'object') return '';
+  const all = getCustomFields(true);
+  const map = new Map(all.map(f => [f.id, f]));
+  const items = Object.entries(customData).filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '');
+  if (!items.length) return '';
+  return items.map(([k, v]) => {
+    const f = map.get(k);
+    const lbl = f ? tr(f.label, f.te || f.label) : k;
+    return `<span class="chip" style="font-size:11px"><b>${esc(lbl)}:</b> ${esc(v)}</span>`;
+  }).join(' ');
+}
+
+function openCustomFieldsManager() {
+  if (!isStaff() || U.role !== 'a') return;
+  const fields = getCustomFields(true);
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+      <div style="font-size:11px;font-weight:800;letter-spacing:1px;color:var(--brass)">CUSTOM FIELDS BUILDER</div>
+      <h3 style="margin:4px 0 0">${tr('Add & Manage Custom Customer Fields','కస్టమ్ ఫారమ్ ఫీల్డ్స్ జోడించండి')}</h3>
+      <p class="mute" style="font-size:12.5px;margin:4px 0 0">${tr('Any field added here appears automatically in Customer Applications, Member Profiles, Admin Edit Modals, and Email Alerts.','ఇక్కడ జోడించిన ప్రతి ఫీల్డ్ కస్టమర్ దరఖాస్తు, ప్రొఫైల్ & అడ్మిన్ పేజీలలో ఆటోమేటిక్‌గా కనిపిస్తుంది.')}</p>
+    </div>
+
+    <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:12px;margin-bottom:14px">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px">
+        <div><label for="cf_lbl"><b>${tr('Field Name (English) *','ఫీల్డ్ పేరు (ఇంగ్లీష్) *')}</b></label><input id="cf_lbl" placeholder="${tr('e.g. Ration Card No, Father Name','ఉదా: రేషన్ కార్డు నం, తండ్రి పేరు')}"></div>
+        <div><label for="cf_te">${tr('Label (Telugu)','పేరు (తెలుగు)')}</label><input id="cf_te" placeholder="${tr('Optional Telugu label','తెలుగులో పేరు')}"></div>
+        <div><label for="cf_type">${tr('Input Type','రకం')}</label><select id="cf_type" onchange="if($('#cf_opts_wrap'))$('#cf_opts_wrap').style.display=this.value==='select'?'block':'none'">
+          <option value="text">${tr('Short Text','టెక్స్ట్')}</option>
+          <option value="number">${tr('Number','సంఖ్య')}</option>
+          <option value="select">${tr('Dropdown List','డ్రాప్‌డౌన్')}</option>
+          <option value="date">${tr('Date','తేదీ')}</option>
+          <option value="textarea">${tr('Long Notes','వివరణాత్మక టెక్స్ట్')}</option>
+        </select></div>
+        <div><label for="cf_ph">${tr('Placeholder Hint','సూచన టెక్స్ట్')}</label><input id="cf_ph" placeholder="${tr('Optional hint','ఐచ్ఛిక సూచన')}"></div>
+      </div>
+      <div id="cf_opts_wrap" style="display:none;margin-top:8px">
+        <label for="cf_opts">${tr('Dropdown Choices (comma separated)','డ్రాప్‌డౌన్ ఎంపికలు (కామాతో విభజించండి)')}</label>
+        <input id="cf_opts" placeholder="Own House, Rented, Joint Family">
+      </div>
+      <label class="chk" style="margin-top:10px"><input type="checkbox" id="cf_req"><span>${tr('Mark as Required Field','తప్పనిసరి ఫీల్డ్‌గా సెట్ చేయండి')}</span></label>
+      <div class="err" id="cfe"></div>
+      <button class="gold" style="width:100%;margin-top:8px" onclick="addCustomField()">+ ${tr('Add Custom Field Now','కొత్త ఫీల్డ్ జతచేయండి')}</button>
+    </div>
+
+    <h4 style="margin:0 0 8px">${tr('Active & Saved Custom Fields','ప్రస్తుతం ఉన్న కస్టమ్ ఫీల్డ్స్')} (${fields.length})</h4>
+    <div style="max-height:240px;overflow:auto;display:grid;gap:8px">
+      ${fields.map(f => `
+        <div class="item">
+          <div>
+            <b>${esc(tr(f.label, f.te || f.label))}</b>
+            <span class="chip" style="font-size:10.5px">${esc((f.type || 'text').toUpperCase())}</span>
+            ${f.required ? `<span class="chip bad-t" style="font-size:10.5px">${tr('Required','తప్పనిసరి')}</span>` : ''}
+            <span class="chip ${f.active !== false ? 'ok' : 'warn'}" style="font-size:10.5px">${f.active !== false ? tr('Shown','కనిపిస్తుంది') : tr('Hidden','దాచబడింది')}</span>
+          </div>
+          <div class="row" style="gap:6px">
+            <button class="ghost" style="padding:5px 9px;font-size:11.5px" onclick="toggleCustomField('${esc(f.id)}')">${f.active !== false ? tr('Hide','దాచు') : tr('Show','చూపించు')}</button>
+            <button class="ghost" style="padding:5px 9px;font-size:11.5px;color:var(--bad);border-color:var(--bad)" onclick="deleteCustomField('${esc(f.id)}')">${tr('Delete','తొలగించు')}</button>
+          </div>
+        </div>
+      `).join('') || `<div class="mute" style="font-size:13px">${tr('No custom fields added yet. Add your first field above!','ఇంకా కస్టమ్ ఫీల్డ్స్ లేవు. పైన కొత్త ఫీల్డ్ జతచేయండి!')}</div>`}
+    </div>
+    <div class="row" style="margin-top:14px"><button class="ghost grow" onclick="closeM()">${tr('Done / Close','పూర్తయింది / మూసివేయి')}</button></div>
+  `);
+}
+
+function addCustomField() {
+  const label = ($('#cf_lbl')?.value || '').trim().slice(0, 60);
+  const te = ($('#cf_te')?.value || '').trim().slice(0, 60) || label;
+  const type = ($('#cf_type')?.value || 'text').trim();
+  const placeholder = ($('#cf_ph')?.value || '').trim().slice(0, 80);
+  const optionsRaw = ($('#cf_opts')?.value || '').trim();
+  const required = Boolean($('#cf_req')?.checked);
+  const errEl = $('#cfe');
+  if (!label || label.length < 2) {
+    if (errEl) errEl.textContent = tr('Enter a field name (min 2 characters)', 'ఫీల్డ్ పేరు నమోదు చేయండి');
+    return;
+  }
+  const options = type === 'select' ? optionsRaw.split(',').map(x => x.trim()).filter(Boolean) : [];
+  if (type === 'select' && options.length < 2) {
+    if (errEl) errEl.textContent = tr('Enter at least 2 comma-separated dropdown choices', 'కనీసం 2 డ్రాప్‌డౌన్ ఎంపికలు ఇవ్వండి');
+    return;
+  }
+  S.customFields = Array.isArray(S.customFields) ? S.customFields : [];
+  S.customFields.push({
+    id: 'fld_' + uid(),
+    label, te, type, placeholder, options, required,
+    active: true,
+    ts: Date.now()
+  });
+  save();
+  toast(tr(`Custom field "${label}" added ✓`, `కొత్త ఫీల్డ్ "${label}" జతచేయబడింది ✓`));
+  openCustomFieldsManager();
+  draw();
+}
+
+function toggleCustomField(id) {
+  const f = (S.customFields || []).find(x => x && x.id === id);
+  if (!f) return;
+  f.active = (f.active === false);
+  save();
+  toast(tr(f.active ? 'Custom field enabled' : 'Custom field hidden', f.active ? 'ఫీల్డ్ ఆన్ అయింది' : 'ఫీల్డ్ దాచబడింది'));
+  openCustomFieldsManager();
+  draw();
+}
+
+function deleteCustomField(id) {
+  if (!confirm(tr('Delete this custom field from forms?', 'ఈ కస్టమ్ ఫీల్డ్‌ను తొలగించాలా?'))) return;
+  S.customFields = (S.customFields || []).filter(x => x && x.id !== id);
+  save();
+  toast(tr('Custom field removed', 'ఫీల్డ్ తొలగించబడింది'));
+  openCustomFieldsManager();
+  draw();
+}
+
+function renderAnnouncementsBanner(opts) {
+  const vid = (opts && opts.vid) || '';
+  const isPublic = Boolean(opts && opts.isPublic);
+  const list = (Array.isArray(S.announcements) ? S.announcements : [])
+    .filter(a => a && a.active !== false)
+    .filter(a => isPublic ? Boolean(a.showPublic) : (a.vid === 'all' || !vid || a.vid === vid))
+    .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.ts || 0) - (a.ts || 0))
+    .slice(0, isPublic ? 2 : 3);
+  if (!list.length) return '';
+  return `<div style="display:grid;gap:10px;margin:${isPublic ? '14px auto 0;max-width:1280px;padding:0 28px' : '0 0 14px'}">
+    ${list.map(a => {
+      const tone = a.tone === 'ok' ? 'var(--ok)' : (a.tone === 'warn' ? 'var(--warn)' : (a.tone === 'info' ? '#3B82F6' : 'var(--brass)'));
+      const ctaBtn = a.cta === 'apply'
+        ? `<button class="gold" style="padding:7px 14px;font-size:12.5px" onclick="openApplicationForm(${opts && opts.mid ? "'" + esc(opts.mid) + "'" : ''})">${esc(a.ctaLabel || tr('Open Application →','దరఖాస్తు తెరవండి →'))}</button>`
+        : (a.cta === 'pay' && !isPublic
+          ? `<button class="gold" style="padding:7px 14px;font-size:12.5px" onclick="document.getElementById('pay-section')?.scrollIntoView({behavior:'smooth'})">${esc(a.ctaLabel || tr('Pay Now →','ఇప్పుడే చెల్లించండి →'))}</button>`
+          : (a.cta === 'link' && a.ctaUrl && /^https:\/\//i.test(a.ctaUrl)
+            ? `<a class="btn gold" style="padding:7px 14px;font-size:12.5px" href="${esc(a.ctaUrl)}" target="_blank" rel="noopener">${esc(a.ctaLabel || tr('Open Link →','లింక్ తెరవండి →'))}</a>`
+            : ''));
+      const vObj = a.vid && a.vid !== 'all' ? vil(a.vid) : null;
+      return `<div class="card" style="padding:14px 18px;border:1px solid ${tone};border-left:5px solid ${tone};background:var(--well);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:0">
+        <div style="flex:1;min-width:220px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+            <span class="chip" style="border-color:${tone};color:${tone};font-size:10.5px">${esc(a.category || 'NOTICE')}</span>
+            ${a.pinned ? `<span class="chip warn" style="font-size:10px">${tr('PINNED','పిన్ చేయబడింది')}</span>` : ''}
+            ${vObj ? `<span class="chip" style="font-size:10px">${esc(vl(vObj))}</span>` : `<span class="chip" style="font-size:10px">${tr('All Participants','అందరికీ')}</span>`}
+            <span class="mute" style="font-size:11px">${a.ts ? new Date(a.ts).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata'}) : ''}</span>
+          </div>
+          <b style="font-size:15px">${esc(a.title || '')}</b>
+          <div class="mute" style="font-size:13px;margin-top:3px;line-height:1.5">${esc(a.message || '')}</div>
+        </div>
+        ${ctaBtn ? `<div class="row">${ctaBtn}</div>` : ''}
+      </div>`;
+    }).join('')}
+  </div>`;
+}
+
+async function publishAnnouncement() {
+  if (!isStaff() || U.role !== 'a') return;
+  const title = ($('#pub_title')?.value || '').trim().slice(0, 120);
+  const message = ($('#pub_msg')?.value || '').trim().slice(0, 800);
+  const category = ($('#pub_cat')?.value || 'OFFICIAL NOTICE').trim().slice(0, 40);
+  const tone = ($('#pub_tone')?.value || 'urgent').trim();
+  const vid = ($('#pub_vid')?.value || 'all').trim();
+  const showPublic = Boolean($('#pub_public')?.checked);
+  const pinned = Boolean($('#pub_pin')?.checked);
+  const alsoBroadcast = Boolean($('#pub_notify')?.checked);
+  const reqAck = Boolean($('#pub_req_ack')?.checked);
+  const cta = ($('#pub_cta')?.value || 'none').trim();
+  const ctaLabel = ($('#pub_ctalbl')?.value || '').trim().slice(0, 50);
+  const ctaUrl = ($('#pub_ctaurl')?.value || '').trim().slice(0, 240);
+  const errEl = $('#pub_err');
+  if (errEl) errEl.textContent = '';
+
+  if (!title || !message) {
+    if (errEl) errEl.textContent = tr('Enter both Announcement Title and Message', 'ప్రకటన శీర్షిక మరియు సందేశాన్ని నమోదు చేయండి');
+    return;
+  }
+  if (cta === 'link' && !/^https:\/\//i.test(ctaUrl)) {
+    if (errEl) errEl.textContent = tr('Enter a valid https:// link URL', 'సరైన https:// లింక్ ఇవ్వండి');
+    return;
+  }
+
+  S.announcements = Array.isArray(S.announcements) ? S.announcements : [];
+  const ann = {
+    id: 'ann_' + uid(),
+    title, message, category, tone, vid, showPublic, pinned,
+    cta, ctaLabel, ctaUrl: cta === 'link' ? ctaUrl : '',
+    active: true,
+    ts: Date.now()
+  };
+  S.announcements.unshift(ann);
+  try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
+  if (typeof safeFetch === 'function') {
+    await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({}, S, getApiAuthPayload()))
+    }).catch(() => {});
+  }
+
+  if (alsoBroadcast && typeof safeFetch === 'function') {
+    safeFetch('/api/mail-notify', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({
+        event: 'broadcast_customer_email',
+        payload: {
+          vid,
+          filterMode: 'all',
+          subject: title,
+          badge: category,
+          message,
+          includeLoanSummary: false,
+          requireAck: reqAck,
+          sendEmail: true,
+          sendInApp: true
+        }
+      }, getApiAuthPayload()))
+    }).catch(() => {});
+  } else if (reqAck && typeof safeFetch === 'function') {
+    await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({
+        action: 'send_admin_notice',
+        title,
+        message,
+        tone,
+        targetMode: vid === 'all' ? 'all' : 'village',
+        targetVid: vid === 'all' ? '' : vid,
+        sendEmail: false
+      }, getApiAuthPayload()))
+    }).catch(() => {});
+  }
+
+  if ($('#pub_title')) $('#pub_title').value = '';
+  if ($('#pub_msg')) $('#pub_msg').value = '';
+  toast(tr('Published live in app for all matching participants ✓', 'యాప్‌లో అందరికీ ప్రచురించబడింది ✓'));
+  draw();
+}
+
+function toggleAnnouncement(id, field) {
+  const a = (S.announcements || []).find(x => x && x.id === id);
+  if (!a) return;
+  if (field === 'pin') a.pinned = !a.pinned;
+  else if (field === 'active') a.active = (a.active === false);
+  save();
+  toast(tr('Notice updated ✓', 'ప్రకటన అప్‌డేట్ అయింది ✓'));
+  draw();
+}
+
+function deleteAnnouncement(id) {
+  if (!confirm(tr('Delete this published announcement?', 'ఈ ప్రకటనను తొలగించాలా?'))) return;
+  S.announcements = (S.announcements || []).filter(x => x && x.id !== id);
+  save();
+  toast(tr('Announcement deleted', 'ప్రకటన తొలగించబడింది'));
+  draw();
+}
+
+function openFeatureSpotlight(idx) {
+  const specs = [
+    [tr('Live Khata Trust Score (300–900)','లైవ్ ఖాతా ట్రస్ట్ స్కోర్ (300–900)'), tr('Every on-time weekly repayment (+6 pts), completed loan cycle (+60 pts), and verified Digital KYC (+50 pts) increases your personal Trust Score automatically—raising your unlocked credit limit from ₹10,000 up to ₹50,000+.','ప్రతి సకాల చెల్లింపుతో (+6 పాయింట్లు), పూర్తయిన రుణంతో (+60 పాయింట్లు) మరియు KYC ధృవీకరణతో (+50 పాయింట్లు) మీ స్కోర్ పెరిగి ₹50,000+ వరకు రుణ పరిమితి లభిస్తుంది.')],
+    [tr('1-Tap Offline UPI QR & Instant Receipts','ఆఫ్‌లైన్ UPI QR & తక్షణ రసీదులు'), tr('Scan generated UPI QR codes with PhonePe, GPay, Paytm, or BHIM with zero external network lag, save QR images to share, and get immutable receipts with embedded QR verification links.','ఫోన్‌పే, జీపే, పేటీఎం లేదా భీమ్ ద్వారా సులభంగా స్కాన్ చేసి చెల్లించండి. ప్రతి చెల్లింపునకు QR ధృవీకరణ రసీదు వెంటనే జారీ అవుతుంది.')],
+    [tr('Wait-Till Scheduled Disbursal Tracker','మంజూరు తేదీ లైవ్ ట్రాకర్'), tr('Once Approved-in-Principle, see the exact scheduled cash disbursal date and admin coordination note directly inside your Khata dashboard in real time.','రుణం ఆమోదించబడిన తర్వాత ఏ తేదీన నగదు మంజూరు చేయబడుతుందో మీ ఖాతాలోనే నేరుగా చూడవచ్చు.')],
+    [tr('Instant Theme PDF & CSV Passbooks','తక్షణ PDF & CSV పాస్‌బుక్ స్టేట్‌మెంట్లు'), tr('Export transaction history filtered by payments or loans as Excel-ready CSV files, or generate crisp print-ready PDF agreements, receipts, and passbooks anytime.','మీ పూర్తి లావాదేవీలను CSV లేదా ప్రింట్-రెడీ PDF పాస్‌బుక్ మరియు ఒప్పంద పత్రాలుగా ఎప్పుడైనా డౌన్‌లోడ్ చేసుకోండి.')]
+  ];
+  const item = specs[idx] || specs[0];
+  openM(`<div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:12px"><div style="font-size:11px;font-weight:800;letter-spacing:1px;color:var(--brass)">GANGAYA DIGITAL KHATA</div><h3 style="margin:4px 0 0">${esc(item[0])}</h3></div><p style="font-size:14.5px;line-height:1.65;color:var(--ink)">${esc(item[1])}</p><div class="row" style="margin-top:16px"><button class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button><button class="gold grow" onclick="closeM();document.getElementById('ph')?.focus()">${tr('Sign In Now','ఇప్పుడే సైన్ ఇన్')}</button></div>`);
+}
+
+function parseValidDobClient(dobStr) {
+  const s = String(dobStr || '').trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return { ok: false, error: tr('Date of Birth is mandatory (YYYY-MM-DD)', 'పుట్టిన తేదీ (DOB) తప్పనిసరి') };
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {
+    return { ok: false, error: tr('Enter a valid calendar Date of Birth', 'సరైన పుట్టిన తేదీని నమోదు చేయండి') };
+  }
+  const now = new Date();
+  let age = now.getUTCFullYear() - y;
+  const mDiff = now.getUTCMonth() - (mo - 1);
+  if (mDiff < 0 || (mDiff === 0 && now.getUTCDate() < d)) age--;
+  if (age < 18 || age > 110) return { ok: false, error: tr('Applicant must be between 18 and 110 years old', 'వయస్సు 18 మరియు 110 సంవత్సరాల మధ్య ఉండాలి') };
+  return { ok: true, dob: s, y, mo, d };
+}
+
+function validatePasswordClient(pw, dobStr, ctx) {
+  const s = String(pw || '');
+  if (s.length < 8 || s.length > 64) return tr('Password must be 8–64 characters long', 'పాస్‌వర్డ్ 8 నుండి 64 అక్షరాలు ఉండాలి');
+  if (!/[A-Z]/.test(s)) return tr('Password must include at least 1 uppercase letter (A-Z)', 'పాస్‌వర్డ్‌లో కనీసం 1 క్యాపిటల్ అక్షరం (A-Z) ఉండాలి');
+  if (!/[a-z]/.test(s)) return tr('Password must include at least 1 lowercase letter (a-z)', 'పాస్‌వర్డ్‌లో కనీసం 1 చిన్న అక్షరం (a-z) ఉండాలి');
+  if (!/[0-9]/.test(s)) return tr('Password must include at least 1 number (0-9)', 'పాస్‌వర్డ్‌లో కనీసం 1 అంకె (0-9) ఉండాలి');
+  if (!/[^A-Za-z0-9\s]/.test(s)) return tr('Password must include at least 1 special character (!@#$%^&* etc.)', 'పాస్‌వర్డ్‌లో కనీసం 1 ప్రత్యేక చిహ్నం (!@#$% మొ.) ఉండాలి');
+  const lower = s.toLowerCase();
+  const digitsOnly = s.replace(/\D+/g, '');
+  const phone = String((ctx && ctx.phone) || '').replace(/\D+/g, '');
+  if (phone && (lower.includes(phone) || (phone.length >= 6 && lower.includes(phone.slice(-6))) || (phone.length >= 6 && lower.includes(phone.slice(0, 6))))) {
+    return tr('Password cannot contain your mobile number or its digits', 'పాస్‌వర్డ్‌లో మీ మొబైల్ నంబర్ ఉండకూడదు');
+  }
+  const dob = parseValidDobClient(dobStr);
+  if (dob.ok) {
+    const mm = String(dob.mo).padStart(2, '0');
+    const dd = String(dob.d).padStart(2, '0');
+    const yy = String(dob.y);
+    const dobTokens = [dob.dob, dd + mm + yy, yy + mm + dd, mm + dd + yy, dd + mm + yy.slice(-2), yy];
+    if (dobTokens.some(tok => lower.includes(tok) || (digitsOnly && digitsOnly.includes(tok)))) {
+      return tr('Password cannot contain your Date of Birth or birth year', 'పాస్‌వర్డ్‌లో మీ పుట్టిన తేదీ ఉండకూడదు');
+    }
+  }
+  const rawNames = [ctx && ctx.name, ctx && ctx.te].filter(Boolean);
+  for (const nmStr of rawNames) {
+    const cleaned = String(nmStr).toLowerCase().trim();
+    if (cleaned.length >= 3 && lower.includes(cleaned)) {
+      return tr('Password cannot contain your name', 'పాస్‌వర్డ్‌లో మీ పేరు ఉండకూడదు');
+    }
+    const parts = cleaned.split(/[\s._-]+/).filter(t => t.length >= 3);
+    for (const part of parts) {
+      if (lower.includes(part)) return tr('Password cannot contain parts of your name', 'పాస్‌వర్డ్‌లో మీ పేరులోని భాగం ఉండకూడదు');
+    }
+  }
+  return null;
+}
+
+const PASSWORD_RULES_HINT = () => tr(
+  'Min 8 chars · 1 Uppercase (A-Z) · 1 Lowercase (a-z) · 1 Number (0-9) · 1 Special (!@#$) · Cannot use Name, DOB, or Mobile.',
+  'కనీసం 8 అక్షరాలు · 1 క్యాపిటల్ (A-Z) · 1 స్మాల్ (a-z) · 1 అంకె (0-9) · 1 స్పెషల్ (@#$) · పేరు, పుట్టిన తేదీ, ఫోన్ వాడకూడదు.'
+);
+
+function openApplicationForm(existingMid) {
+  const m = existingMid ? mem(existingMid) : (typeof U !== 'undefined' && U.role === 'c' ? S.members.find(x => x && x.phone === U.phone && !x.arch) : null);
+  const vs = Array.isArray(S.villages) ? S.villages : [];
+  const k = m && S.kyc ? S.kyc[m.id] : null;
+  const defVid = (m && m.vid) || (vs[0] && vs[0].id) || '';
+  const hasExistingLoan = Boolean(m && (due(m) > 0 || (S.reqs || []).some(r => r && r.mid === m.id && (r.status === 'pending' || r.status === 'waiting'))));
+  const defAmt = (!m || !hasExistingLoan) ? (m ? '' : '10000') : '0';
+  const loanBlockHtml = hasExistingLoan ? `
+    <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:12px;margin-top:12px;font-size:12.5px;color:var(--mute);line-height:1.5">
+      <b style="color:var(--ink)">${tr('Active / Pending Loan Detected','ప్రస్తుతం కొనసాగుతున్న రుణం ఉంది')}:</b>
+      ${tr('Submitting this form updates your customer profile & enables official email notifications. Additional loan requests are disabled while an active loan is open.','ఈ ఫారమ్ ద్వారా మీ కస్టమర్ వివరాలు & ఈమెయిల్ నోటిఫికేషన్లు అప్‌డేట్ అవుతాయి. ప్రస్తుత రుణం కొనసాగుతున్నందున కొత్త రుణ అభ్యర్థన అందుబాటులో ఉండదు.')}
+    </div>` : `
+    <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:12px;margin-top:12px">
+      <label class="chk" style="margin:0 0 8px">
+        <input type="checkbox" id="ap_wantloan" ${!m ? 'checked' : ''} onchange="calcAppPreview()">
+        <b>${m ? tr('Also request a new loan amount right now','ఇప్పుడే కొత్త రుణం కూడా అభ్యర్థించండి') : tr('Request Loan Amount With This Application','ఈ దరఖాస్తుతో రుణం అభ్యర్థించండి')}</b>
+      </label>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:10px">
+        <div>
+          <label for="ap_amt">${tr('Requested Principal (₹)','అవసరమైన అసలు (₹)')}</label>
+          <input id="ap_amt" type="number" min="0" max="500000" value="${defAmt}" oninput="calcAppPreview()" placeholder="10000">
+        </div>
+        <div>
+          <label for="ap_wks">${tr('Repayment Tenure (Weeks)','వారాలు')}</label>
+          <select id="ap_wks" onchange="calcAppPreview()">
+            <option value="10">10 ${tr('Weeks','వారాలు')}</option>
+            <option value="20" selected>20 ${tr('Weeks','వారాలు')}</option>
+            <option value="26">26 ${tr('Weeks','వారాలు')}</option>
+          </select>
+        </div>
+      </div>
+      <div id="ap_prev" class="mute" style="font-size:12.5px;margin-top:6px"></div>
+    </div>`;
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+      <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--brass)">${m ? tr('EXISTING APPLICANT PROFILE & EMAIL UPDATE','పాత దరఖాస్తుదారుడి పూర్తి వివరాలు & ఈమెయిల్') : tr('NEW CUSTOMER LOAN APPLICATION','కొత్త కస్టమర్ రుణ దరఖాస్తు')}</div>
+      <h3 style="margin:4px 0 0">${m ? tr('Complete Application & Enable Email Alerts','దరఖాస్తు పూర్తి చేసి ఈమెయిల్ అలర్ట్స్ పొందండి') : tr('Apply for Gangaya Village Credit','గంగయ్య గ్రామీణ రుణం కోసం దరఖాస్తు')}</h3>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px">
+      <div>
+        <label for="ap_name"><b>${tr('Full Name (English) *','పూర్తి పేరు (ఇంగ్లీష్) *')}</b></label>
+        <input id="ap_name" value="${esc(m ? m.name : '')}" placeholder="${tr('Enter full legal name','పూర్తి పేరు నమోదు చేయండి')}">
+      </div>
+      <div>
+        <label for="ap_te">${tr('Name (Telugu)','పేరు (తెలుగు)')}</label>
+        <input id="ap_te" value="${esc(m ? (m.te || '') : '')}" placeholder="${tr('Optional Telugu name','తెలుగులో పేరు')}">
+      </div>
+      <div>
+        <label for="ap_phone"><b>${tr('Mobile Number (10 digits) *','మొబైల్ నంబర్ (10 అంకెలు) *')}</b></label>
+        <input id="ap_phone" maxlength="10" inputmode="numeric" value="${esc(m ? m.phone : (window.curPhone || ''))}" ${m ? 'readonly' : ''} placeholder="9494201305">
+      </div>
+      <div>
+        <label for="ap_email"><b>${tr('Email Address (For Notifications) *','ఈమెయిల్ చిరునామా (అలర్ట్స్ కోసం) *')}</b></label>
+        <input id="ap_email" type="email" value="${esc(m ? (m.email || '') : '')}" placeholder="name@gmail.com">
+      </div>
+      <div>
+        <label for="ap_vid"><b>${tr('Select Village *','గ్రామం ఎంచుకోండి *')}</b></label>
+        <select id="ap_vid">
+          ${vs.length ? vs.map(v => `<option value="${esc(v.id)}" ${v.id === defVid ? 'selected' : ''}>${esc(vl(v))} (${day(v.day)})</option>`).join('') : `<option value="">${tr('No villages available','గ్రామాలు లేవు')}</option>`}
+        </select>
+      </div>
+      <div>
+        <label for="ap_occ"><b>${tr('Occupation / Business *','వృత్తి / వ్యాపారం *')}</b></label>
+        <input id="ap_occ" value="${esc(m ? (m.occupation || '') : '')}" placeholder="${tr('e.g. Kirana Shop, Agriculture, Dairy','ఉదా: కిరాణా షాపు, వ్యవసాయం, పాడి')}">
+      </div>
+      <div>
+        <label for="ap_inc">${tr('Monthly Income (₹)','నెలవారీ ఆదాయం (₹)')}</label>
+        <input id="ap_inc" type="number" min="0" value="${esc(m && m.income ? m.income : '')}" placeholder="15000">
+      </div>
+      <div>
+        <label for="ap_aad"><b>${tr('Optional Ref (Last 4 Aadhaar Digits Only)','ఐచ్ఛికం: చివరి 4 ఆధార్ అంకెలు మాత్రమే')}</b></label>
+        <input id="ap_aad" maxlength="4" inputmode="numeric" value="${esc(((m && m.aadhaarLast4) || (k && k.aadhaar ? k.aadhaar : '')).slice(-4))}" placeholder="${tr('Optional last 4 digits (e.g. 4321)','ఐచ్ఛికం: చివరి 4 అంకెలు')}">
+      </div>
+      <div>
+        <label for="ap_dob"><b>${tr('Date of Birth (Mandatory) *','పుట్టిన తేదీ (తప్పనిసరి) *')}</b></label>
+        <input id="ap_dob" type="date" max="${ist()}" value="${esc((m && m.dob) || '')}">
+      </div>
+    </div>
+
+    <label for="ap_addr" style="margin-top:10px"><b>${tr('Complete Residential Address *','పూర్తి నివాస చిరునామా *')}</b></label>
+    <textarea id="ap_addr" rows="2" placeholder="${tr('House No, Street, Landmark, Mandal','ఇంటి నం, వీధి, గ్రామం, మండలం')}">${esc((m && m.address) || (k && k.addr) || '')}</textarea>
+
+    ${renderCustomFieldInputs(m && m.customData)}
+
+    ${loanBlockHtml}
+
+    <label class="chk" style="margin-top:12px">
+      <input type="checkbox" id="ap_consent" checked>
+      <span style="font-size:12px">${tr('I confirm these details are accurate and agree to receive official loan, receipt & alert emails at the email address above.','పై వివరాలు నిజమైనవని మరియు నా ఈమెయిల్‌కు అధికారిక నోటిఫికేషన్లు రావడానికి అంగీకరిస్తున్నాను.')}</span>
+    </label>
+    ${m && m.appSubmitted ? `<label class="chk" style="margin-top:6px"><input type="checkbox" id="ap_send_mail"><span style="font-size:12px;color:var(--mute)">${tr('Send email confirmation for this field update (leave unchecked to update silently without sending mail)','ఈ మార్పులకు ఈమెయిల్ పంపండి (ఈమెయిల్ వద్దనుకుంటే టిక్ చేయకండి)')}</span></label>` : ''}
+
+    <div class="err" id="ape"></div>
+    <div class="row" style="margin-top:14px">
+      <button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button class="gold grow" id="ap_btn" onclick="submitApplicationForm('${m ? esc(m.id) : ''}')">${m && m.appSubmitted ? tr('Save Updated Fields ✓','మార్పులు సేవ్ చేయండి ✓') : tr('Submit Application & Enable Email ✓','దరఖాస్తు సమర్పించండి ✓')}</button>
+    </div>
+  `);
+  calcAppPreview();
+}
+
+function calcAppPreview() {
+  const prev = $('#ap_prev');
+  if (!prev) return;
+  const want = $('#ap_wantloan') ? $('#ap_wantloan').checked : true;
+  const amt = Math.max(0, Number($('#ap_amt')?.value || 0) || 0);
+  const wks = Math.max(1, Number($('#ap_wks')?.value || 20) || 20);
+  if (!want || amt <= 0) {
+    prev.textContent = tr('Submitting application & email notification registration without new loan disbursement.', 'కొత్త రుణ అభ్యర్థన లేకుండా మీ పూర్తి వివరాలు & ఈమెయిల్ నమోదు చేయబడుతుంది.');
+    return;
+  }
+  const rep = Math.round(amt * 1.2);
+  const inst = Math.max(1, Math.round(rep / wks));
+  prev.innerHTML = `${tr('Estimated Repayable:','అంచనా మొత్తం:')} <b>${inr(rep)}</b> · ${tr('Weekly Installment:','వారపు వాయిదా:')} <b>${inr(inst)}/wk</b> (${wks} ${tr('weeks','వారాలు')})`;
+}
+
+async function submitApplicationForm(existingMid) {
+  const err = $('#ape');
+  const setE = (msg) => { if (err) err.textContent = msg; };
+  const name = ($('#ap_name')?.value || '').trim();
+  const te = ($('#ap_te')?.value || '').trim() || name;
+  const phone = ($('#ap_phone')?.value || '').trim();
+  const email = ($('#ap_email')?.value || '').trim().toLowerCase();
+  const vid = ($('#ap_vid')?.value || '').trim();
+  const occupation = ($('#ap_occ')?.value || '').trim();
+  const income = Math.max(0, Number($('#ap_inc')?.value || 0) || 0);
+  const aadhaarRaw = ($('#ap_aad')?.value || '').replace(/\D+/g, '');
+  const dob = ($('#ap_dob')?.value || '').trim();
+  const address = ($('#ap_addr')?.value || '').trim();
+  const targetM = existingMid ? mem(existingMid) : S.members.find(x => x && x.phone === phone && !x.arch);
+  const hasExistingLoan = Boolean(targetM && (due(targetM) > 0 || (S.reqs || []).some(r => r && r.mid === targetM.id && (r.status === 'pending' || r.status === 'waiting'))));
+  const isLoanRequest = !hasExistingLoan && Boolean($('#ap_wantloan') && $('#ap_wantloan').checked);
+  const amt = isLoanRequest ? Math.max(0, Math.round(Number($('#ap_amt')?.value || 0) || 0)) : 0;
+  const weeks = Math.max(1, Math.round(Number($('#ap_wks')?.value || 20) || 20));
+
+  if (!name || name.length < 2) return setE(tr('Enter applicant full name', 'పూర్తి పేరు నమోదు చేయండి'));
+  if (!/^\d{10}$/.test(phone)) return setE(tr('Enter a valid 10-digit mobile number', 'సరైన 10 అంకెల మొబైల్ నంబర్ నమోదు చేయండి'));
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setE(tr('Enter a valid email address for notifications', 'సరైన ఈమెయిల్ చిరునామా నమోదు చేయండి'));
+  if (!vid) return setE(tr('Please select your village from the dropdown', 'దయచేసి గ్రామం ఎంచుకోండి'));
+  if (!occupation) return setE(tr('Enter your occupation or business', 'వృత్తి లేదా వ్యాపారం నమోదు చేయండి'));
+  if (aadhaarRaw && aadhaarRaw.length > 0 && aadhaarRaw.length < 4) return setE(tr('If providing Aadhaar ref, enter last 4 digits', 'ఆధార్ రిఫరెన్స్ ఇస్తే చివరి 4 అంకెలు ఇవ్వండి'));
+  const dobChk = parseValidDobClient(dob);
+  if (!dobChk.ok) return setE(dobChk.error);
+  if (!address || address.length < 4) return setE(tr('Enter complete residential address', 'పూర్తి నివాస చిరునామా నమోదు చేయండి'));
+  if (isLoanRequest && amt <= 0) return setE(tr('Enter requested loan amount above ₹0', 'రుణ మొత్తం ₹0 కంటే ఎక్కువ నమోదు చేయండి'));
+  const cfRead = readCustomFieldInputs();
+  if (!cfRead.ok) return setE(cfRead.error);
+  if (!$('#ap_consent')?.checked) return setE(tr('Please accept consent to submit and receive email updates', 'ఈమెయిల్ అప్‌డేట్ల కోసం సమ్మతి ఇవ్వండి'));
+
+  const btn = $('#ap_btn');
+  if (btn) btn.disabled = true;
+  setE('');
+
+  const payload = {
+    action: 'submit_application',
+    application: {
+      existingMid: existingMid || '',
+      name, te, phone, email, vid, address, occupation, income,
+      dob: dobChk.dob,
+      aadhaar: aadhaarRaw.slice(-4),
+      customData: cfRead.data || {},
+      sendUpdateEmail: Boolean($('#ap_send_mail')?.checked),
+      amt, weeks, isLoanRequest
+    }
+  };
+  const authPart = getApiAuthPayload();
+  if (authPart._auth) payload._auth = authPart._auth;
+  if (authPart.adminHash) payload.adminHash = authPart.adminHash;
+
+  if (typeof fetch === 'function') {
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const tId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 12000) : null;
+    try {
+      const fetchOpts = {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload)
+      };
+      if (ctrl) fetchOpts.signal = ctrl.signal;
+      const res = await safeFetch('/api/db', fetchOpts);
+      if (tId) clearTimeout(tId);
+      const out = await safeJson(res);
+      if (!res || !res.ok || !out || !out.ok) {
+        if (btn) btn.disabled = false;
+        return setE((out && out.error) || tr('Failed to submit application', 'దరఖాస్తు సమర్పణలో లోపం'));
+      }
+      if (out.custToken) setCustomerToken(out.custToken);
+      const targetId = existingMid || (out.member && out.member.id) || '';
+      const m = targetId ? mem(targetId) : null;
+      if (m) {
+        if (out.member) {
+          Object.assign(m, out.member);
+        } else {
+          m.name = name;
+          m.te = te;
+          m.vid = vid;
+          m.email = email;
+          m.address = address;
+          m.occupation = occupation;
+          m.income = income;
+          m.aadhaarLast4 = aadhaarRaw.slice(-4);
+          m.dob = dobChk.dob;
+          m.appSubmitted = true;
+        }
+        const kEntry = S.kyc && S.kyc[m.id];
+        if (kEntry && !(kEntry.locked && !kEntry.redo)) {
+          kEntry.addr = address;
+          if (aadhaarRaw.length >= 4) kEntry.aadhaar = aadhaarRaw.slice(-4);
+        }
+      }
+      if (out.application) {
+        S.applications = dedupeApplicationsClient([...(S.applications || []), out.application]);
+      }
+      try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
+      closeM();
+      toast(out.customerEmailSent
+        ? tr(`Application #${out.applicationId} saved & confirmation email sent to ${email}`, `దరఖాస్తు #${out.applicationId} సేవ్ & ఈమెయిల్ పంపబడింది (${email})`)
+        : tr(`Fields updated & saved for #${out.applicationId} ✓ (no email sent)`, `వివరాలు సేవ్ అయ్యాయి #${out.applicationId} ✓ (ఈమెయిల్ పంపబడలేదు)`));
+      draw();
+      loadServerDB(true);
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      setE(tr('Network error submitting application. Check connection and try again.', 'నెట్‌వర్క్ లోపం. మళ్లీ ప్రయత్నించండి.'));
+    }
+  }
+}
+
+async function notifyCustomerByEmail(mid, info) {
+  if (typeof safeFetch !== 'function' || typeof isStaff !== 'function' || !isStaff()) return;
+  const m = mem(mid);
+  const email = (info && info.email) || (m && m.email) || '';
+  if (!email) return;
+  try {
+    safeFetch('/api/mail-notify', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({
+        event: 'customer_notify',
+        payload: Object.assign({ mid, email }, info || {})
+      }, getApiAuthPayload()))
+    }).catch(() => {});
+  } catch (e) {}
+}
+
+async function askExistingApplicants() {
+  if (typeof safeFetch !== 'function' || !isStaff()) return;
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'ask_existing_applicants' }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (res && res.ok && out && out.ok) {
+      toast(tr(`Asked ${out.askedCount} existing applicant(s) to submit email & details ✓`, `${out.askedCount} మంది పాత సభ్యులకు నోటీసు పంపబడింది ✓`));
+      loadServerDB(false);
+    } else {
+      toast((out && out.error) || tr('Request failed', 'విఫలమైంది'));
+    }
+  } catch (e) {
+    toast(tr('Network error', 'నెట్‌వర్క్ లోపం'));
+  }
+}
+
+function takeActionLock(key) {
+  if (typeof window === 'undefined') return true;
+  window.__actLock = window.__actLock || {};
+  const now = Date.now();
+  if (window.__actLock[key] && (now - window.__actLock[key] < 2500)) return false;
+  window.__actLock[key] = now;
+  return true;
+}
+
+function approveApplicationLocal(id) {
+  if (!takeActionLock('app_' + id)) return;
+  const app = (S.applications || []).find(a => a && a.id === id);
+  if (!app || app.status !== 'pending') return;
+  let m = S.members.find(x => x && x.phone === app.phone && !x.arch);
+  if (!m) {
+    m = {
+      id: uid(), name: app.name, te: app.te || app.name, phone: app.phone,
+      email: app.email, vid: app.vid, address: app.address || '', occupation: app.occupation || '',
+      income: app.income || 0, aadhaarLast4: app.aadhaar || '', dob: app.dob || '',
+      appSubmitted: true, pass: '', hasPass: false, arch: false
+    };
+    S.members.push(m);
+  } else {
+    m.email = app.email || m.email;
+    m.address = app.address || m.address;
+    m.occupation = app.occupation || m.occupation;
+    m.income = app.income || m.income;
+    if (app.dob) m.dob = app.dob;
+    m.appSubmitted = true;
+  }
+  const now = Date.now();
+  m.updatedAt = now;
+  app.mid = m.id;
+  app.status = 'approved';
+  app.updatedAt = now;
+  app.ts = Math.max(app.ts || 0, now);
+  if (Number(app.amt || 0) > 0) {
+    const a = Number(app.amt);
+    const r = Number(app.repay || Math.round(a * 1.2));
+    const i = Number(app.inst || Math.max(1, Math.round(r / (app.weeks || 20))));
+    S.txns.push({ id: uid(), mid: m.id, type: 'loan', amt: a, repay: r, inst: i, d: ist(), ts: now, updatedAt: now, by: 'Admin', sent: false });
+  }
+  note(m.id, `Welcome! Your application #${app.id} is approved.`, `స్వాగతం! మీ దరఖాస్తు #${app.id} ఆమోదించబడింది.`);
+  save({ immediate: true });
+  notifyCustomerByEmail(m.id, {
+    email: app.email,
+    badge: 'APPLICATION APPROVED ✓',
+    title: `Congratulations ${app.name}! Application #${app.id} Approved`,
+    subject: `[Gangaya Finance] Application #${app.id} Approved!`,
+    pairs: [['Application ID', app.id], ['Member Name', app.name], ['Login Mobile', app.phone], ['Status', app.amt ? `Approved (${inr(app.amt)})` : 'Account Activated ✓']]
+  });
+  toast(tr(`Approved application for ${app.name} ✓`, `${app.name} దరఖాస్తు ఆమోదించబడింది ✓`));
+  draw();
+}
+
+function rejectApplicationLocal(id) {
+  if (!takeActionLock('app_' + id)) return;
+  const app = (S.applications || []).find(a => a && a.id === id);
+  if (!app || app.status !== 'pending') return;
+  const now = Date.now();
+  app.status = 'rejected';
+  app.updatedAt = now;
+  app.ts = Math.max(app.ts || 0, now);
+  save({ immediate: true });
+  if (app.email) {
+    notifyCustomerByEmail(app.mid || '', {
+      email: app.email,
+      badge: 'APPLICATION UPDATE',
+      title: `Gangaya Finance Application #${app.id} Update`,
+      subject: `[Gangaya Finance] Application #${app.id} Status`,
+      pairs: [['Application ID', app.id], ['Applicant', app.name], ['Status', 'Declined']]
+    });
+  }
+  toast(tr('Application declined & applicant notified', 'దరఖాస్తు తిరస్కరించబడింది'));
+  draw();
+}
+
+/* ---------- Borrower Login (Full Netflix Streaming Studio Experience) ---------- */
+function login(){
+  const cookieBannerHtml = !localStorage.getItem('g_cookie_consent') ? `
+    <div class="cookie-banner" id="cbanner">
+      <div>
+        <b>${tr('Cookie & Privacy Notice','కుకీ & గోప్యతా గమనిక')}:</b> ${tr('We use strictly essential session security cookies and local ledger caching. Zero ad tracking.','లాగిన్ సెషన్ భద్రత కోసం మాత్రమే కుకీలను ఉపయోగిస్తాము. ప్రకటన ట్రాకింగ్ లేదు.')}
+      </div>
+      <div>
+        <button class="gold" onclick="acceptCookieConsent()">${tr('Accept & Continue','అంగీకరించు & కొనసాగించు')}</button>
+      </div>
+    </div>
+  ` : '';
+
+  const cm = calcLoanMetrics(window.calcAmt, window.calcWeeks);
+  const allPlans = [
+    { cat:'starter', tag: tr('FAST START','త్వరిత'), title: tr('Quick Family Support','కుటుంబ అవసరాల రుణం'), amt: 5000, wks: 10, desc: tr('Short 10-week bridge support with fast approval on weekly collection visits.','అత్యవసర కుటుంబ అవసరాల కోసం 10 వారాల సులభ వాయిదా రుణం.') },
+    { cat:'shop', tag: tr('MOST POPULAR','అత్యంత ప్రజాదరణ'), title: tr('Village Trade & Shop Credit','చిరు వ్యాపార & కిరాణా రుణం'), amt: 10000, wks: 20, desc: tr('Zero hidden deductions. Full cash in hand on collection day with live passbook tracking.','ఎటువంటి దాచిన కటింగ్స్ లేకుండా పూర్తి నగదుతో 20 వారాల వ్యాపార రుణం.') },
+    { cat:'farm', tag: tr('SEASONAL','వ్యవసాయ సీజన్'), title: tr('Agriculture & Farm Bridge','వ్యవసాయ & పంట సహాయ రుణం'), amt: 20000, wks: 20, desc: tr('Built for seeds, fertilizers, and seasonal cash-flow without bank queues or collateral hassle.','విత్తనాలు, ఎరువులు మరియు పంట అవసరాల కోసం బ్యాంకు క్యూలు లేని రుణం.') },
+    { cat:'gold', tag: tr('PRIORITY TIER','ప్రీమియం సభ్యులు'), title: tr('Gold-Tier Business Expansion','గోల్డ్-టియర్ విస్తరణ రుణం'), amt: 50000, wks: 25, desc: tr('Higher credit limits unlocked automatically as your Khata Trust Score reaches Gold & Platinum.','మీ ఖాతా ట్రస్ట్ స్కోర్ పెరిగేకొద్దీ తక్కువ సమయంలో పెద్ద రుణ పరిమితి.') }
+  ];
+  const plans = window.homePlanCat === 'all' ? allPlans : allPlans.filter(p => p.cat === window.homePlanCat);
+
+  const topFeatures = [
+    { num: '1', title: tr('Live Khata Trust Score','లైవ్ ఖాతా ట్రస్ట్ స్కోర్'), desc: tr('Watch your credit score (300–900) rise with every on-time week, unlocking faster approvals and higher limits.','ప్రతి సకాల చెల్లింపుతో మీ ట్రస్ట్ స్కోర్ (300–900) పెరిగి అధిక రుణ అర్హత లభిస్తుంది.') },
+    { num: '2', title: tr('1-Tap UPI & QR Receipts','1-ట్యాప్ UPI & QR రసీదులు'), desc: tr('Scan to pay any weekly installment via PhonePe/GPay or pay cash at doorstep with instant QR receipts.','ఫోన్‌పే/జీపే ద్వారా లేదా కలెక్టర్‌కు నగదుగా చెల్లించి వెంటనే QR రసీదు పొందండి.') },
+    { num: '3', title: tr('Wait-Till Disbursal Tracker','మంజూరు తేదీ లైవ్ ట్రాకర్'), desc: tr('Track review status and exact scheduled disbursal dates directly on your dashboard in real time.','మీ రుణం ఏ తేదీన మంజూరవుతుందో డాష్‌బోర్డ్‌లో నేరుగా చూసుకోవచ్చు.') },
+    { num: '4', title: tr('Instant PDF & CSV Statements','తక్షణ PDF & CSV స్టేట్‌మెంట్లు'), desc: tr('Download official printable passbooks, legal agreements, and full transaction CSV statements anytime.','ఎప్పుడైనా పాస్‌బుక్ PDF, ఒప్పందం మరియు CSV స్టేట్‌మెంట్‌లను డౌన్‌లోడ్ చేయండి.') }
+  ];
+
+  const faqs = [
+    [tr('How do I get a Gangaya Finance loan?','గంగయ్య ఫైనాన్స్‌లో రుణం ఎలా పొందాలి?'), tr('Registered community members can sign in with their 10-digit mobile number and request an amount directly. New members can ask their village field collector to register them on the next collection visit.','నమోదైన సభ్యులు తమ 10 అంకెల మొబైల్ నంబర్‌తో లాగిన్ అయి నేరుగా అభ్యర్థించవచ్చు. కొత్తవారు గ్రామ కలెక్టర్‌ను సంప్రదించి నమోదు చేసుకోవచ్చు.')],
+    [tr('Is Gangaya Finance a bank or RBI-regulated NBFC?','గంగయ్య ఫైనాన్స్ బ్యాంకా లేక RBI సంస్థనా?'), tr('No. Gangaya Finance is an independent private village money-lending initiative serving local families in Andhra Pradesh through transparent mutual agreements, not a commercial bank or RBI-regulated entity.','కాదు. ఇది ఆంధ్రప్రదేశ్ గ్రామీణ కుటుంబాల కోసం మా స్వంత ప్రైవేట్ మనీ లెండింగ్ సేవ. ఇది బ్యాంకు లేదా RBI పరిధిలోని సంస్థ కాదు.')],
+    [tr('Are there any pre-closure penalties if I pay early?','ముందుగానే పూర్తి రుణం చెల్లిస్తే పెనాల్టీ ఉంటుందా?'), tr('Zero penalties. You can clear your full remaining balance anytime in one click—your schedule closes automatically and a fresh cycle becomes available immediately.','ఎటువంటి పెనాల్టీ ఉండదు. మీరు ఎప్పుడైనా పూర్తి బకాయిని ఒకేసారి చెల్లించి రుణాన్ని క్లియర్ చేసుకోవచ్చు.')],
+    [tr('How are receipts and passbooks verified?','రసీదులు మరియు పాస్‌బుక్ ఎలా ధృవీకరించబడతాయి?'), tr('Every cash or UPI payment generates an immutable receipt with a unique verification code and QR link so neither side ever faces calculation disputes.','ప్రతి చెల్లింపునకు ప్రత్యేక కోడ్ మరియు QR ధృవీకరణ లింక్‌తో రసీదు జారీ చేయబడుతుంది.')]
+  ];
+
+  const villageCount = Math.max(3, (S.villages || []).length || 3);
+  const topNavLinks = `
+    <a class="on" onclick="window.scrollTo({top:0,behavior:'smooth'})">${tr('Home','హోమ్')}</a>
+    <a onclick="openApplicationForm()">${tr('Apply Now','కొత్త దరఖాస్తు')}</a>
+    <a onclick="document.getElementById('plans-rail')?.scrollIntoView({behavior:'smooth',block:'center'})">${tr('Programs','ప్లాన్‌లు')}</a>
+    <a onclick="document.getElementById('loan-calc')?.scrollIntoView({behavior:'smooth',block:'center'})">${tr('Calculator','క్యాలిక్యులేటర్')}</a>
+    <a onclick="document.getElementById('faq-band')?.scrollIntoView({behavior:'smooth',block:'center'})">${tr('FAQ','సందేహాలు')}</a>
+  `;
+
+  return head(tr('Private Community Credit · Andhra Pradesh','స్వంత గ్రామీణ ఫైనాన్స్ · ఆంధ్రప్రదేశ్'), `<button class="ghost" onclick="openApplicationForm()">${tr('Apply Now','కొత్త దరఖాస్తు')}</button><button class="gold" onclick="document.getElementById('ph')?.focus()">${tr('Sign In','సైన్ ఇన్')}</button>`, topNavLinks) + `
+  ${renderAnnouncementsBanner({ isPublic: true })}
+  <!-- Full-Bleed Edge-to-Edge Cinema Billboard -->
+  <section class="nf-stage">
+    <div class="nf-stage-inner">
+      <div>
+        <div class="nf-series-badge"><i>G</i> ${tr('PRIVATE VILLAGE CREDIT · ANDHRA PRADESH','స్వంత గ్రామీణ ఫైనాన్స్ · ఆంధ్రప్రదేశ్')}</div>
+        <h1 class="nf-hero-title">${tr('Fast Weekly Village Credit. Zero Bank Paperwork.','వేగవంతమైన వారపు గ్రామీణ రుణాలు.')}</h1>
+        <div class="nf-meta-row">
+          <span class="nf-match">99% ${tr('Transparent Match','పారదర్శక ఖాతా')}</span>
+          <span class="nf-hd-tag">EST. 1992</span>
+          <span class="nf-hd-tag">${villageCount}+ ${tr('VILLAGES','గ్రామాలు')}</span>
+          <span class="nf-hd-tag">0% ${tr('PENALTY','పెనాల్టీ')}</span>
+          <span class="nf-hd-tag">QR ${tr('PASSBOOK','పాస్‌బుక్')}</span>
+        </div>
+        <p style="font-size:16px;color:#CCCCCC;line-height:1.65;margin:0 0 22px;max-width:600px">
+          ${tr('Direct doorstep weekly money lending for families, small shops, and farmers across Andhra Pradesh. Every rupee, installment episode, and QR receipt streams live in your personal digital Khata.','ఆంధ్రప్రదేశ్ గ్రామాల్లోని కుటుంబాలు, చిరు వ్యాపారులు మరియు రైతుల కోసం డోర్‌స్టెప్ వారపు రుణ సేవలు. ప్రతి రూపాయి మరియు QR రసీదు మీ డిజిటల్ ఖాతాలో లైవ్‌గా కనిపిస్తాయి.')}
+        </p>
+        <div class="row">
+          <button class="nf-play" onclick="document.getElementById('ph')?.focus()">▶ ${tr('Access My Khata','నా ఖాతాలోకి వెళ్లండి')}</button>
+          <button class="gold" onclick="openApplicationForm()">+ ${tr('Apply for New Loan','కొత్త రుణ దరఖాస్తు')}</button>
+          <button onclick="document.getElementById('loan-calc')?.scrollIntoView({behavior:'smooth',block:'center'})">ⓘ ${tr('Weekly Calculator','వారపు క్యాలిక్యులేటర్')}</button>
+        </div>
+      </div>
+
+      <!-- Floating Sign-In Studio Dock -->
+      <div class="nf-auth-dock">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+          <h2 style="margin:0">${tr('Sign In','ఖాతాలోకి ప్రవేశించండి')}</h2>
+          <span class="chip" style="border-color:#E50914;color:#FF4D4F;background:#24080A">${tr('Member Portal','సభ్యుల పోర్టల్')}</span>
+        </div>
+        <p class="mute" style="font-size:13px;margin:0 0 10px">${tr('Use your 10-digit registered mobile number to check dues, pay UPI, or apply for credit.','బకాయి చూడటానికి లేదా చెల్లించడానికి మీ 10 అంకెల మొబైల్ నంబర్ నమోదు చేయండి.')}</p>
+        ${(() => {
+          const lc = readBootLoginCache();
+          if (!lc || !lc.phone) return '';
+          return `<div id="loginCacheBar" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-radius:6px;background:rgba(34,197,94,0.09);border:1px solid rgba(34,197,94,0.35);margin-bottom:10px;font-size:12px">
+            <span><b style="color:var(--ok)">● ${tr('Cached Account','సేవ్ చేసిన ఖాతా')}:</b> ${esc(lc.name || lc.phone)} (${esc(lc.phone)})</span>
+            <button type="button" class="ghost" style="padding:3px 8px;font-size:11px" onclick="clearBootLoginCache()">${tr('Clear Cache','మార్చు')}</button>
+          </div>`;
+        })()}
+
+        <label for="ph"><b>${tr('Registered Mobile Number','నమోదైన మొబైల్ సంఖ్య')}</b></label>
+        <input id="ph" inputmode="numeric" maxlength="10" placeholder="e.g. 9494201305" data-live="1" value="${esc(window.curPhone||'')}" oninput="window.curPhone=this.value.trim();checkCustomerPhone(this.value.trim())">
+
+        <div id="cAuthFields">
+          ${window.curPhone && window.curPhone.length === 10 ? getCustomerAuthFieldsHtml(window.curPhone) : ''}
+        </div>
+
+        ${renderLoginCaptchaBox('login')}
+
+        <div class="err" id="e"></div>
+
+        <label class="chk" style="margin-top:14px;color:#CCCCCC">
+          <input type="checkbox" id="pc" checked>
+          <span style="font-size:12px">${tr('I agree to the','నేను అంగీకరిస్తున్నాను')} <a class="lk" href="javascript:void(0)" onclick="openPrivacyModal()">${tr('Privacy Policy','గోప్యతా విధానం')}</a> & <a class="lk" href="javascript:void(0)" onclick="openTermsModal()">${tr('Terms of Service','నిబంధనలు')}</a></span>
+        </label>
+
+        <button class="gold" style="width:100%;margin-top:8px;padding:12px;font-size:15px" onclick="cLogin()">${tr('Sign In to Account','ఖాతాలోకి ప్రవేశించండి')} ›</button>
+        <div class="row" style="margin-top:8px;gap:8px">
+          <button type="button" class="ghost grow" style="font-size:12.5px" onclick="openApplicationForm()">+ ${tr('New Application & Email','కొత్త దరఖాస్తు / ఈమెయిల్')}</button>
+          <button type="button" class="ghost" style="font-size:12.5px" onclick="openForgotPassModal()">${tr('Reset Password','పాస్‌వర్డ్ రీసెట్')}</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Shelf 1: Popular Credit Programs Carousel -->
+  <section id="plans-rail" class="nf-band">
+    <div class="nf-band-head">
+      <div>
+        <h2 style="font-size:24px;margin:0">${tr('Popular Weekly Credit Programs','ప్రజాదరణ పొందిన వారపు రుణ ప్లాన్‌లు')}</h2>
+        <div class="mute">${tr('Swipe or select a plan tile to load its installments into the simulator below.','ఏదైనా కార్డుపై క్లిక్ చేసి వారపు వాయిదా వివరాలు తెలుసుకోండి.')}</div>
+      </div>
+      <div class="pills" style="margin:0">
+        ${[['all',tr('All Plans','అన్నీ')],['starter',tr('Fast Start','త్వరిత')],['shop',tr('Shop & Trade','వ్యాపారం')],['farm',tr('Farm Bridge','వ్యవసాయం')],['gold',tr('Gold Tier','గోల్డ్')]].map(([k,lbl])=>`<button class="pill ${window.homePlanCat===k?'on':''}" onclick="setHomePlanCat('${k}')">${lbl}</button>`).join('')}
+      </div>
+    </div>
+    <div class="nf-carousel">
+      ${plans.map(pl => {
+        const calc = calcLoanMetrics(pl.amt, pl.wks);
+        return `
+          <div class="nf-show-card" onclick="selectCalcPlan(${pl.amt},${pl.wks})">
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:10px">
+                <span class="chip" style="border-color:var(--brass);color:var(--brass);font-size:10px">${esc(pl.tag)}</span>
+                <span class="mute" style="font-size:12px">${pl.wks} ${tr('Wks','వారాలు')}</span>
+              </div>
+              <div class="amt" style="font-size:30px;color:var(--ink)">${inr(pl.amt)}</div>
+              <div style="font-weight:700;font-size:15.5px;margin:4px 0 8px;color:var(--ink)">${esc(pl.title)}</div>
+              <p class="mute" style="margin:0 0 14px;font-size:12.5px;line-height:1.5">${esc(pl.desc)}</p>
+            </div>
+            <div style="padding-top:10px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;font-size:13px">
+              <span class="mute">${tr('Installment','వారానికి')}</span>
+              <b style="color:var(--ok)">${inr(calc.weekly)} / ${tr('wk','వారం')}</b>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  </section>
+
+  <!-- Shelf 2: Netflix Top-10 Ranked Platform Capabilities -->
+  <section id="top-features" class="nf-band">
+    <div class="nf-band-head">
+      <div>
+        <h2 style="font-size:24px;margin:0">${tr('Top Highlights in Gangaya Digital Khata','మీ డిజిటల్ ఖాతాలో ప్రత్యేకతలు')}</h2>
+        <div class="mute">${tr('Modern micro-credit visibility built for clarity between family borrowers and collectors.','గ్రామీణ రుణాలను వేగంగా, పారదర్శకంగా ఉంచే పూర్తి ఫీచర్లు.')}</div>
+      </div>
+    </div>
+    <div class="nf-carousel">
+      ${topFeatures.map((f, idx) => `
+        <div class="nf-top10-item" style="cursor:pointer" onclick="openFeatureSpotlight(${idx})">
+          <div class="nf-top10-num">${f.num}</div>
+          <div class="nf-top10-card">
+            <div style="font-size:10.5px;font-weight:800;color:var(--brass);letter-spacing:0.8px;text-transform:uppercase">${tr('TOP FEATURE','ప్రత్యేక ఫీచర్')} · ${tr('TAP FOR INFO','వివరాలు')}</div>
+            <div style="font-weight:800;font-size:16px;margin:6px 0;color:var(--ink)">${esc(f.title)}</div>
+            <p class="mute" style="margin:0;font-size:12.5px;line-height:1.5">${esc(f.desc)}</p>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  </section>
+
+  <!-- Studio Row 3: Interactive Weekly Repayment Simulator -->
+  <section id="loan-calc" class="nf-band">
+    <div class="card" style="border-top:4px solid var(--brass);padding:26px">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;margin-bottom:18px">
+        <div>
+          <h2 style="font-size:24px;margin:0">${tr('Interactive Weekly Repayment Calculator','వారపు రుణ & వాయిదా క్యాలిక్యులేటర్')}</h2>
+          <p class="mute" style="margin:4px 0 0">${tr('Adjust principal and weekly tenure to preview your installment plan before requesting.','మీరు రుణం అభ్యర్థించే ముందే అసలు మరియు వారపు వాయిదాను ఖచ్చితంగా లెక్కించుకోండి.')}</p>
+        </div>
+        <span class="chip ok">${tr('0% Pre-Closure Fee','0% ముందస్తు క్లోజింగ్ ఫీజు')}</span>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:24px;align-items:center">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:baseline">
+            <label style="margin:0">${tr('Loan Principal','రుణ అసలు మొత్తం')}</label>
+            <b id="calcDispAmt" class="amt" style="font-size:26px;color:var(--brass)">${inr(cm.amt)}</b>
+          </div>
+          <input type="range" min="3000" max="50000" step="1000" value="${cm.amt}" style="margin:14px 0" oninput="updateCalcValues(this.value, undefined)">
+          <div class="row" style="margin-bottom:16px">
+            ${[5000,10000,15000,20000,30000,50000].map(a => `<button class="pill ${cm.amt===a?'on':''}" onclick="selectCalcPlan(${a},window.calcWeeks||20)">${inr(a)}</button>`).join('')}
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:baseline">
+            <label style="margin:0">${tr('Repayment Tenure','చెల్లింపు వ్యవధి')}</label>
+            <b id="calcDispWeeks" style="font-size:15px">${cm.weeks} ${tr('Weeks','వారాలు')}</b>
+          </div>
+          <div class="row" style="margin-top:8px">
+            ${[10,15,20,25,30].map(w => `<button class="pill ${cm.weeks===w?'on':''}" onclick="selectCalcPlan(window.calcAmt||10000,${w})">${w} ${tr('Wks','వా')}</button>`).join('')}
+          </div>
+        </div>
+
+        <div style="background:var(--well);border:1px solid var(--line-strong);border-left:4px solid var(--brass);border-radius:6px;padding:22px;display:grid;gap:14px">
+          <div style="font-size:11px;font-weight:800;letter-spacing:1.1px;text-transform:uppercase;color:var(--brass)">${tr('LIVE PLAN TICKET','లైవ్ ప్లాన్ వివరాలు')}</div>
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span class="mute">${tr('Est. Weekly Installment','అంచనా వారపు వాయిదా')}</span>
+            <b id="calcDispWeekly" class="amt" style="font-size:30px;color:var(--ok)">${inr(cm.weekly)} / ${tr('wk','వారం')}</b>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:14px;border-top:1px solid var(--line);padding-top:12px">
+            <span class="mute">${tr('Total Repayable Amount','మొత్తం చెల్లించాల్సినది')}</span>
+            <b id="calcDispRepay">${inr(cm.repay)}</b>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:14px">
+            <span class="mute">${tr('Agreed Service Margin','సేవా రుసుము / వడ్డీ')}</span>
+            <b id="calcDispFee">${inr(cm.fee)}</b>
+          </div>
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--mute);margin-bottom:4px">
+              <span id="calcRatioPrin">${tr('Principal Ratio','అసలు వాటా')} ${Math.round(cm.amt/cm.repay*100)}%</span>
+              <span id="calcRatioMargin">${tr('Margin Ratio','వడ్డీ వాటా')} ${100-Math.round(cm.amt/cm.repay*100)}%</span>
+            </div>
+            <div class="bar" style="height:8px;background:var(--brass);margin:0"><i id="calcRatioBar" style="width:${Math.round(cm.amt/cm.repay*100)}%;background:var(--ok)"></i></div>
+          </div>
+          <button class="gold" style="margin-top:4px;width:100%;padding:12px" onclick="applyFromHomeCalc()">${tr('Sign In & Request This Plan','ఈ ప్లాన్‌తో రుణం అభ్యర్థించండి')} ›</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Centered Netflix FAQ Stack & Footer -->
+  <section id="faq-band" class="nf-band" style="max-width:860px;padding-bottom:32px">
+    <h2 style="font-size:28px;margin:0 0 16px;text-align:center">${tr('Frequently Asked Questions','తరచుగా అడిగే ప్రశ్నలు')}</h2>
+    ${faqs.map((item, idx) => `
+      <div class="nf-faq-item">
+        <button class="nf-faq-q" onclick="toggleFaq(${idx})">
+          <span>${esc(item[0])}</span>
+          <span style="font-size:22px;color:var(--brass);line-height:1">${window.openFaqIdx===idx?'×':'+'}</span>
+        </button>
+        ${window.openFaqIdx===idx?`<div class="nf-faq-a">${esc(item[1])}</div>`:''}
+      </div>
+    `).join('')}
+
+    <div style="border-top:1px solid var(--line);padding-top:22px;margin-top:28px;text-align:center">
+      <div class="footer-links">
+        <a href="javascript:void(0)" onclick="openAboutModal()">${tr('About Gangaya Finance','గంగయ్య ఫైనాన్స్ గురించి')}</a>
+        <a href="javascript:void(0)" onclick="openTermsModal()">${tr('Terms of Service','సేవా నిబంధనలు')}</a>
+        <a href="javascript:void(0)" onclick="openPrivacyModal()">${tr('Privacy Policy','గోప్యతా విధానం')}</a>
+        <a href="javascript:void(0)" onclick="openCookieModal()">${tr('Cookie Policy','కుకీ విధానం')}</a>
+        <a href="javascript:void(0)" onclick="openFairModal()">${tr('Lending Code & Terms','లెండింగ్ నియమావళి & నిబంధనలు')}</a>
+      </div>
+      <p class="mute" style="font-size:12px;margin:8px 0">${tr('Gangaya Finance · Independent Private Village Money Lending · Andhra Pradesh (Not an RBI Bank / NBFC)','గంగయ్య ఫైనాన్స్ · స్వంత ప్రైవేట్ గ్రామీణ మనీ లెండింగ్ · ఆంధ్రప్రదేశ్')}</p>
+      <p class="ver" style="margin:4px 0">${VER} · <a class="lk" href="javascript:void(0)" onclick="hardRefreshApp()">⟳ ${tr('Hard Refresh','రీఫ్రెష్')}</a></p>
+    </div>
+  </section>
+  ${cookieBannerHtml}
+  `;
+}
+
+function acceptCookieConsent(){
+  localStorage.setItem('g_cookie_consent','1');
+  const b=document.getElementById('cbanner');
+  if(b) b.remove();
+}
+
+function openAboutModal(){
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+      <h3 style="margin:0">${tr('About Gangaya Finance','గంగయ్య ఫైనాన్స్ గురించి')}</h3>
+      <div class="mute">${tr('Private Village Money Lending & Community Credit · Andhra Pradesh','స్వంత గ్రామీణ ఫైనాన్స్ · ప్రైవేట్ లెండింగ్')}</div>
+    </div>
+    <div style="font-size:13px;line-height:1.7;color:var(--ink)">
+      <div style="background:rgba(245,158,11,0.12);border-left:3px solid var(--brass);padding:10px 14px;border-radius:4px;margin-bottom:12px;font-weight:600">
+        ${tr('Important Notice: Gangaya Finance is our own private, independent village money lending initiative. We are NOT a commercial bank, NBFC, or RBI-regulated banking institution. All credit is provided through private personal agreements with community members.','ముఖ్య గమనిక: గంగయ్య ఫైనాన్స్ అనేది మా స్వంత ప్రైవేట్ గ్రామీణ మనీ లెండింగ్ సంస్థ. ఇది బ్యాంక్ లేదా RBI పరిధిలోని బ్యాంకింగ్ సంస్థ కాదు. సభ్యులతో పరస్పర ప్రైవేట్ ఒప్పందాల ద్వారా మాత్రమే రుణాలు అందించబడతాయి.')}
+      </div>
+      <p>${tr('We provide transparent weekly installment money lending and personal financial support directly to local families, agricultural workers, and trusted community members in Andhra Pradesh.','మేము ఆంధ్రప్రదేశ్‌లోని గ్రామీణ కుటుంబాలు మరియు స్థానిక వ్యాపారులకు నేరుగా మా స్వంత వారపు రుణాలు మరియు సహాయాన్ని అందిస్తున్నాము.')}</p>
+      <p>${tr('Every transaction is tracked in a transparent digital passbook with door-step collection, fixed weekly collection days, and instant digital receipts.','ప్రతి లావాదేవీ పారదర్శకంగా డిజిటల్ పాస్‌బుక్‌లో నమోదు చేయబడుతుంది మరియు తక్షణ రసీదు ఇవ్వబడుతుంది.')}</p>
+      <div style="background:var(--paper);padding:10px 14px;border-radius:6px;border:1px solid var(--line);margin-top:10px">
+        <b>${tr('Proprietor / Office Contact:','నిర్వాహకుల సంప్రదింపు:')}</b> ${getAdminPhone()} · UPI: ${getUpiId()}
+      </div>
+    </div>
+    <div class="row" style="margin-top:16px"><button class="gold grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button></div>
+  `);
+}
+function openTermsModal(){
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+      <h3 style="margin:0">${tr('Terms of Service','సేవా నిబంధనలు & షరతులు')}</h3>
+      <div class="mute">Gangaya Finance Microcredit Facility Agreement</div>
+    </div>
+    <div style="font-size:13px;line-height:1.6;max-height:60vh;overflow:auto;padding-right:4px">
+      <ol style="padding-left:18px;margin:0">
+        <li style="margin-bottom:8px"><b>${tr('Weekly Installment Commitment','వారపు వాయిదా నిబద్ధత')}:</b> ${tr('Borrowers agree to pay agreed installments promptly on their village collection day.','రుణగ్రహీతలు నిర్ణీత వసూలు రోజున వారపు వాయిదాను క్రమం తప్పకుండా చెల్లించాలి.')}</li>
+        <li style="margin-bottom:8px"><b>${tr('Official Receipts Mandatory','అధికారిక రసీదులు')}:</b> ${tr('All payments must be acknowledged through an instant digital receipt containing a cryptographic QR verification link.','ప్రతి చెల్లింపునకు QR కోడ్ రసీదు తీసుకోవడం తప్పనిసరి.')}</li>
+        <li style="margin-bottom:8px"><b>${tr('Pre-closure Rights','ముందస్తు క్లోజింగ్ వెసులుబాటు')}:</b> ${tr('Borrowers can pay off the full remaining due balance anytime without penalty.','ఎటువంటి పెనాల్టీ లేకుండా రుణాన్ని ఎప్పుడైనా పూర్తిగా క్లియర్ చేసుకోవచ్చు.')}</li>
+        <li style="margin-bottom:8px"><b>${tr('Truthful Declaration','ఖచ్చితమైన సమాచారం')}:</b> ${tr('Borrower affirms address, mobile number, and identity details are accurate.','చిరునామా మరియు గుర్తింపు వివరాలు సరైనవని ధృవీకరిస్తున్నారు.')}</li>
+      </ol>
+    </div>
+    <div class="row" style="margin-top:16px"><button class="gold grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button></div>
+  `);
+}
+
+function openCookieModal(){
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+      <h3 style="margin:0">${tr('Cookie & Storage Policy','కుకీ & నిల్వ విధానం')}</h3>
+      <div class="mute">Gangaya Finance Essential Session Security</div>
+    </div>
+    <div style="font-size:13px;line-height:1.7;color:var(--ink)">
+      <p>${tr('Gangaya Finance uses strictly essential cookies and browser local storage only to maintain your authenticated login session and deliver instant offline ledger viewing.','ఈ పోర్టల్ మీ లాగిన్ సెషన్ భద్రత మరియు ఆఫ్‌లైన్ లెడ్జర్ వీక్షణ కోసం అవసరమైన కుకీలను మాత్రమే ఉపయోగిస్తుంది.')}</p>
+      <p>${tr('We do NOT use any third-party marketing, behavioral tracking, or advertising cookies. Your session data is protected with 256-bit SSL encryption.','మేము ఎటువంటి అడ్వర్టైజింగ్ లేదా ట్రాకింగ్ కుకీలను ఉపయోగించము. మీ సమాచారం 256-బిట్ SSL ఎన్‌క్రిప్షన్‌తో భద్రపరచబడింది.')}</p>
+    </div>
+    <div class="row" style="margin-top:16px"><button class="gold grow" onclick="closeM()">${tr('Understood','అర్థమైంది')}</button></div>
+  `);
+}
+
+function openPrivacyModal(){
+  privacyM();
+}
+
+function openFairModal(){
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+      <h3 style="margin:0">${tr('Private Lending Code & Guidelines','ప్రైవేట్ లెండింగ్ నియమావళి & మార్గదర్శకాలు')}</h3>
+      <div class="mute">${tr('Our Own Community Lending Principles','మా స్వంత గ్రామీణ లెండింగ్ సూత్రాలు')}</div>
+    </div>
+    <div style="font-size:13px;line-height:1.6;color:var(--ink)">
+      <div style="background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin-bottom:12px;font-size:12px;color:var(--mute)">
+        ${tr('Notice: This is a private community lending arrangement between Gangaya Finance and registered borrowers, and is not an RBI regulated banking product.','గమనిక: ఇది గంగయ్య ఫైనాన్స్ మరియు రుణగ్రహీతల మధ్య జరిగే స్వంత ప్రైవేట్ ఒప్పందం. ఇది ఎటువంటి బ్యాంక్ లేదా RBI పరిధిలోని ఉత్పత్తి కాదు.')}
+      </div>
+      <p><b>1. ${tr('Clear Upfront Terms','స్పష్టమైన నిబంధనలు')}:</b> ${tr('The loan principal, total repayable amount, and weekly installment amount are agreed upon directly and visible in your khata passbook.','రుణ అసలు, మొత్తం చెల్లించాల్సినది మరియు వారపు వాయిదా వివరాలు ముందుగానే స్పష్టంగా పాస్‌బుక్‌లో కనిపిస్తాయి.')}</p>
+      <p><b>2. ${tr('Doorstep Weekly Respectful Recovery','మర్యాదపూర్వక డోర్‌స్టెప్ వసూలు')}:</b> ${tr('Our authorized field collectors visit on fixed weekly village collection days with polite and respectful conduct.','మా కలెక్టర్లు నిర్ణీత రోజున గ్రామానికి వచ్చి మర్యాదపూర్వకంగా సేవలందిస్తారు.')}</p>
+      <p><b>3. ${tr('Early Repayment Freedom','ముందస్తు క్లోజింగ్ వెసులుబాటు')}:</b> ${tr('Borrowers are free to clear their outstanding balance at any time without extra foreclosure penalties.','ఎటువంటి అదనపు ఫీజులు లేకుండా రుణాన్ని ఎప్పుడైనా పూర్తిగా క్లియర్ చేసుకోవచ్చు.')}</p>
+      <p><b>4. ${tr('Prompt Grievance Support','సమస్యల తక్షణ పరిష్కారం')}:</b> ${tr('Direct support via mobile phone and our in-app bug report and messaging tool.','ఫోన్ లేదా యాప్ మెసేజింగ్ ద్వారా సమస్యలను తక్షణమే పరిష్కరిస్తాము.')}</p>
+    </div>
+    <div class="row" style="margin-top:16px"><button class="gold grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button></div>
+  `);
+}
+function privacyM(){
+  const P = [
+    [tr('Who we are','మేము ఎవరు'), tr('Gangaya Finance is a private village micro-credit and ledger initiative in Andhra Pradesh (not a bank or RBI-regulated NBFC). Borrowers and local teams operate under transparent mutual agreements and applicable Andhra Pradesh rules.','గంగయ్య ఫైనాన్స్ ఆంధ్రప్రదేశ్‌లో మా స్వంత ప్రైవేట్ గ్రామీణ మనీ లెండింగ్ సంస్థ. ఇది బ్యాంక్ లేదా RBI సంస్థ కాదు.')],
+    [tr('DPDP Act 2023 Data Minimization','DPDP 2023 డేటా నియమాలు'), tr('We collect only minimum required fields: name, village, 10-digit mobile, occupation, address, Date of Birth (age/security), loan/repayment ledger, UTR & payment screenshots, and optional masked last-4 reference. Full Aadhaar numbers are never stored.','పేరు, గ్రామం, ఫోన్ నంబర్, వృత్తి, పుట్టిన తేదీ, రుణ/చెల్లింపు వివరాలు మాత్రమే తీసుకుంటాము. పూర్తి ఆధార్ ఎప్పటికీ నిల్వ చేయబడదు.')],
+    [tr('Usage, Retention & Consent Rights','వినియోగం & సమ్మతి హక్కులు'), tr('Exclusively used to manage your passbook, issue QR receipts, send notifications, and prevent fraud. Under India\'s DPDP Act 2023, you may request data correction or deletion after loan closure via Support. We never sell data or run ads.','పాస్‌బుక్ నిర్వహణ, రసీదులు జారీ చేయడం మరియు సమాచారం కోసం మాత్రమే ఉపయోగించబడుతుంది. రుణం క్లియర్ అయ్యాక డేటా తొలగింపు కోరవచ్చు.')]
+  ];
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+      <h3 style="margin:0">${tr('Privacy Policy & DPDP Act 2023','గోప్యతా విధానం & DPDP 2023')}</h3>
+      <div class="mute">Data Protection, Minimization & Consent Notice</div>
+    </div>
+    <div style="font-size:13px;line-height:1.6;max-height:60vh;overflow:auto">
+      ${P.map(x=>`<div style="margin-bottom:12px"><b>${esc(x[0])}</b><div class="mute" style="margin-top:2px">${esc(x[1])}</div></div>`).join('')}
+    </div>
+    <div class="row" style="margin-top:16px"><button class="gold grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button></div>
+  `);
+}
+function getCustomerAuthFieldsHtml(p){
+  const pBlk=getPhoneBlock(p);
+  if(pBlk){
+    return `
+      <div style="margin:12px 0;padding:12px 14px;border-radius:6px;background:var(--bad-bg);border:1px solid var(--bad-border);color:var(--bad)">
+        <b>${tr('Account Blocked by Administrator','అడ్మిన్ ద్వారా ఖాతా బ్లాక్ చేయబడింది')}</b>
+        <div style="font-size:13px;margin-top:4px">${tr('Reason','కారణం')}: ${esc(pBlk.reason||tr('Access restricted','యాక్సెస్ నిరోధించబడింది'))}</div>
+      </div>
+    `;
+  }
+  const m=S.members.find(x=>x.phone===p&&!x.arch);
+  const st=(typeof window!=='undefined'&&window.__phoneAuthStatus&&window.__phoneAuthStatus[p])||null;
+  if(!m && !st){
+    if(typeof fetch==='function'&&typeof window!=='undefined'){
+      setTimeout(()=>fetchCustomerPhoneStatus(p),0);
+      return `<p class="mute" style="margin-top:8px">${tr('Checking account status...','ఖాతా వివరాలు తనిఖీ చేస్తోంది...')}</p>`;
+    }
+    return `<p class="mute" style="color:var(--bad);margin-top:8px">${tr('Mobile number not found in loan registry. Please contact your field collector or submit a New Application.','మొబైల్ నంబర్ నమోదు కాలేదు. కలెక్టర్‌ను సంప్రదించండి లేదా కొత్త దరఖాస్తు సమర్పించండి.')}</p>`;
+  }
+  if(!m && st && st.blocked){
+    return `<div style="margin:12px 0;padding:12px 14px;border-radius:6px;background:var(--bad-bg);border:1px solid var(--bad-border);color:var(--bad)"><b>${tr('Account Blocked by Administrator','అడ్మిన్ ద్వారా ఖాతా బ్లాక్ చేయబడింది')}</b><div style="font-size:13px;margin-top:4px">${tr('Reason','కారణం')}: ${esc(st.reason||tr('Access restricted','యాక్సెస్ నిరోధించబడింది'))}</div></div>`;
+  }
+  if(!m && st && !st.exists){
+    return `<p class="mute" style="color:var(--bad);margin-top:8px">${tr('Mobile number not found in loan registry. Please contact your field collector or submit a New Application.','మొబైల్ నంబర్ నమోదు కాలేదు. కలెక్టర్‌ను సంప్రదించండి లేదా కొత్త దరఖాస్తు సమర్పించండి.')}</p>`;
+  }
+  const acct = m || st;
+  if(!(acct.pass || acct.hasPass)){
+    return `
+      <div style="background:var(--paper);padding:11px 12px;border-radius:6px;border:1px solid var(--line);margin:12px 0">
+        <b style="color:var(--brass);font-size:14px;display:block;margin-bottom:4px">${tr('First-time Setup: Mandatory DOB & Strong Password','మొదటిసారి సెటప్: పుట్టిన తేదీ & బలమైన పాస్‌వర్డ్')}</b>
+        <div class="mute" style="margin-bottom:8px;font-size:12px">${PASSWORD_RULES_HINT()}</div>
+        ${!(acct.hasDob || acct.dob) ? `
+          <label for="setup_dob"><b>${tr('Date of Birth (Mandatory) *','పుట్టిన తేదీ (తప్పనిరి) *')}</b></label>
+          <input id="setup_dob" type="date" max="${ist()}" value="${esc(acct.dob||'')}" data-live="1">
+        ` : `<div class="mute" style="font-size:12px;margin-bottom:6px">${tr('DOB Verified ✓ · Verify DOB to set password:','పుట్టిన తేదీ (DOB) నిర్ధారించండి:')}</div>
+          <label for="setup_dob"><b>${tr('Date of Birth (Mandatory) *','పుట్టిన తేదీ (తప్పనిసరి) *')}</b></label>
+          <input id="setup_dob" type="date" max="${ist()}" value="${esc(acct.dob||'')}" data-live="1">`}
+        <label for="np">${tr('Create Strong Password *','బలమైన పాస్‌వర్డ్ సెట్ చేయండి *')}</label>
+        <input id="np" type="password" maxlength="64" placeholder="${tr('e.g. Khata@2026!','ఉదా. Khata@2026!')}" data-live="1">
+        <label for="cp">${tr('Confirm Strong Password *','పాస్‌వర్డ్ నిర్ధారించండి *')}</label>
+        <input id="cp" type="password" maxlength="64" placeholder="${tr('Re-enter strong password','మళ్లీ నమోదు చేయండి')}" data-live="1" onkeydown="if(event.key==='Enter')cLogin()">
+      </div>
+    `;
+  }
+  return `
+    <div style="margin:12px 0">
+      <div class="mute" style="margin-bottom:6px">${tr('Password Protected Account','పాస్‌వర్డ్ రక్షిత ఖాతా')}${acct.deviceLock ? ` · <span style="color:var(--ok);font-weight:700">${tr('Device Locked ✓','పరికర లాక్ ✓')}</span>` : ''}${acct.activated ? ` · <span style="color:var(--ok);font-weight:700">${tr('Activated ✓','యాక్టివేట్ ✓')}</span>` : ''}</div>
+      <label for="pw">${tr('Password / PIN','పాస్‌వర్డ్ / పిన్')}</label>
+      <input id="pw" type="password" maxlength="64" placeholder="${tr('Enter your Password / PIN','మీ పాస్‌వర్డ్ / పిన్ నమోదు చేయండి')}" data-live="1" onkeydown="if(event.key==='Enter')cLogin()">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px">
+        <span class="mute" style="font-size:11.5px">${tr('5 wrong attempts lock device.','5 తప్పు ప్రయత్నాలకు పరికరం లాక్ అవుతుంది.')}</span>
+        <a class="lk" style="font-size:12px" href="javascript:void(0)" onclick="openForgotPassModal('${esc(p)}')">${tr('Forgot password? Email reset link →','పాస్‌వర్డ్ మర్చిపోయారా? రీసెట్ లింక్ →')}</a>
+      </div>
+    </div>
+  `;
+}
+
+async function fetchCustomerPhoneStatus(p){
+  if(typeof safeFetch!=='function'||!/^\d{10}$/.test(p))return null;
+  if(typeof window!=='undefined'){
+    window.__phoneAuthStatus=window.__phoneAuthStatus||{};
+    if(window.__phoneStatusInFlight===p)return null;
+    window.__phoneStatusInFlight=p;
+  }
+  try{
+    const res=await safeFetch('/api/db',{
+      method:'POST',
+      credentials:'same-origin',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action:'customer_phone_status',phone:p,dev})
+    });
+    const out=await safeJson(res);
+    if(typeof window!=='undefined'){
+      window.__phoneStatusInFlight='';
+      if(res&&res.ok&&out&&out.ok){
+        window.__phoneAuthStatus[p]=out;
+        const el=$('#cAuthFields');
+        if(el&&($('#ph')?.value||'').trim()===p)el.innerHTML=getCustomerAuthFieldsHtml(p);
+        return out;
+      }
+    }
+  }catch(e){
+    if(typeof window!=='undefined')window.__phoneStatusInFlight='';
+  }
+  return null;
+}
+
+async function openForgotPassModal(prefillPhone) {
+  const phVal = String(prefillPhone || $('#ph')?.value || window.curPhone || '').trim();
+  openM(`
+    <h3>${tr('Reset Password via Registered Email','ఈమెయిల్ ద్వారా పాస్‌వర్డ్ రీసెట్')}</h3>
+    <p class="mute" style="font-size:13px">${tr('Enter your registered mobile number and Date of Birth. A secure reset link will be emailed to your registered address.','మీ నమోదైన మొబైల్ నంబర్ & పుట్టిన తేదీ ఇవ్వండి. మీ ఈమెయిల్‌కు రీసెట్ లింక్ పంపబడుతుంది.')}</p>
+    <label for="fp_ph">${tr('Registered 10-Digit Mobile *','మొబైల్ నంబర్ *')}</label>
+    <input id="fp_ph" maxlength="10" inputmode="numeric" value="${esc(phVal)}" placeholder="9494201305">
+    <label for="fp_dob">${tr('Date of Birth (Mandatory) *','పుట్టిన తేదీ (DOB) *')}</label>
+    <input id="fp_dob" type="date" max="${ist()}">
+    <div class="err" id="fpe"></div>
+    <div class="row" style="margin-top:14px">
+      <button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button class="gold grow" id="fp_btn" onclick="submitForgotPass()">${tr('Email Reset Link →','రీసెట్ లింక్ పంపు →')}</button>
+    </div>
+  `);
+}
+
+async function submitForgotPass() {
+  const ph = ($('#fp_ph')?.value || '').trim();
+  const dob = ($('#fp_dob')?.value || '').trim();
+  const err = $('#fpe');
+  if (!/^\d{10}$/.test(ph)) { if (err) err.textContent = tr('Enter valid 10-digit mobile number', 'సరైన 10 అంకెల మొబైల్ నంబర్ ఇవ్వండి'); return; }
+  const dchk = parseValidDobClient(dob);
+  if (!dchk.ok) { if (err) err.textContent = dchk.error; return; }
+  const btn = $('#fp_btn');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'request_password_reset', phone: ph, dob: dchk.dob })
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) {
+      if (btn) btn.disabled = false;
+      if (err) err.textContent = (out && out.error) || tr('Could not send reset link', 'రీసెట్ లింక్ పంపలేకపోయాము');
+      return;
+    }
+    closeM();
+    toast(tr('Password reset link sent to ', 'పాస్‌వర్డ్ రీసెట్ లింక్ పంపబడింది: ') + (out.maskedEmail || 'your email'));
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    if (err) err.textContent = tr('Network error sending reset email', 'నెట్‌వర్క్ లోపం');
+  }
+}
+
+async function openResetTokenModal(tok) {
+  if (!tok) return;
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'verify_reset_token', token: tok })
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) {
+      renderLinkExpiryView({
+        mode: 'reset',
+        reasonCode: (out && out.reasonCode) || (res && res.status === 410 ? 'EXPIRED' : 'ALREADY_USED'),
+        error: (out && out.error) || tr('Password reset link is invalid, expired, or already used.', 'పాస్‌వర్డ్ రీసెట్ లింక్ గడువు ముగిసింది లేదా ఇప్పటికే వాడబడింది.'),
+        situation: { kind: 'reset', needsDobCheck: true },
+        resetTok: tok,
+        inModal: true
+      });
+      return;
+    }
+    openM(`
+      <h3>${tr('Create New Strong Password','కొత్త బలమైన పాస్‌వర్డ్ సెట్ చేయండి')}</h3>
+      <p class="mute">${esc(out.name || 'Borrower')} · ${esc(out.phone || '')}</p>
+      <div class="mute" style="font-size:12px;margin-bottom:8px;padding:8px;background:var(--well);border-radius:6px;border:1px solid var(--line)">${PASSWORD_RULES_HINT()}</div>
+      <label for="rt_dob">${tr('Confirm Date of Birth (Mandatory) *','పుట్టిన తేదీ (DOB) *')}</label>
+      <input id="rt_dob" type="date" max="${ist()}">
+      <label for="rt_pw">${tr('New Strong Password *','కొత్త పాస్‌వర్డ్ *')}</label>
+      <input id="rt_pw" type="password" maxlength="64" placeholder="e.g. Khata@2026!">
+      <label for="rt_cpw">${tr('Confirm New Password *','పాస్‌వర్డ్ నిర్ధారించండి *')}</label>
+      <input id="rt_cpw" type="password" maxlength="64">
+      <div class="err" id="rte"></div>
+      <div class="row" style="margin-top:14px">
+        <button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+        <button class="gold grow" id="rt_btn" onclick="submitResetTokenPassword('${esc(tok)}','${esc(out.phone||'')}','${esc(out.name||'')}')">${tr('Save New Password & Activate ✓','కొత్త పాస్‌వర్డ్ సేవ్ చేయండి ✓')}</button>
+      </div>
+    `);
+  } catch (e) {
+    toast(tr('Unable to verify reset link', 'రీసెట్ లింక్ తనిఖీ చేయలేకపోయాము'));
+  }
+}
+
+async function submitResetTokenPassword(tok, phone, name) {
+  const dob = ($('#rt_dob')?.value || '').trim();
+  const pw = ($('#rt_pw')?.value || '');
+  const cpw = ($('#rt_cpw')?.value || '');
+  const err = $('#rte');
+  const dchk = parseValidDobClient(dob);
+  if (!dchk.ok) { if (err) err.textContent = dchk.error; return; }
+  const pwErr = validatePasswordClient(pw, dchk.dob, { name, phone });
+  if (pwErr) { if (err) err.textContent = pwErr; return; }
+  if (pw !== cpw) { if (err) err.textContent = tr('Passwords do not match', 'పాస్‌వర్డ్‌లు సరిపోలడం లేదు'); return; }
+  const btn = $('#rt_btn');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'complete_password_reset', token: tok, password: pw, dob: dchk.dob })
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) {
+      if (btn) btn.disabled = false;
+      if (err) err.textContent = (out && out.error) || tr('Password reset failed', 'రీసెట్ విఫలమైంది');
+      return;
+    }
+    try { history.replaceState(null, '', location.pathname); } catch (e) {}
+    if (typeof window !== 'undefined' && out.phone) window.curPhone = out.phone;
+    closeM();
+    toast(tr('Password updated! You can now sign in with your new password ✓', 'పాస్‌వర్డ్ అప్‌డేట్ అయింది! ఇప్పుడు కొత్త పాస్‌వర్డ్‌తో లాగిన్ చేయండి ✓'));
+    draw();
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    if (err) err.textContent = tr('Network error', 'నెట్‌వర్క్ లోపం');
+  }
+}
+
+let custFails = 0;
+let custAttemptLog = [];
+try {
+  const cfState = JSON.parse(localStorage.getItem('g_cust_fails') || 'null');
+  if (cfState && Array.isArray(cfState.log)) { custFails = Number(cfState.fails) || 0; custAttemptLog = cfState.log; }
+} catch (e) {}
+
+function checkCustomerPhone(p){
+  const el=$('#cAuthFields');
+  if(!el)return;
+  if(p.length===10){
+    el.innerHTML=getCustomerAuthFieldsHtml(p);
+  }else{
+    el.innerHTML='';
+  }
+}
+
+async function cLogin(){
+  if($('#e'))$('#e').textContent='';
+  const p=($('#ph')?.value||'').trim();
+  if(!/^\d{10}$/.test(p))return $('#e').textContent=tr('Enter a valid 10-digit number','సరైన 10 అంకెల నంబర్ నమోదు చేయండి');
+  if(!$('#pc')?.checked)return $('#e').textContent=tr('Please agree to the Privacy Policy to continue','కొనసాగడానికి గోప్యతా విధానానికి అంగీకరించండి');
+
+  await refreshLocks(true);
+  if((S.blocked&&S.blocked[dev]) || (S.locks&&S.locks[dev]))return draw();
+
+  const pBlk=getPhoneBlock(p);
+  if(pBlk){
+    if(typeof window!=='undefined')window.lastBlockedInfo={phone:p,blk:pBlk};
+    const el=$('#cAuthFields');
+    if(el)el.innerHTML=getCustomerAuthFieldsHtml(p);
+    return draw();
+  }
+
+  let m=S.members.find(x=>x.phone===p&&!x.arch);
+  let pStat=(typeof window!=='undefined'&&window.__phoneAuthStatus&&window.__phoneAuthStatus[p])||null;
+  if(!m && !pStat && typeof fetch==='function'){
+    pStat = await fetchCustomerPhoneStatus(p);
+  }
+  if(!m && (!pStat || !pStat.exists)){
+    return $('#e').textContent=tr('Number not registered. Contact your collector.','నంబర్ నమోదు కాలేదు. మీ కలెక్టర్‌ను సంప్రదించండి.');
+  }
+  if(!m && pStat && pStat.blocked){
+    if(typeof window!=='undefined')window.lastBlockedInfo={phone:p,blk:{reason:pStat.reason}};
+    return draw();
+  }
+  if(!m && pStat && pStat.exists){
+    m = { id: pStat.mid || '', name: 'Borrower', te: '', phone: p, vid: pStat.villageId || '', hasPass: Boolean(pStat.hasPass), hasDob: Boolean(pStat.hasDob), deviceLock: Boolean(pStat.deviceLock), activated: Boolean(pStat.activated) };
+  }
+
+  const v=vil(m.vid);
+
+  // First time setup (Mandatory DOB + Strong Password + Activation link)
+  if(!(m.pass || m.hasPass)){
+    const setupDob=($('#setup_dob')?.value || m.dob || '').trim();
+    const dobCheck=parseValidDobClient(setupDob);
+    if(!dobCheck.ok)return $('#e').textContent=dobCheck.error;
+    const np=($('#np')?.value || '').trim();
+    const cp=($('#cp')?.value || '').trim();
+    const pwErr=validatePasswordClient(np, dobCheck.dob, { name: m.name, te: m.te, phone: p });
+    if(pwErr)return $('#e').textContent=pwErr;
+    if(np!==cp)return $('#e').textContent=tr('Passwords do not match','పాస్‌వర్డ్‌లు సరిపోలడం లేదు');
+    if (typeof safeFetch === 'function' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      try {
+        const sRes = await safeFetch('/api/db', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'customer_setup_security', phone: p, dob: dobCheck.dob, password: np, dev })
+        });
+        const sOut = await safeJson(sRes);
+        if (!sRes || !sRes.ok || !sOut || !sOut.ok) {
+          return $('#e').textContent = (sOut && sOut.error) || tr('Password setup failed', 'పాస్‌వర్డ్ సెటప్ విఫలమైంది');
+        }
+        _custSessionVerified = true;
+        if (sOut.custToken) setCustomerToken(sOut.custToken);
+        if (sOut.member) { Object.assign(m, sOut.member); if (!S.members.some(x => x.id === m.id)) S.members.push(m); }
+        m.secVer = sOut.secVer || 1;
+        m.dob = dobCheck.dob;
+        m.hasDob = true;
+        if (sOut.activationSent) {
+          setTimeout(() => toast(tr('Account activation link sent to your email!', 'ఖాతా యాక్టివేషన్ లింక్ మీ ఈమెయిల్‌కు పంపబడింది!')), 300);
+        }
+      } catch (e) {
+        return $('#e').textContent = tr('Network error saving security settings', 'నెట్‌వర్క్ లోపం');
+      }
+    } else {
+      m.pass = await hashStr(np);
+      m.dob = dobCheck.dob;
+      m.hasDob = true;
+    }
+    m.hasPass=true;
+    if(!m.consent)m.consent={ts:Date.now(),by:'self'};
+    saveBorrowerSession(m, v, p);
+    writeBootLoginCache({ phone: p, name: m.name, village: v ? v.name : '' });
+    if (typeof loadServerDB === 'function') await loadServerDB(true);
+    toast(tr('Strong password & DOB verified!','బలమైన పాస్‌వర్డ్ & DOB సెట్ చేయబడ్డాయి!'));
+    draw();
+    return;
+  }
+
+  // Trusted Device Lock Enforcement
+  if (m.deviceLock && Array.isArray(m.trustedDevices) && m.trustedDevices.length > 0 && !m.trustedDevices.includes(dev)) {
+    return $('#e').textContent = tr('Account locked to your trusted phone. Ask Admin / Collector to unlock new device.', 'ఈ ఖాతా మీ నమ్మకమైన ఫోన్‌కు లాక్ చేయబడింది. కొత్త పరికరానికి అడ్మిన్ / కలెక్టర్‌ను అడగండి.');
+  }
+
+  // Existing password check (server-side scrypt verified; no hash leaks)
+  const pw=$('#pw')?.value.trim();
+  if(!pw)return $('#e').textContent=tr('Please enter your Password / PIN','దయచేసి మీ పాస్‌వర్డ్ / పిన్ నమోదు చేయండి');
+  const h=await hashStr(pw);
+  let verified=false;
+  const capAns = ($('#cap_ans_login')?.value || '').trim();
+  const capTok = (_loginCaptcha && _loginCaptcha.token) || '';
+  if (typeof safeFetch === 'function' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    if (!capTok || !capAns) {
+      if (!capTok && typeof refreshLoginCaptcha === 'function') refreshLoginCaptcha();
+      return $('#e').textContent = tr('Please solve the security CAPTCHA check below', 'దయచేసి క్రింది భద్రతా CAPTCHA లెక్కను పూరించండి');
+    }
+    try {
+      const lRes = await safeFetch('/api/db', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'customer_login', phone: p, password: pw, passHash: h, dev, captchaToken: capTok, captchaAnswer: capAns })
+      });
+      const lData = await safeJson(lRes);
+      if (lRes && lRes.ok && lData && lData.ok) {
+        _loginCaptcha = null;
+        if (lData.requiresOtp && lData.challengeId) {
+          if ($('#e')) $('#e').textContent = '';
+          _pendingCustOtp = { challengeId: lData.challengeId, phone: p, m, v, maskedEmail: lData.maskedEmail || 'Email', emailSent: lData.emailSent };
+          openM(`<h3>${tr('Borrower Login OTP Verification','రుణగ్రహీత లాగిన్ OTP ధృవీకరణ')}</h3>
+            <p id="cust_otp_status" class="mute" style="line-height:1.5">${lData.emailSent === false
+              ? `<span style="color:var(--bad);font-weight:700">${tr('Email OTP could not be delivered right now.', 'ప్రస్తుతం ఈమెయిల్ OTP పంపలేకపోయాము.')}</span> ${tr('Please wait a moment and tap Resend OTP below, or ask Admin to check email settings.', 'దయచేసి కాసేపు ఆగి క్రింది Resend OTP నొక్కండి, లేదా అడ్మిన్‌ను సంప్రదించండి.')}`
+              : `${tr('Enter the 6-digit login OTP sent to your registered email','మీ ఈమెయిల్‌కు పంపిన 6-అంకెల OTP నమోదు చేయండి')}: <b>${esc(lData.maskedEmail || 'Email')}</b> (${tr('check Inbox or Spam folder','ఇన్‌బాక్స్ లేదా స్పామ్ చూడండి')})`}</p>
+            <input id="cust_login_otp" type="text" inputmode="numeric" maxlength="6" placeholder="123456" autofocus onkeydown="if(event.key==='Enter')submitCustomerLoginOtp()">
+            <div class="err" id="cust_otp_err"></div>
+            <div class="row" style="margin-top:12px;flex-wrap:wrap">
+              <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+              <button type="button" id="cust_otp_resend_btn" class="ghost" onclick="resendCustomerLoginOtp()">⟳ ${tr('Resend OTP','మళ్లీ OTP పంపు')}</button>
+              <button type="button" id="cust_otp_submit_btn" class="gold grow" onclick="submitCustomerLoginOtp()">${tr('Verify OTP & Sign In','OTP ధృవీకరించి లాగిన్ చేయండి')}</button>
+            </div>`);
+          return;
+        }
+        verified = true;
+        _custSessionVerified = true;
+        if (lData.custToken) setCustomerToken(lData.custToken);
+        if (lData.mid) m.id = lData.mid;
+        if (lData.name) m.name = lData.name;
+        if (lData.te) m.te = lData.te;
+        if (lData.secVer) m.secVer = lData.secVer;
+      } else if (lData && lData.captchaError) {
+        if (typeof refreshLoginCaptcha === 'function') refreshLoginCaptcha(true);
+        return $('#e').textContent = lData.error || tr('Incorrect CAPTCHA answer. Please retry.', 'CAPTCHA సమాధానం తప్పు. మళ్లీ ప్రయత్నించండి.');
+      } else if (lData && lData.blocked) {
+        return $('#e').textContent = lData.error || tr('Account blocked', 'ఖాతా బ్లాక్ చేయబడింది');
+      } else if (lData && lData.deviceLocked) {
+        return $('#e').textContent = tr('Account locked to your trusted phone. Ask Admin / Collector to unlock new device.', 'ఈ ఖాతా మీ నమ్మకమైన ఫోన్‌కు లాక్ చేయబడింది.');
+      } else if (lRes && lRes.status === 429 && lData && lData.error) {
+        return $('#e').textContent = lData.error;
+      } else {
+        if (typeof refreshLoginCaptcha === 'function') refreshLoginCaptcha(true);
+      }
+    } catch (e) {}
+  } else if (m.pass && (h === m.pass || pw === m.pass)) {
+    verified = true;
+  }
+  if(!verified){
+    custFails++;
+    custAttemptLog.push({ ts: Date.now(), role: 'Customer (' + (m.name || p) + ')', input: '(PIN mismatch)' });
+    custAttemptLog = custAttemptLog.slice(-6);
+    try { localStorage.setItem('g_cust_fails', JSON.stringify({ fails: custFails, log: custAttemptLog })); } catch (e) {}
+    if (custFails >= 5) {
+      const geo = clientGeoHint();
+      S.locks = S.locks || {};
+      S.locks[dev] = {
+        ts: Date.now(),
+        appeal: '',
+        appealWho: `${m.name} (${p})`,
+        ua: deviceSummary(),
+        screen: geo.screen,
+        tz: geo.tz,
+        attemptedRole: 'Customer (' + m.name + ')',
+        attemptsLog: custAttemptLog.slice(),
+        knownUser: { role: 'Borrower', name: m.name, te: m.te, phone: p, mid: m.id, village: v ? v.name : '' }
+      };
+      try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
+      postLockAction('lock', { dev, entry: S.locks[dev] });
+      toast(tr('Too many wrong passwords. Device locked for account safety.', 'చాలా సార్లు తప్పు పాస్‌వర్డ్. భద్రత కోసం పరికరం లాక్ చేయబడింది.'));
+      return draw();
+    }
+    return $('#e').textContent=tr('Incorrect Password / PIN. Attempts left: ','తప్పు పాస్‌వర్డ్ / పిన్. మిగిలిన ప్రయత్నాలు: ') + (5 - custFails);
+  }
+
+  await finishCustomerLogin(m, v, p);
+}
+
+async function resendCustomerLoginOtp() {
+  const pend = _pendingCustOtp;
+  if (!pend || !pend.challengeId) return closeM();
+  const btn = $('#cust_otp_resend_btn');
+  const errEl = $('#cust_otp_err');
+  const statEl = $('#cust_otp_status');
+  if (errEl) errEl.textContent = '';
+  if (btn) { btn.disabled = true; btn.textContent = tr('Sending...', 'పంపుతోంది...'); }
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'resend_customer_otp', challengeId: pend.challengeId })
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) {
+      if (errEl) errEl.textContent = (out && out.error) || tr('Could not resend OTP', 'OTP మళ్లీ పంపలేకపోయాము');
+    } else if (out.emailSent) {
+      if (statEl) statEl.innerHTML = `${tr('Fresh 6-digit login OTP sent to','కొత్త 6-అంకెల OTP పంపబడింది')}: <b>${esc(out.maskedEmail || pend.maskedEmail || 'Email')}</b> (${tr('check Inbox or Spam folder','ఇన్‌బాక్స్ లేదా స్పామ్ చూడండి')})`;
+      toast(tr('Fresh login OTP emailed ✓', 'కొత్త లాగిన్ OTP పంపబడింది ✓'));
+    } else {
+      if (statEl) statEl.innerHTML = `<span style="color:var(--bad);font-weight:700">${tr('Email OTP could not be delivered right now.', 'ప్రస్తుతం ఈమెయిల్ OTP పంపలేకపోయాము.')}</span> ${tr('Please try Resend OTP in a moment or contact Admin.', 'దయచేసి కాసేపు ఆగి మళ్లీ ప్రయత్నించండి లేదా అడ్మిన్‌ను సంప్రదించండి.')}`;
+      if (errEl) errEl.textContent = tr('OTP email delivery failed. Tap Resend OTP or contact Admin.', 'OTP ఈమెయిల్ విఫలమైంది. దయచేసి అడ్మిన్‌ను సంప్రదించండి.');
+    }
+  } catch (e) {
+    if (errEl) errEl.textContent = tr('Network error resending OTP', 'నెట్‌వర్క్ లోపం');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = `⟳ ${tr('Resend OTP','మళ్లీ OTP పంపు')}`; }
+  }
+}
+
+async function submitCustomerLoginOtp() {
+  const pend = _pendingCustOtp;
+  if (!pend) return closeM();
+  const code = ($('#cust_login_otp')?.value || '').trim();
+  const errEl = $('#cust_otp_err');
+  if (!/^\d{6}$/.test(code)) {
+    if (errEl) errEl.textContent = tr('Enter valid 6-digit OTP code', 'సరైన 6-అంకెల కోడ్ నమోదు చేయండి');
+    return;
+  }
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'verify_customer_otp', challengeId: pend.challengeId, code })
+    });
+    const data = await safeJson(res);
+    if (!res || !res.ok || !data || !data.ok) {
+      if (errEl) errEl.textContent = (data && data.error) || tr('Invalid or expired OTP', 'కోడ్ తప్పు లేదా గడువు ముగిసింది');
+      return;
+    }
+    _pendingCustOtp = null;
+    closeM();
+    _custSessionVerified = true;
+    if (data.custToken) setCustomerToken(data.custToken);
+    if (data.mid) pend.m.id = data.mid;
+    if (data.name) pend.m.name = data.name;
+    if (data.te) pend.m.te = data.te;
+    if (data.secVer) pend.m.secVer = data.secVer;
+    await finishCustomerLogin(pend.m, pend.v, pend.phone);
+  } catch (e) {
+    if (errEl) errEl.textContent = tr('Network error verifying OTP', 'నెట్‌వర్క్ లోపం');
+  }
+}
+
+function saveBorrowerSession(m, v, p) {
+  custFails = 0;
+  custAttemptLog = [];
+  try { localStorage.removeItem('g_cust_fails'); } catch (e) {}
+  m.secVer = m.secVer || 1;
+  const td = Array.isArray(m.trustedDevices) ? m.trustedDevices.slice() : [];
+  if (!td.includes(dev)) td.push(dev);
+  m.trustedDevices = td.slice(-5);
+  m.lastLogin = { ts: Date.now(), dev, ua: deviceSummary() };
+  _custAuthHash = m.pass || '';
+  recordKnownUser({ role: 'Borrower', name: m.name, te: m.te, phone: p, mid: m.id, village: v ? v.name : '' });
+  setU({ role: 'c', phone: p, secVer: m.secVer });
+}
+
+async function finishCustomerLogin(m, v, p) {
+  clearClientAuthCaches();
+  _custSessionVerified = true;
+  m.pass = '';
+  m.hasPass = true;
+  if (!m.consent) m.consent = { ts: Date.now(), by: 'self' };
+  saveBorrowerSession(m, v, p);
+  writeBootLoginCache({ phone: p, name: m.name, village: v ? v.name : '' });
+  if (typeof loadServerDB === 'function') await loadServerDB(true);
+  draw();
+}
+
+let fails=0;
+let attemptLog=[];
+try{
+  const pkState=JSON.parse(localStorage.getItem('g_pk_fails')||'null');
+  if(pkState&&Array.isArray(pkState.log)){fails=Number(pkState.fails)||0;attemptLog=pkState.log;}
+}catch(e){}
+
+/* ---------- Staff Passkey & Login CAPTCHA Helpers ---------- */
+function renderLoginCaptchaBox(scope) {
+  const s = scope === 'pk' ? 'pk' : 'login';
+  if (typeof fetch === 'function') {
+    if (!_loginCaptcha || (!_loginCaptcha.token && !_loginCaptcha.loading)) {
+      setTimeout(() => { if (typeof refreshLoginCaptcha === 'function') refreshLoginCaptcha(false); }, 0);
+    }
+  }
+  const cap = _loginCaptcha || {};
+  return `<div id="cap_box_${s}" style="margin-top:10px;padding:10px 12px;border-radius:6px;background:var(--well);border:1px solid var(--line)">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+      <label for="cap_ans_${s}" style="margin:0;font-size:12px;font-weight:700">${tr('Security Check (CAPTCHA)','భద్రతా తనిఖీ (CAPTCHA)')}</label>
+      <button type="button" class="ghost" style="padding:3px 8px;font-size:11px" onclick="refreshLoginCaptcha(true)">↻ ${tr('New','మార్చు')}</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px">
+      <div class="cap-svg-slot" style="min-width:136px;min-height:38px;display:flex;align-items:center;justify-content:center">${cap.svg || `<span class="mute" style="font-size:12px">${esc(cap.question || tr('Loading check...','లోడ్ అవుతోంది...'))}</span>`}</div>
+      <input id="cap_ans_${s}" type="text" inputmode="numeric" maxlength="6" autocomplete="off" data-live="1" placeholder="${tr('Answer','సమాధానం')}" style="flex:1;min-width:80px;margin:0" ${s === 'pk' ? `onkeydown="if(event.key==='Enter')pkGo('a')"` : ''}>
+    </div>
+  </div>`;
+}
+
+async function refreshLoginCaptcha(force) {
+  if (typeof safeFetch !== 'function') return;
+  if (_loginCaptcha && _loginCaptcha.loading && !force) return;
+  _loginCaptcha = Object.assign(_loginCaptcha || {}, { loading: true });
+  try {
+    const res = await safeFetch('/api/admin-gate?captcha=1&t=' + Date.now(), { cache: 'no-store', credentials: 'same-origin' });
+    const data = res && res.ok ? await safeJson(res) : null;
+    if (data && data.ok && data.captchaToken) {
+      _loginCaptcha = {
+        token: data.captchaToken,
+        question: data.question || '',
+        svg: data.svg || '',
+        loading: false
+      };
+      if (typeof document !== 'undefined' && document.querySelectorAll) {
+        const slots = document.querySelectorAll('.cap-svg-slot');
+        slots.forEach((el) => { el.innerHTML = data.svg || esc(data.question || ''); });
+        ['#cap_ans_login', '#cap_ans_pk'].forEach((id) => {
+          const inp = $(id);
+          if (inp && force) inp.value = '';
+        });
+      }
+      return;
+    }
+  } catch (e) {}
+  if (_loginCaptcha) _loginCaptcha.loading = false;
+}
+
+function passkey(){
+  const lk=(S.locks&&S.locks[dev])?S.locks[dev]:null;
+  if(lk){
+    const ku=lk.knownUser||getKnownUser();
+    const defaultWho=lk.appealWho||(ku&&ku.name?`${ku.name}${ku.phone?' ('+ku.phone+')':''}`:(ku&&ku.phone?ku.phone:''));
+    return head(tr('Device locked','పరికరం లాక్ చేయబడింది'),'')+`
+    <div class="card auth">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <span class="chip bad-t">${tr('Device Locked','పరికరం లాక్ చేయబడింది')}</span>
+        <span class="mute" style="font-size:12px">ID: <b>${esc(dev)}</b></span>
+      </div>
+      <h2>${tr('This device is locked','ఈ పరికరం లాక్ చేయబడింది')}</h2>
+      <p class="mute">${tr('Three wrong passkeys were entered. Only the Admin can unlock this device. Send an appeal below.','మూడు తప్పు పాస్‌కీలు నమోదు చేయబడ్డాయి. అడ్మిన్ మాత్రమే అన్‌లాక్ చేయగలరు. క్రింద అభ్యర్థన పంపండి.')}</p>
+      <label for="apWho">${tr('Your name & mobile (so Admin knows who you are)','మీ పేరు & మొబైల్ నంబర్')}</label>
+      <input id="apWho" data-live="1" maxlength="100" placeholder="${tr('e.g. Raju · 9876543210','ఉదా. రాజు · 9876543210')}" value="${esc(defaultWho)}">
+      <label for="ap">${tr('Appeal message','అభ్యర్థన సందేశం')}</label>
+      <textarea id="ap" rows="3" data-live="1" placeholder="${tr('Explain why this device should be unlocked...','ఈ పరికరాన్ని ఎందుకు అన్‌లాక్ చేయాలో వ్రాయండి...')}">${esc(lk.appeal||'')}</textarea>
+      <div class="row" style="margin-top:10px">
+        <button class="gold grow" onclick="appeal()">${tr('Send appeal','అభ్యర్థన పంపు')}</button>
+        <button class="ghost" onclick="refreshLocks(false)">${tr('Check status','స్టేటస్ చూడండి')}</button>
+      </div>
+      <p class="mute" style="margin-top:10px">${lk.appeal?tr('Appeal sent. Waiting for Admin approval.','అభ్యర్థన పంపబడింది. అడ్మిన్ ఆమోదం కోసం వేచి ఉంది.'):''}</p>
+    </div>`;
+  }
+
+  return head(tr('Management','నిర్వహణ'),'')+`
+    <div class="card auth">
+      <h2>${tr('Management passkey','నిర్వహణ పాస్‌కీ')}</h2>
+      <p class="mute">${tr('Enter management passkey (Admin or Collector).','నిర్వహణ పాస్‌కీ నమోదు చేయండి (అడ్మిన్ లేదా కలెక్టర్).')}</p>
+      <input id="pk" type="password" inputmode="numeric" maxlength="64" autocomplete="off" data-live="1" onkeydown="if(event.key==='Enter')pkGo('a')">
+      ${renderLoginCaptchaBox('pk')}
+      <div class="err" id="e"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="ghost grow" onclick="pkGo('f')">${tr('Collector login','కలెక్టర్ లాగిన్')}</button>
+        <button class="gold grow" onclick="pkGo('a')">${tr('Unlock Admin','అడ్మిన్ అన్‌లాక్')}</button>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="ghost grow" onclick="goHomeClean(false)">← ${tr('Borrower Portal','రుణగ్రహీత పోర్టల్')}</button>
+      </div>
+    </div>`;
+}
+
+async function pkGo(r){
+  if($('#e'))$('#e').textContent='';
+  const v=($('#pk')?.value||'').trim();
+  const capAns=($('#cap_ans_pk')?.value||'').trim();
+  const capTok=(_loginCaptcha&&_loginCaptcha.token)||'';
+  const role=r==='f'?'f':'a';
+  const roleLabel=role==='f'?'Collector':'Admin';
+  if (typeof safeFetch === 'function') {
+    if (!capTok || !capAns) {
+      if (!capTok) refreshLoginCaptcha(false);
+      return ($('#e').textContent = tr('Please solve the security CAPTCHA check below', 'దయచేసి క్రింది భద్రతా CAPTCHA లెక్కను పూరించండి'));
+    }
+    try {
+      const res = await safeFetch('/api/admin-gate', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'verify_passkey', role, passkey: v, captchaToken: capTok, captchaAnswer: capAns })
+      });
+      const gateData = await safeJson(res);
+      const chId = gateData && (gateData.challengeId || gateData.challengeToken);
+      if (res && res.ok && gateData && gateData.requires2fa && chId) {
+        if ($('#e')) $('#e').textContent = '';
+        _loginCaptcha = null;
+        _pending2fa = { challengeId: chId, role, maskedEmail: gateData.maskedEmail || 'Admin Email', emailSent: gateData.emailSent, mailError: gateData.mailError || '' };
+        openM(`<h3>${tr('Admin 2FA Verification','అడ్మిన్ 2FA ధృవీకరణ')}</h3>
+          <p id="otp_2fa_status" class="mute" style="line-height:1.5">${gateData.emailSent === false
+            ? `<span style="color:var(--bad);font-weight:700">${tr('Email delivery issue:', 'ఈమెయిల్ పంపడంలో లోపం:')}</span> ${esc(gateData.mailError || tr('Unable to email 2FA code right now. Check Vercel Mail settings or tap Resend.', '2FA కోడ్ పంపడం విఫలమైంది.'))}`
+            : `${tr('Enter the 6-digit verification code sent to','ఈమెయిల్‌కు పంపిన 6-అంకెల కోడ్ నమోదు చేయండి:')} <b>${esc(gateData.maskedEmail || 'Admin Email')}</b>`}</p>
+          <input id="otp_2fa" type="text" inputmode="numeric" maxlength="6" placeholder="123456" autofocus onkeydown="if(event.key==='Enter')submitAdmin2faCode()">
+          <div class="err" id="otp_2fa_err"></div>
+          <div class="row" style="margin-top:12px;flex-wrap:wrap">
+            <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+            <button type="button" id="otp_2fa_resend_btn" class="ghost" onclick="resendAdmin2faCode()">⟳ ${tr('Resend Code','మళ్లీ కోడ్ పంపు')}</button>
+            <button type="button" class="gold grow" onclick="submitAdmin2faCode()">${tr('Verify & Unlock Admin','ధృవీకరించి అన్‌లాక్ చేయండి')}</button>
+          </div>`);
+        return;
+      }
+      if (!res.ok || !gateData || !gateData.ok || gateData.ipBlocked) {
+        if (gateData && gateData.captchaError) {
+          refreshLoginCaptcha(true);
+          return ($('#e').textContent = gateData.error || tr('Incorrect CAPTCHA answer. Please retry.', 'CAPTCHA సమాధానం తప్పు.'));
+        }
+        refreshLoginCaptcha(true);
+        if (gateData && gateData.ipBlocked && r === 'a' && window.adminIpGate) {
+          window.adminIpGate.checked = true;
+          window.adminIpGate.allowed = false;
+          window.adminIpGate.ip = gateData.ip || '';
+          toast(gateData.error || tr('Login verification blocked', 'లాగిన్ నిరోధించబడింది'));
+          return draw();
+        }
+        fails++;
+        attemptLog.push({ts:Date.now(),role:roleLabel,input:'(rejected)'});
+        attemptLog=attemptLog.slice(-6);
+        try{localStorage.setItem('g_pk_fails',JSON.stringify({fails,log:attemptLog}))}catch(e){}
+        if(fails>=3){
+          const geo=clientGeoHint(), ku=getKnownUser();
+          S.locks=S.locks||{};
+          S.locks[dev]={ts:Date.now(),appeal:'',appealWho:ku&&ku.name?`${ku.name}${ku.phone?' ('+ku.phone+')':''}`:(ku&&ku.phone?ku.phone:''),ua:deviceSummary(),screen:geo.screen,tz:geo.tz,attemptedRole:roleLabel,attemptsLog:attemptLog.slice(),knownUser:ku};
+          try{localStorage.setItem('g_db',JSON.stringify(S))}catch(e){}
+          postLockAction('lock',{dev,entry:S.locks[dev]});
+          return draw();
+        }
+        return ($('#e').textContent = (gateData && gateData.error) || (tr('Incorrect passkey. Attempts left: ','తప్పు పాస్‌కీ. మిగిలిన ప్రయత్నాలు: ')+(3-fails)));
+      }
+      _loginCaptcha = null;
+      finishStaffLogin(gateData, role);
+    } catch (e) {
+      return ($('#e').textContent = tr('Server authentication required. Check connection.', 'సర్వర్ ధృవీకరణ అవసరం. నెట్‌వర్క్ తనిఖీ చేయండి.'));
+    }
+  }
+}
+
+async function resendAdmin2faCode() {
+  const pend = _pending2fa;
+  if (!pend || !pend.challengeId) return closeM();
+  const btn = $('#otp_2fa_resend_btn');
+  const errEl = $('#otp_2fa_err');
+  const statEl = $('#otp_2fa_status');
+  if (errEl) errEl.textContent = '';
+  if (btn) { btn.disabled = true; btn.textContent = tr('Sending...', 'పంపుతోంది...'); }
+  try {
+    const res = await safeFetch('/api/admin-gate', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'resend_2fa', challengeId: pend.challengeId })
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) {
+      if (errEl) errEl.textContent = (out && out.error) || tr('Could not resend 2FA code', '2FA కోడ్ మళ్లీ పంపలేకపోయాము');
+    } else if (out.emailSent) {
+      if (statEl) statEl.innerHTML = `${tr('Fresh 6-digit verification code sent to','కొత్త 6-అంకెల కోడ్ పంపబడింది')}: <b>${esc(out.maskedEmail || pend.maskedEmail || 'Admin Email')}</b>`;
+      toast(tr('Fresh 2FA code emailed ✓', 'కొత్త 2FA కోడ్ పంపబడింది ✓'));
+    } else {
+      if (statEl) statEl.innerHTML = `<span style="color:var(--bad);font-weight:700">${tr('Email delivery issue:', 'ఈమెయిల్ పంపడంలో లోపం:')}</span> ${esc(out.mailError || tr('Unable to email 2FA code right now.', 'ఈమెయిల్ పంపడం విఫలమైంది.'))}`;
+      if (errEl) errEl.textContent = out.mailError || tr('Mail provider rejected delivery', 'ఈమెయిల్ ప్రొవైడర్ లోపం');
+    }
+  } catch (e) {
+    if (errEl) errEl.textContent = tr('Network error resending code', 'నెట్‌వర్క్ లోపం');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = `⟳ ${tr('Resend Code','మళ్లీ కోడ్ పంపు')}`; }
+  }
+}
+
+async function submitAdmin2faCode() {
+  const pend = _pending2fa;
+  if (!pend) return closeM();
+  const code = ($('#otp_2fa')?.value || '').trim();
+  const errEl = $('#otp_2fa_err');
+  if (!/^\d{6}$/.test(code)) {
+    if (errEl) errEl.textContent = tr('Enter valid 6-digit OTP code', 'సరైన 6-అంకెల కోడ్ నమోదు చేయండి');
+    return;
+  }
+  try {
+    const res = await safeFetch('/api/admin-gate', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'verify_2fa', challengeId: pend.challengeId, code })
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) {
+      if (errEl) errEl.textContent = (out && out.error) || tr('Invalid or expired OTP', 'కోడ్ తప్పు లేదా గడువు ముగిసింది');
+      return;
+    }
+    _pending2fa = null;
+    closeM();
+    finishStaffLogin(out, out.role || pend.role || 'a');
+  } catch (e) {
+    if (errEl) errEl.textContent = tr('Network error verifying OTP', 'నెట్‌వర్క్ లోపం');
+  }
+}
+
+function finishStaffLogin(gateData, role) {
+  clearClientAuthCaches();
+  if (window.adminIpGate) {
+    window.adminIpGate.checked = true;
+    window.adminIpGate.allowed = true;
+    window.adminIpGate.authenticatedRole = role;
+    window.adminIpGate.ip = gateData.ip || '';
+  }
+  if (gateData.staffToken) _staffToken = gateData.staffToken;
+  fails = 0;
+  attemptLog = [];
+  try { localStorage.removeItem('g_pk_fails'); } catch (e) {}
+  recordKnownUser({ role: role === 'f' ? 'Collector' : 'Admin' });
+  setU(role === 'f' ? { role: 'f', owner: false } : { role: 'a', owner: true });
+  loadServerDB(true);
+  draw();
+}
+
+const appeal=()=>{
+  if(!S.locks||!S.locks[dev])return draw();
+  const msg=($('#ap')?.value||'').trim().slice(0,300);
+  const who=($('#apWho')?.value||'').trim().slice(0,120);
+  if(!msg){toast(tr('Please enter an appeal message','దయచేసి అభ్యర్థన సందేశం వ్రాయండి'));return;}
+  S.locks[dev].appeal=msg;
+  if(who)S.locks[dev].appealWho=who;
+  S.locks[dev].appealTs=Date.now();
+  try{localStorage.setItem('g_db',JSON.stringify(S))}catch(e){}
+  postLockAction('appeal',{dev,appeal:msg,appealWho:who,appealTs:S.locks[dev].appealTs});
+  toast(tr('Appeal sent to Admin','అభ్యర్థన అడ్మిన్‌కు పంపబడింది'));
+  draw();
+};
+const runSecurityWatch=()=>{
+  try{
+    const n=JSON.parse(localStorage.g_db);
+    if(n.blocked&&n.blocked[dev]&&!isStaff()){S=n;fails=0;draw();return;}
+    if(U.role==='c'&&((n.blockedPhones&&n.blockedPhones[U.phone])||(n.members||[]).some(x=>x.phone===U.phone&&x.blocked))){S=n;draw();return;}
+    if(S.locks&&S.locks[dev]&&(!n.locks||!n.locks[dev])){S=n;fails=0;attemptLog=[];try{localStorage.removeItem('g_pk_fails')}catch(e){}draw();return;}
+  }catch(e){}
+  if(!isStaff()&&typeof refreshLocks==='function'&&((S.locks&&S.locks[dev])||(S.blocked&&S.blocked[dev])||U.role==='c')){
+    refreshLocks(true);
+  }
+};
+setInterval(runSecurityWatch,5000);
+if(typeof window!=='undefined'&&window.addEventListener){
+  window.addEventListener('focus',()=>{if(!isStaff()&&typeof refreshLocks==='function')refreshLocks(true);});
+  window.addEventListener('pageshow',(ev)=>{
+    if(ev&&ev.persisted&&typeof fetch==='function'){
+      if(window.adminIpGate){window.adminIpGate.checked=false;window.adminIpGate.authenticatedRole=null;}
+      if(typeof checkAdminIpGate==='function')checkAdminIpGate(true);
+    }
+  });
+}
+if(typeof document!=='undefined'&&document.addEventListener)document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!isStaff()&&typeof refreshLocks==='function')refreshLocks(true);});
+const out=async(opts)=>{
+  const logoutReason = (opts && opts.reason) || '';
+  const wasStaff = typeof isStaff === 'function' && isStaff();
+  const wasCust = typeof U !== 'undefined' && U.role === 'c';
+  const logoutAuth = typeof getApiAuthPayload === 'function' ? getApiAuthPayload() : {};
+  const logoutHdrs = typeof getStaffHeaders === 'function' ? getStaffHeaders({ 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' };
+  const cTok = typeof getCustomerToken === 'function' ? getCustomerToken() : '';
+
+  _modalLocked=false;
+  _ptConsumeInFlight=false;
+  _expiredLinkContext=null;
+  closeM(true);
+  setCustomerToken('');
+  _custSessionVerified = (typeof fetch !== 'function');
+  _staffToken = '';
+  _custAuthHash='';
+  _ephemeralEmailSession=false;
+  _pending2fa=null;
+  _pendingCustOtp=null;
+  if(typeof window!=='undefined'){
+    if(_gwTimer){clearInterval(_gwTimer);_gwTimer=null;}
+    if(_gwPollTimer){clearInterval(_gwPollTimer);_gwPollTimer=null;}
+    _gwExpired=false;_gwAwaitingAdmin=false;_gwAppLaunched=false;_gwOrder=null;_lastGwSuccess=null;
+    if(window.adminIpGate){
+      window.adminIpGate.checked=false;
+      window.adminIpGate.authenticatedRole=null;
+    }
+  }
+  clearClientAuthCaches();
+  setU({role:null,phone:null});
+  try{if(typeof sessionStorage!=='undefined'&&typeof sessionStorage.removeItem==='function')sessionStorage.removeItem('g_u');}catch(e){}
+  S = emptyDB();
+
+  if (typeof safeFetch === 'function') {
+    try {
+      if (wasStaff) {
+        await safeFetch('/api/admin-gate', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: logoutHdrs,
+          body: JSON.stringify(Object.assign({ action: 'logout' }, logoutAuth))
+        });
+      } else if (wasCust) {
+        await safeFetch('/api/db', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: logoutHdrs,
+          body: JSON.stringify({ action: 'customer_logout', custToken: cTok })
+        });
+      }
+    } catch (e) {}
+  }
+
+  try {
+    if (typeof history !== 'undefined' && history.replaceState) {
+      history.replaceState(null, '', '/');
+    }
+  } catch (e) {}
+  tab = '';
+  try { if (typeof location !== 'undefined' && location.hash) location.hash = ''; } catch (e) {}
+  if (typeof loadServerDB === 'function') await loadServerDB(true);
+  draw();
+  if (logoutReason === 'inactivity' && typeof toast === 'function') {
+    setTimeout(() => toast(tr('Signed out automatically after 15 minutes of inactivity.', '15 నిమిషాలు నిష్క్రియంగా ఉండటం వలన ఆటోమేటిక్‌గా లాగౌట్ చేయబడింది.')), 80);
+  }
+};
+
+/* 15-Minute Inactivity Auto-Logout Watchdog (All Roles: Borrower, Collector & Admin) */
+const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+let _lastActivityTs = Date.now();
+let _lastActivityPingTs = 0;
+let _idleWarned = false;
+function noteUserActivity() {
+  _lastActivityTs = Date.now();
+  _idleWarned = false;
+}
+if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !window.__idleMonitorBound && typeof safeFetch === 'function') {
+  window.__idleMonitorBound = true;
+  ['pointerdown', 'keydown', 'touchstart', 'click', 'input'].forEach((evt) => {
+    document.addEventListener(evt, noteUserActivity, { passive: true });
+  });
+  let _scrollThrottle = 0;
+  window.addEventListener('scroll', () => {
+    const now = Date.now();
+    if (now - _scrollThrottle > 5000) { _scrollThrottle = now; noteUserActivity(); }
+  }, { passive: true });
+  const checkIdleNow = () => {
+    if (typeof U === 'undefined' || !U || !U.role) return;
+    const idleMs = Date.now() - _lastActivityTs;
+    if (idleMs >= IDLE_TIMEOUT_MS) {
+      out({ reason: 'inactivity' });
+      return;
+    }
+    if (idleMs >= IDLE_TIMEOUT_MS - 60000 && !_idleWarned) {
+      _idleWarned = true;
+      toast(tr('Inactive for 14 min — auto sign-out in 1 minute for security.', '14 నిమిషాలు నిష్క్రియంగా ఉన్నారు — మరో 1 నిమిషంలో ఆటో లాగౌట్ అవుతుంది.'));
+    }
+    if (idleMs < 120000 && (Date.now() - _lastActivityPingTs) >= 4 * 60 * 1000) {
+      _lastActivityPingTs = Date.now();
+      safeFetch('/api/db', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(Object.assign({ action: 'ping_activity' }, getApiAuthPayload()))
+      }).then((r) => {
+        if (r && r.status === 401) out({ reason: 'inactivity' });
+      }).catch(() => {});
+    }
+  };
+  setInterval(checkIdleNow, 15000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') checkIdleNow();
+  });
+}
+
+function endEphemeralEmailSessionOnClose() {
+  try {
+    if (!_ephemeralEmailSession) return;
+    const cTok = typeof getCustomerToken === 'function' ? getCustomerToken() : '';
+    _ephemeralEmailSession = false;
+    setCustomerToken('');
+    U = { role: null, phone: null };
+    try { sessionStorage.removeItem('g_u'); } catch (e) {}
+    try { localStorage.removeItem('g_db'); localStorage.removeItem('g_ctok'); localStorage.removeItem('g_cache'); } catch (e) {}
+    if (cTok && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      const payload = JSON.stringify({ action: 'customer_logout', custToken: cTok });
+      navigator.sendBeacon('/api/db', new Blob([payload], { type: 'application/json' }));
+    }
+  } catch (e) {}
+}
+if (typeof window !== 'undefined' && window.addEventListener && !window.__ephemeralUnloadBound) {
+  window.__ephemeralUnloadBound = true;
+  window.addEventListener('pagehide', endEphemeralEmailSessionOnClose);
+  window.addEventListener('beforeunload', endEphemeralEmailSessionOnClose);
+}
+
+function renderLinkExpiryView(opts) {
+  const o = opts || {};
+  const mode = o.mode === 'reset' ? 'reset' : 'portal';
+  const rc = String(o.reasonCode || 'EXPIRED').toUpperCase();
+  const sit = o.situation && typeof o.situation === 'object' ? o.situation : { kind: mode };
+  _expiredLinkContext = {
+    mode,
+    ptTok: o.ptTok || '',
+    resetTok: o.resetTok || '',
+    situation: sit
+  };
+  const situationLabel = mode === 'reset'
+    ? tr('Password Reset Request', 'పాస్‌వర్డ్ రీసెట్ అభ్యర్థన')
+    : sit.kind === 'pay'
+      ? tr(`Installment Payment (${sit.payAmt ? inr(sit.payAmt) : 'Due Balance'})`, `వాయిదా చెల్లింపు (${sit.payAmt ? inr(sit.payAmt) : 'బకాయి'})`)
+      : sit.kind === 'receipt'
+        ? tr('Official Digital Receipt & Passbook', 'అధికారిక రసీదు & పాస్‌బుక్')
+        : sit.kind === 'helpdesk'
+          ? tr('Reminders, Notices & Support', 'రిమైండర్లు & నోటీసులు')
+          : tr('Personal Digital Khata Portal', 'మీ వ్యక్తిగత డిజిటల్ ఖాతా');
+
+  const badgeTxt = rc === 'ALREADY_USED'
+    ? tr('LINK ALREADY OPENED & EXPIRED', 'లింక్ ఇప్పటికే తెరవబడింది · గడువు ముగిసింది')
+    : rc === 'SESSION_CHANGED'
+      ? tr('SECURITY UPDATE · LINK INVALIDATED', 'భద్రతా మార్పు · పాత లింక్ రద్దు')
+      : rc === 'BLOCKED'
+        ? tr('ACCOUNT RESTRICTED', 'ఖాతా నిరోధించబడింది')
+        : rc === 'INVALID'
+          ? tr('INVALID OR CORRUPTED LINK', 'చెల్లని లేదా తప్పు లింక్')
+          : tr('EMAIL LINK EXPIRED', 'ఈమెయిల్ లింక్ గడువు ముగిసింది');
+
+  const headline = mode === 'reset'
+    ? tr('Your Password Reset Link Has Expired or Was Already Used', 'మీ పాస్‌వర్డ్ రీసెట్ లింక్ గడువు ముగిసింది లేదా వాడబడింది')
+    : rc === 'ALREADY_USED'
+      ? tr('This One-Time Email Link Was Opened and Expired', 'ఈ వన్-టైమ్ ఈమెయిల్ లింక్ ఇప్పటికే తెరవబడి గడువు ముగిసింది')
+      : tr('This Email Link Has Expired', 'ఈ ఈమెయిల్ లింక్ గడువు ముగిసింది');
+
+  const needsDob = Boolean(mode === 'reset' || !sit || sit.needsDobCheck !== false);
+  const canAsk = rc !== 'BLOCKED' && o.canRequestAnother !== false;
+  const reqBox = canAsk ? `
+    <div style="background:var(--well);border:1px solid var(--line);border-left:4px solid var(--brass);border-radius:8px;padding:16px;text-align:left;margin-top:16px">
+      <div style="font-size:11px;font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:var(--brass);margin-bottom:4px">${tr('ASK FOR ANOTHER LINK ACCORDING TO YOUR SITUATION', 'మీ పరిస్థితి ప్రకారం కొత్త లింక్ పొందండి')}</div>
+      <div style="font-size:13.5px;margin-bottom:10px"><b>${tr('Situation:', 'విభాగం:')}</b> ${esc(situationLabel)}${sit.maskedEmail ? ` · <span class="mute">${esc(sit.maskedEmail)}</span>` : ''}</div>
+      <label for="re_link_ph"><b>${tr('Confirm Your Registered 10-Digit Mobile Number *', 'మీ నమోదైన 10-అంకెల మొబైల్ నంబర్ *')}</b></label>
+      <input id="re_link_ph" type="tel" inputmode="numeric" maxlength="10" value="${esc(window.curPhone || '')}" placeholder="9494201305">
+      ${needsDob ? `
+        <label for="re_link_dob" style="margin-top:8px"><b>${tr('Confirm Your Date of Birth *', 'మీ పుట్టిన తేదీ (DOB) *')}</b></label>
+        <input id="re_link_dob" type="date" max="${ist()}">
+      ` : ''}
+      <div class="err" id="re_link_err" style="margin-top:6px"></div>
+      <div id="re_link_ok" style="color:var(--ok);font-size:13px;font-weight:700;margin-top:6px"></div>
+      <div class="row" style="margin-top:12px">
+        <button type="button" id="re_link_btn" class="gold grow" onclick="submitReplacementLinkRequest()">${mode === 'reset' ? tr('Send Fresh Password Reset Link →', 'కొత్త పాస్‌వర్డ్ రీసెట్ లింక్ పంపు →') : tr('Send Another One-Time Link to My Email →', 'నా ఈమెయిల్‌కు కొత్త లింక్ పంపు →')}</button>
+      </div>
+    </div>
+  ` : '';
+
+  const cardInner = `
+    <span class="chip bad-t">${esc(badgeTxt)}</span>
+    <h2 style="margin:12px 0 8px">${esc(headline)}</h2>
+    <p class="mute" style="line-height:1.55">${esc(o.error || tr('For your safety, one-time email links expire immediately after opening or after their validity window.', 'భద్రత కోసం ఈమెయిల్ లింక్ ఒక్కసారి తెరిచిన వెంటనే లేదా గడువు తర్వాత ముగుస్తుంది.'))}</p>
+    ${reqBox}
+    <div class="row" style="justify-content:center;margin-top:16px">
+      <button type="button" class="ghost" onclick="${o.inModal ? 'closeM(true)' : 'goHomeClean(false)'}">${tr('Sign In Normally →', 'సాధారణంగా లాగిన్ అవ్వండి →')}</button>
+    </div>
+  `;
+
+  if (o.inModal) {
+    openM(`<div style="text-align:center">${cardInner}</div>`);
+    return;
+  }
+  const a = $('#app');
+  if (a) {
+    a.innerHTML = head(tr('Link Expired', 'లింక్ గడువు ముగిసింది'), '') + `<main><div class="card" style="max-width:560px;margin:28px auto;border-top:4px solid var(--bad);text-align:center;padding:28px 22px">${cardInner}</div></main>`;
+  }
+}
+
+async function submitReplacementLinkRequest() {
+  const ctx = _expiredLinkContext || { mode: 'portal' };
+  const phone = ($('#re_link_ph')?.value || '').replace(/\D+/g, '').slice(-10);
+  const dobEl = $('#re_link_dob');
+  const dob = dobEl ? (dobEl.value || '').trim() : '';
+  const errEl = $('#re_link_err');
+  const okEl = $('#re_link_ok');
+  const btn = $('#re_link_btn');
+  if (errEl) errEl.textContent = '';
+  if (okEl) okEl.textContent = '';
+
+  if (!/^\d{10}$/.test(phone)) {
+    if (errEl) errEl.textContent = tr('Enter your valid 10-digit registered mobile number', 'సరైన 10 అంకెల మొబైల్ నంబర్ నమోదు చేయండి');
+    return;
+  }
+  if (dobEl && !dob) {
+    if (errEl) errEl.textContent = tr('Enter your registered Date of Birth', 'మీ పుట్టిన తేదీ నమోదు చేయండి');
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = tr('Verifying with Server...', 'సర్వర్‌లో తనిఖీ చేస్తోంది...'); }
+  try {
+    const isReset = ctx.mode === 'reset';
+    const res = await safeFetch(isReset ? '/api/db' : '/api/portal-link', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(isReset
+        ? { action: 'request_password_reset', phone, dob }
+        : { action: 'request_replacement_link', pt: ctx.ptTok || '', phone, dob })
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) {
+      if (out && out.needsDob && !dobEl) {
+        ctx.situation = Object.assign({}, ctx.situation || {}, { needsDobCheck: true });
+        renderLinkExpiryView(Object.assign({}, ctx, { error: (out && out.error) || tr('Enter your Date of Birth to verify.', 'ధృవీకరణ కోసం పుట్టిన తేదీ ఇవ్వండి.') }));
+        return;
+      }
+      if (errEl) errEl.textContent = (out && out.error) || tr('Could not send replacement email link', 'కొత్త లింక్ పంపలేకపోయాము');
+      return;
+    }
+    if (!isReset && out.sent === false) {
+      if (errEl) errEl.textContent = tr('Server could not deliver the email right now. Please try again shortly or sign in normally.', 'ప్రస్తుతం ఈమెయిల్ పంపడంలో సమస్య ఉంది. కొద్దిసేపటి తర్వాత ప్రయత్నించండి.');
+      return;
+    }
+    const targetMail = out.maskedEmail || 'your email';
+    if (okEl) okEl.textContent = tr(`Fresh situational link sent to ${targetMail} ✓ Open it once from Inbox / Spam.`, `కొత్త లింక్ ${targetMail} కు పంపబడింది ✓ ఇన్‌బాక్స్ లేదా స్పామ్‌లో చూడండి.`);
+    toast(tr(`New link emailed to ${targetMail} ✓`, `కొత్త లింక్ పంపబడింది ✓`));
+  } catch (e) {
+    if (errEl) errEl.textContent = tr('Network error requesting fresh link', 'నెట్‌వర్క్ లోపం');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = ctx.mode === 'reset'
+        ? tr('Send Fresh Password Reset Link →', 'కొత్త పాస్‌వర్డ్ రీసెట్ లింక్ పంపు →')
+        : tr('Send Another One-Time Link to My Email →', 'నా ఈమెయిల్‌కు కొత్త లింక్ పంపు →');
+    }
+  }
+}
+
+function renderDynamicFieldInput(f, curMem) {
+  const key = f.key || (f.stdKey ? 'std:' + f.stdKey : 'custom:' + (f.customId || f.id));
+  const domId = 'fr_inp_' + key.replace(/[^a-z0-9_]/gi, '_');
+  let curVal = '';
+  if (curMem) {
+    if (f.stdKey === 'email') curVal = curMem.email || '';
+    else if (f.stdKey === 'dob') curVal = curMem.dob || '';
+    else if (f.stdKey === 'address') curVal = curMem.address || '';
+    else if (f.stdKey === 'occupation') curVal = curMem.occupation || '';
+    else if (f.stdKey === 'income') curVal = curMem.income || '';
+    else if (f.stdKey === 'aadhaarLast4') curVal = curMem.aadhaarLast4 || '';
+    else if (f.customId && curMem.customData) curVal = curMem.customData[f.customId] || '';
+  }
+  const lbl = `${esc(tr(f.label, f.te || f.label))} *`;
+  const ph = esc(f.placeholder || '');
+  if (f.type === 'select' && Array.isArray(f.options)) {
+    return `<div style="margin-top:8px"><label for="${domId}"><b>${lbl}</b></label><select id="${domId}" data-fr-key="${esc(key)}"><option value="">${tr('Select an option...','ఎంచుకోండి...')}</option>${f.options.map(op => `<option value="${esc(op)}" ${curVal === op ? 'selected' : ''}>${esc(op)}</option>`).join('')}</select></div>`;
+  }
+  if (f.type === 'textarea') {
+    return `<div style="margin-top:8px"><label for="${domId}"><b>${lbl}</b></label><textarea id="${domId}" data-fr-key="${esc(key)}" rows="2" placeholder="${ph}">${esc(curVal)}</textarea></div>`;
+  }
+  const inputType = f.type === 'email' ? 'email' : f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text';
+  const maxAttr = f.stdKey === 'dob' ? `max="${ist()}"` : (f.stdKey === 'aadhaarLast4' ? 'maxlength="4"' : '');
+  return `<div style="margin-top:8px"><label for="${domId}"><b>${lbl}</b></label><input id="${domId}" data-fr-key="${esc(key)}" type="${inputType}" ${maxAttr} value="${esc(curVal)}" placeholder="${ph}"></div>`;
+}
+
+function openPendingFieldRequestModal(reqItem) {
+  if (!reqItem || !Array.isArray(reqItem.fields) || !reqItem.fields.length) return;
+  const cm = (S.members || []).find(x => x && x.phone === U.phone && !x.arch) || null;
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:12px">
+      <span class="chip bad-t">${tr('ADMIN REQUESTED FIELD · REQUIRED', 'అడ్మిన్ అభ్యర్థించిన వివరాలు · తప్పనిసరి')}</span>
+      <h3 style="margin:8px 0 4px">${esc(tr(reqItem.title, reqItem.titleTe || reqItem.title))}</h3>
+      ${reqItem.reason ? `<p class="mute" style="margin:0;font-size:13px">${esc(reqItem.reason)}</p>` : `<p class="mute" style="margin:0;font-size:13px">${tr('Please fill in the requested details below. This dialog closes automatically after server verification.', 'దయచేసి క్రింది వివరాలను నమోదు చేయండి. సర్వర్ ధృవీకరణ తర్వాత మాత్రమే ఇది మూసివేయబడుతుంది.')}</p>`}
+    </div>
+    <div id="freq_fields_wrap">
+      ${reqItem.fields.map(f => renderDynamicFieldInput(f, cm)).join('')}
+    </div>
+    <div class="err" id="freq_err" style="margin-top:8px"></div>
+    <div class="row" style="margin-top:14px">
+      <button type="button" id="freq_sub_btn" class="gold grow" onclick="submitPendingFieldRequest('${esc(reqItem.id)}')">${tr('Submit & Verify Details ✓', 'వివరాలు సమర్పించి ధృవీకరించండి ✓')}</button>
+    </div>
+  `, { locked: true });
+}
+
+async function submitPendingFieldRequest(reqId) {
+  const errEl = $('#freq_err');
+  const btn = $('#freq_sub_btn');
+  if (errEl) errEl.textContent = '';
+  const values = {};
+  const els = document.querySelectorAll ? document.querySelectorAll('#freq_fields_wrap [data-fr-key]') : [];
+  els.forEach((el) => {
+    const k = el.getAttribute('data-fr-key');
+    if (k) values[k] = String(el.value ?? '').trim();
+  });
+  if (btn) { btn.disabled = true; btn.textContent = tr('Verifying on Server...', 'సర్వర్‌లో తనిఖీ చేస్తోంది...'); }
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({ action: 'submit_field_request', requestId: reqId, values }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok || !out.fulfilled) {
+      if (errEl) errEl.textContent = (out && out.error) || tr('Please fill all requested fields accurately.', 'దయచేసి అన్ని వివరాలను సరిగ్గా నమోదు చేయండి.');
+      return;
+    }
+    S.pendingFieldRequests = Array.isArray(out.pendingFieldRequests) ? out.pendingFieldRequests : [];
+    if (Array.isArray(out.pendingAdminNotices)) S.pendingAdminNotices = out.pendingAdminNotices;
+    if (out.member && Array.isArray(S.members) && S.members[0]) {
+      Object.assign(S.members[0], out.member);
+    }
+    try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
+    closeM(true);
+    toast(tr('Requested details verified & saved ✓', 'వివరాలు సర్వర్‌లో సేవ్ చేయబడ్డాయి ✓'));
+    draw();
+    setTimeout(() => { if (typeof maybeOpenMandatoryPrompts === 'function') maybeOpenMandatoryPrompts(); }, 90);
+  } catch (e) {
+    if (errEl) errEl.textContent = tr('Network error saving field. Please retry.', 'నెట్‌వర్క్ లోపం. మళ్లీ ప్రయత్నించండి.');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = tr('Submit & Verify Details ✓', 'వివరాలు సమర్పించి ధృవీకరించండి ✓'); }
+  }
+}
+
+function openPendingAdminNoticeModal(notice) {
+  if (!notice || !notice.id) return;
+  const toneColor = notice.tone === 'ok' ? 'var(--ok)' : (notice.tone === 'warn' ? 'var(--warn)' : (notice.tone === 'info' ? '#3B82F6' : 'var(--brass)'));
+  openM(`
+    <div style="border-bottom:2px solid ${toneColor};padding-bottom:10px;margin-bottom:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="chip" style="border-color:${toneColor};color:${toneColor}">${tr('OFFICIAL ADMIN NOTICE · ACKNOWLEDGE', 'అడ్మిన్ ముఖ్య నోటీసు')}</span>
+        ${notice.createdAt ? `<span class="mute" style="font-size:11.5px">${new Date(notice.createdAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})}</span>` : ''}
+      </div>
+      <h3 style="margin:8px 0 0">${esc(tr(notice.title, notice.titleTe || notice.title))}</h3>
+    </div>
+    <div style="background:var(--well);border:1px solid var(--line);border-left:4px solid ${toneColor};border-radius:6px;padding:14px;font-size:14px;line-height:1.6;white-space:pre-wrap">${esc(tr(notice.message, notice.messageTe || notice.message))}</div>
+    <label class="chk" style="margin-top:14px;padding:10px 12px;border-radius:6px;background:var(--well);border:1px solid var(--line-strong);cursor:pointer">
+      <input type="checkbox" id="adm_ntc_ack_chk" onchange="if($('#adm_ntc_ack_btn'))$('#adm_ntc_ack_btn').disabled=!this.checked">
+      <span><b>${tr('I have read and acknowledge this notice from Gangaya Finance Admin', 'అడ్మిన్ పంపిన ఈ నోటీసును నేను చదివి అంగీకరిస్తున్నాను')}</b></span>
+    </label>
+    <div class="err" id="adm_ntc_err" style="margin-top:6px"></div>
+    <div class="row" style="margin-top:12px">
+      <button type="button" id="adm_ntc_ack_btn" class="gold grow" disabled onclick="submitAdminNoticeAck('${esc(notice.id)}')">${tr('Acknowledge & Continue ✓', 'అంగీకరించి కొనసాగండి ✓')}</button>
+    </div>
+  `, { locked: true });
+}
+
+async function submitAdminNoticeAck(noticeId) {
+  const chk = $('#adm_ntc_ack_chk');
+  const errEl = $('#adm_ntc_err');
+  const btn = $('#adm_ntc_ack_btn');
+  if (errEl) errEl.textContent = '';
+  if (!chk || !chk.checked) {
+    if (errEl) errEl.textContent = tr('Please tick the Acknowledge checkbox first.', 'దయచేసి ముందుగా చెక్‌బాక్స్ టిక్ చేయండి.');
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = tr('Confirming on Server...', 'సర్వర్‌లో నిర్ధారిస్తోంది...'); }
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({ action: 'acknowledge_admin_notice', noticeId, acknowledged: true }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok || !out.acknowledged) {
+      if (errEl) errEl.textContent = (out && out.error) || tr('Server could not confirm acknowledgement. Please retry.', 'నిర్ధారణ విఫలమైంది. మళ్లీ ప్రయత్నించండి.');
+      return;
+    }
+    S.pendingAdminNotices = Array.isArray(out.pendingAdminNotices) ? out.pendingAdminNotices : [];
+    if (Array.isArray(out.pendingFieldRequests)) S.pendingFieldRequests = out.pendingFieldRequests;
+    try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
+    closeM(true);
+    toast(tr('Notice acknowledged ✓', 'నోటీసు అంగీకరించబడింది ✓'));
+    draw();
+    setTimeout(() => { if (typeof maybeOpenMandatoryPrompts === 'function') maybeOpenMandatoryPrompts(); }, 90);
+  } catch (e) {
+    if (errEl) errEl.textContent = tr('Network error confirming notice. Please retry.', 'నెట్‌వర్క్ లోపం. మళ్లీ ప్రయత్నించండి.');
+  } finally {
+    if (btn) {
+      btn.disabled = !(chk && chk.checked);
+      btn.textContent = tr('Acknowledge & Continue ✓', 'అంగీకరించి కొనసాగండి ✓');
+    }
+  }
+}
+
+function maybeOpenMandatoryPrompts() {
+  if (typeof U === 'undefined' || !U || U.role !== 'c' || !_custSessionVerified) return;
+  if (_modalLocked || _ptConsumeInFlight) return;
+  if (typeof fetch !== 'function') return;
+  const dlg = $('#dlg');
+  if (dlg && dlg.open) return;
+  const fReqs = Array.isArray(S.pendingFieldRequests) ? S.pendingFieldRequests : [];
+  if (fReqs.length > 0) {
+    openPendingFieldRequestModal(fReqs[0]);
+    return;
+  }
+  const aNtcs = Array.isArray(S.pendingAdminNotices) ? S.pendingAdminNotices : [];
+  if (aNtcs.length > 0) {
+    openPendingAdminNoticeModal(aNtcs[0]);
+  }
+}
+
+async function consumeEmailPortalToken(ptTok) {
+  if (typeof safeFetch !== 'function' || !ptTok) return;
+  _ptConsumeInFlight = true;
+  try {
+    if (typeof history !== 'undefined' && history.replaceState) {
+      history.replaceState(null, '', '/');
+    }
+  } catch (e) {}
+  try {
+    const res = await safeFetch('/api/portal-link', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pt: ptTok })
+    });
+    const outRes = await safeJson(res);
+    if (!res || !res.ok || !outRes || !outRes.ok) {
+      _ephemeralEmailSession = false;
+      renderLinkExpiryView({
+        mode: 'portal',
+        reasonCode: (outRes && outRes.reasonCode) || (outRes && outRes.used ? 'ALREADY_USED' : 'EXPIRED'),
+        canRequestAnother: outRes ? outRes.canRequestAnother : true,
+        situation: (outRes && outRes.situation) || { kind: 'portal' },
+        error: (outRes && outRes.error) || tr('For your security, email links open once and expire immediately. Request another link below.', 'భద్రత కోసం ఈమెయిల్ లింక్ ఒక్కసారి మాత్రమే పనిచేస్తుంది. క్రింద కొత్త లింక్ అడగండి.'),
+        ptTok
+      });
+      return;
+    }
+
+    if (typeof clearClientAuthCaches === 'function') clearClientAuthCaches();
+    _ephemeralEmailSession = true;
+    _custAuthHash = '';
+    setCustomerToken(outRes.custToken, { ephemeral: true });
+    _custSessionVerified = true;
+    setU({ role: 'c', phone: outRes.phone, secVer: outRes.secVer || 1, ephemeral: true }, { ephemeral: true });
+    window.cTab = outRes.targetTab || 'loan';
+
+    await loadServerDB(true);
+    draw();
+    toast(tr('Private one-time portal opened ✓ Ends automatically on tab close', 'మీ వన్-టైమ్ పోర్టల్ తెరవబడింది ✓ ట్యాబ్ మూసివేసిన వెంటనే సెషన్ ముగుస్తుంది'));
+
+    if (outRes.openPay && outRes.mid && typeof openGatewayM === 'function' && !(Array.isArray(S.pendingFieldRequests) && S.pendingFieldRequests.length) && !(Array.isArray(S.pendingAdminNotices) && S.pendingAdminNotices.length)) {
+      setTimeout(() => openGatewayM(outRes.mid, outRes.payAmt || 0), 120);
+    } else {
+      setTimeout(() => maybeOpenMandatoryPrompts(), 90);
+    }
+  } catch (e) {
+    toast(tr('Network error verifying email link', 'లింక్ తనిఖీ చేయడంలో నెట్‌వర్క్ లోపం'));
+    goHomeClean(false);
+  } finally {
+    _ptConsumeInFlight = false;
+  }
+}
+
+/* ---------- staff shell ---------- */
+const TABS={fa:['Collect','వసూలు'],lg:['Ledger','ఖాతా'],rm:['Reminders','రిమైండర్లు'],nt:['Publish & Email','ప్రచురణ & ఈమెయిల్'],mb:['Members','సభ్యులు'],ac:['Verify','ధృవీకరణ'],nl:['New loans','కొత్త రుణాలు'],rc:['Receipts','రసీదులు'],pn:['Notes & Agreements','నోట్ & ఒప్పందం'],su:['Support','సహాయం'],bg:['Bugs','బగ్‌లు'],st:['Settings','సెట్టింగ్స్'],lk:['Security','భద్రత']};
+
+function getAdminWorkflowSummary() {
+  const today = ist();
+  const proofs = (S.proofs || []).filter(p => p.status === 'pending' || p.status === 'waiting');
+  const kycSubmitted = Object.entries(S.kyc || {}).filter(([mid, k]) => k && k.status === 'submitted' && !k.redo && mem(mid));
+  const loanReqs = (S.reqs || []).filter(r => r.status === 'pending' || r.status === 'waiting');
+  const pnotesPending = (S.pnotes || []).filter(n => pNoteStatus(n) === 'pending_review');
+  const ms = active();
+  const dueToday = ms.filter(m => due(m) > 0 && nextCollectionInfo(m).isToday);
+  const overdue = ms.filter(m => isMemberOverdue(m, today));
+  const unreadChats = Object.keys(S.chats || {}).filter(k => {
+    const msgs = S.chats[k];
+    const last = msgs && msgs.length ? msgs[msgs.length - 1] : null;
+    return last && last.from === 'm' && !last.seenByAdmin && mem(k);
+  });
+  const openBugs = (S.bugs || []).filter(b => b.status === 'open');
+  const locks = Object.keys(S.locks || {});
+  const alertsTotal = unreadChats.length + openBugs.length + locks.length;
+  const totalUrgent = proofs.length + kycSubmitted.length + loanReqs.length + pnotesPending.length + alertsTotal;
+  return { today, proofs, kycSubmitted, loanReqs, pnotesPending, dueToday, overdue, unreadChats, openBugs, locks, alertsTotal, totalUrgent };
+}
+
+function renderAdminWorkflowStrip(wf) {
+  wf = wf || getAdminWorkflowSummary();
+  const verifyCnt = wf.proofs.length + wf.kycSubmitted.length;
+  const loanCnt = wf.loanReqs.length;
+  const pnCnt = wf.pnotesPending.length;
+  const remCnt = wf.overdue.length;
+  const supTab = wf.locks.length ? 'lk' : wf.openBugs.length ? 'bg' : 'su';
+  const supCnt = wf.alertsTotal;
+  const steps = [
+    { n: 1, tab: 'ac', label: tr('Verify & KYC','ధృవీకరణ & KYC'), cnt: verifyCnt, nextTxt: tr('Verify Proofs / Docs','రుజువులు / KYC చూడండి') },
+    { n: 2, tab: 'nl', label: tr('Loan Requests','రుణ అభ్యర్థనలు'), cnt: loanCnt, nextTxt: tr('Review Loan Queue','రుణాలు ఆమోదించండి') },
+    { n: 3, tab: 'pn', label: tr('Notes Review','నోట్ పరిశీలన'), cnt: pnCnt, nextTxt: tr('Approve Collector Forms','కలెక్టర్ నోట్స్ చూడు') },
+    { n: 4, tab: 'rm', label: tr('Overdue & Route','బకాయి & రిమైండర్లు'), cnt: remCnt, nextTxt: tr('Send Reminders','రిమైండర్లు పంపు'), optional: true },
+    { n: 5, tab: supTab, label: tr('Support & Locks','సహాయం & లాక్స్'), cnt: supCnt, nextTxt: tr('Resolve Alerts','సమస్యలు పరిష్కరించు') }
+  ];
+  const nextStep = steps.find(s => !s.optional && s.cnt > 0) || steps.find(s => s.cnt > 0);
+  return `<div class="nf-wf-strip">
+    <div class="nf-wf-steps">
+      ${steps.map(s => {
+        const isOn = tab === s.tab || (s.n === 5 && ['su','bg','lk'].includes(tab));
+        const cls = [isOn ? 'on' : '', s.cnt > 0 ? 'has-work' : 'clear'].filter(Boolean).join(' ');
+        return `<a href="#${s.tab}" class="nf-wf-step ${cls}" onclick="event.preventDefault();go('${s.tab}')">
+          <span class="nf-wf-num">${s.cnt === 0 ? '✓' : s.n}</span>
+          <span>${s.label}</span>
+          <span class="nf-wf-cnt ${s.cnt === 0 ? 'ok' : ''}">${s.cnt}</span>
+        </a>`;
+      }).join('')}
+    </div>
+    <div class="row" style="gap:6px">
+      ${nextStep
+        ? `<button class="gold" style="padding:6px 12px;font-size:12px" onclick="go('${nextStep.tab}')">${tr('Next:','తర్వాత:')} ${nextStep.nextTxt} (${nextStep.cnt}) →</button>`
+        : `<span class="chip ok" style="font-size:11px">✓ ${tr('All Approvals Clear','అన్ని పనులు పూర్తయ్యాయి')}</span>`
+      }
+    </div>
+  </div>`;
+}
+
+function tabBadge(t) {
+  const wf = getAdminWorkflowSummary();
+  if (t === 'nl') {
+    const c = wf.loanReqs.length;
+    return c > 0 ? `<span class="tab-badge">${c}</span>` : '';
+  }
+  if (t === 'ac') {
+    const c = wf.proofs.length + wf.kycSubmitted.length;
+    return c > 0 ? `<span class="tab-badge">${c}</span>` : '';
+  }
+  if (t === 'bg') {
+    const c = wf.openBugs.length;
+    return c > 0 ? `<span class="tab-badge">${c}</span>` : '';
+  }
+  if (t === 'su') {
+    const c = wf.unreadChats.length;
+    return c > 0 ? `<span class="tab-badge">${c}</span>` : '';
+  }
+  if (t === 'rm') {
+    const ms = active();
+    const c = ms.filter(m => {
+      const v = vil(m.vid);
+      return due(m) > 0 && v && (v.day || '').trim().toLowerCase() === dow().toLowerCase();
+    }).length;
+    return c > 0 ? `<span class="tab-badge mute-badge">${c}</span>` : '';
+  }
+  if (t === 'lk') {
+    const c = wf.locks.length;
+    return c > 0 ? `<span class="tab-badge warn-badge">${c}</span>` : '';
+  }
+  if (t === 'pn' && U.role === 'a') {
+    const c = wf.pnotesPending.length;
+    return c > 0 ? `<span class="tab-badge">${c}</span>` : '';
+  }
+  return '';
+}
+
+function initialsOf(name){
+  const parts=String(name||'G').trim().split(/\s+/).filter(Boolean);
+  if(parts.length>=2)return (parts[0][0]+parts[1][0]).toUpperCase();
+  return (parts[0]||'G').slice(0,2).toUpperCase();
+}
+
+function staff(){
+  tab = normalizeTabRoute(tab);
+  const adm = U.role === 'a', tabs = adm ? Object.keys(TABS) : COLLECTOR_TABS.slice();
+  if (!tab || tab === 'ac=adm') tab = 'fa';
+  if (!adm && !COLLECTOR_TABS.includes(tab)) tab = 'fa';
+  const validTab = tabs.includes(tab);
+  const viewFn = validTab ? {fa:vFa,lg:vLg,nl:vNl,rm:vRm,nt:vNt,mb:vMb,ac:vAc,rc:vRc,pn:vPn,su:vSu,bg:vBg,st:vSt,lk:vLk}[tab] : null;
+
+  const lockedDevices = Object.keys(S.locks || {}).length;
+  try {
+    document.title = 'Gangaya Finance · ' + (adm ? 'Admin' : 'Collector');
+  } catch(e) {}
+
+  const lockBanner = (adm && tab !== 'lk' && lockedDevices > 0) ? `
+    <div class="card" style="padding:14px 18px;border:1px solid var(--brass);border-left:4px solid var(--brass);background:var(--well);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:0">
+      <div>
+        <span class="chip warn" style="margin-right:8px">${tr('Security Alert','భద్రతా హెచ్చరిక')}</span>
+        <b>${lockedDevices} ${lockedDevices === 1 ? tr('device is currently locked','పరికరం ప్రస్తుతం లాక్ చేయబడింది') : tr('devices are currently locked','పరికరాలు ప్రస్తుతం లాక్ చేయబడ్డాయి')}</b>
+        <span class="mute" style="margin-left:6px;font-size:13px">${tr('due to failed passkey attempts','తప్పు పాస్‌కీ ప్రయత్నాల కారణంగా')}</span>
+      </div>
+      <button class="gold" onclick="go('lk')">${tr('Review & Unlock','పరిశీలించి అన్‌లాక్ చేయండి')}</button>
+    </div>` : '';
+
+  const sideGroups = adm
+    ? [
+        { label: tr('Operations','రోజువారీ పనులు'), keys: ['fa','lg','rm','nt','nl','ac'] },
+        { label: tr('Records & Desk','రికార్డులు & సహాయం'), keys: ['mb','rc','pn','su','bg'] },
+        { label: tr('Governance','నిర్వహణ & భద్రత'), keys: ['st','lk'] }
+      ]
+    : [ { label: tr('Field Operations','ఫీల్డ్ ఆపరేషన్స్'), keys: ['fa','lg','nl','rm','rc','pn'] } ];
+
+  const switchBtn = adm
+    ? `<button class="ghost" style="width:100%" onclick="switchCollectorView()">${tr('Collector view','కలెక్టర్ వ్యూ')}</button>`
+    : (U.owner ? `<button class="ghost" style="width:100%" onclick="pkGo2()">${tr('Back to Admin','అడ్మిన్‌కు తిరిగి')}</button>` : '');
+
+  const topBtns = `<button class="ghost" onclick="openQuickJumpM()">⌘ ${tr('Quick Jump','త్వరిత శోధన')}</button>` + (adm ? `<button class="ghost" onclick="switchCollectorView()">${tr('Collector','కలెక్టర్')}</button>` : (U.owner ? `<button class="ghost" onclick="pkGo2()">${tr('Admin','అడ్మిన్')}</button>` : '')) + `<button class="ghost" onclick="out()">${tr('Sign out','సైన్ అవుట్')}</button>`;
+  const roleTag = `<span class="chip" style="border-color:#E50914;color:#FF4D4F;background:#24080A">${adm ? tr('Admin Studio','అడ్మిన్ స్టూడియో') : tr('Collector Hub','కలెక్టర్ హబ్')}</span>`;
+
+  let mainContent = '';
+  try {
+    mainContent = viewFn ? viewFn() : notFoundView('#' + tab, adm ? 'admin' : 'collector');
+  } catch (err) {
+    mainContent = `<div class="nf-state-card" style="border-top-color:var(--bad)">
+      <span class="chip bad-t">${tr('SECTION ERROR','విభాగ లోపం')}</span>
+      <h3 style="margin:10px 0 6px">${tr('Unable to Render This Section','ఈ విభాగాన్ని లోడ్ చేయలేకపోయాము')}</h3>
+      <p class="mute">${esc((err && err.message) || String(err))}</p>
+      <div class="row" style="margin-top:12px">
+        <button class="gold" onclick="go('fa')">${tr('Back to Collections','వసూళ్లకు వెళ్లు')}</button>
+        <button class="ghost" onclick="retryCloudSync(true)">⟳ ${tr('Retry Sync','మళ్లీ సింక్')}</button>
+      </div>
+    </div>`;
+  }
+
+  return head(adm ? tr('Administrator · Executive Panel','అడ్మినిస్ట్రేటర్ · మేనేజ్‌మెంట్') : tr('Field Collector · Village Operations','ఫీల్డ్ కలెక్టర్ · గ్రామ ఆపరేషన్స్'), roleTag + topBtns) + `
+    <style>@media(min-width:960px){.nf-mobile-nav.admin-mob{display:none !important}}</style>
+    <nav class="nf-mobile-nav admin-mob">${tabs.map(t => `<a href="#${t}" class="${t===tab?'on':''}" tabindex="0" onclick="event.preventDefault();go('${t}')">${tr(...TABS[t])} ${tabBadge(t)}</a>`).join('')}</nav>
+    <div class="nf-admin-shell">
+      <aside class="nf-sidebar">
+        <div>
+          <div class="nf-side-brand">
+            <div class="nf-side-brand-title">${adm ? 'ADMIN STUDIO' : 'COLLECTOR DESK'}</div>
+            <div class="nf-side-brand-sub">${tr('Executive Workspace','నిర్వహణ విభాగం')}</div>
+          </div>
+          ${sideGroups.map(g => `
+            <div class="nf-side-group">${g.label}</div>
+            ${g.keys.filter(k=>tabs.includes(k)).map(t => `<a href="#${t}" class="nf-side-item ${t===tab?'on':''}" onclick="event.preventDefault();go('${t}')"><span>${tr(...TABS[t])}</span>${tabBadge(t)}</a>`).join('')}
+          `).join('')}
+        </div>
+        <div class="nf-side-foot">
+          ${switchBtn}
+          <button class="bad" style="width:100%" onclick="out()">${tr('Sign out','సైన్ అవుట్')}</button>
+        </div>
+      </aside>
+      <div class="nf-admin-main">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding-bottom:6px;border-bottom:1px solid var(--line)">
+          <div>
+            <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--brass)">${adm ? tr('COMMAND CENTER','కమాండ్ సెంటర్') : tr('VILLAGE OPERATIONS','గ్రామ ఆపరేషన్స్')}</div>
+            <h2 style="font-size:26px;margin:2px 0 0">${validTab ? tr(...TABS[tab]) : tr('Page Not Found','పేజీ కనబడలేదు')}</h2>
+          </div>
+          <div class="mute" style="font-size:12.5px">${VER} · <a class="lk" href="javascript:void(0)" onclick="hardRefreshApp()">⟳ ${tr('Refresh','రీఫ్రెష్')}</a></div>
+        </div>
+        ${lockBanner}
+        ${mainContent}
+        <p class="ver" style="margin-top:8px">${VER} · <a class="lk" href="#privacy">${tr('Privacy Policy','గోప్యతా విధానం')}</a></p>
+      </div>
+    </div>
+  `;
+}
+const switchCollectorView=()=>{if(U.role!=='a')return;setU({role:'f',owner:true});if(!COLLECTOR_TABS.includes(tab))go('fa');else draw();};
+const pkGo2=()=>{if(typeof fetch==='function'&&(!window.adminIpGate||window.adminIpGate.authenticatedRole!=='a')){toast(tr('Admin authentication required','అడ్మిన్ లాగిన్ అవసరం'));return draw();}setU({role:'a',owner:true});draw();};
+const active=()=>S.members.filter(m=>!m.arch);
+const prog=m=>{const c=loanCycle(m);if(c.isClosed)return 100;return c.repay>0?Math.min(100,Math.round(c.activePaid/c.repay*100)):0};
+
+function renderAdminHighlightsBanner() {
+  if (U.role !== 'a') return '';
+  const livePub = (S.announcements || []).filter(a => a && a.active !== false).length;
+  const emailReady = active().filter(m => m.email && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(m.email)).length;
+  const cfCount = getCustomFields(false).length;
+  const needApp = active().filter(m => !m.email || !m.appSubmitted).length;
+  return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr));gap:10px;margin-bottom:2px">
+    <div class="card" style="margin:0;padding:12px 14px;border:1px solid rgba(229,9,20,0.45);border-left:4px solid #E50914;background:linear-gradient(135deg,rgba(229,9,20,0.12),var(--card))">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+        <span style="font-size:10.5px;font-weight:800;letter-spacing:.7px;color:#FF6B6B;text-transform:uppercase">${tr('Publish in App','యాప్‌లో ప్రచురణ')}</span>
+        <span class="chip ok" style="font-size:10px">${livePub} ${tr('Live','లైవ్')}</span>
+      </div>
+      <div class="mute" style="font-size:12px;margin:5px 0 8px">${tr('Post notices, schemes or updates for all participants or village.','అన్ని గ్రామాలకు లేదా అందరికీ ముఖ్య నోటీసులు యాప్‌లో ప్రచురించండి.')}</div>
+      <button class="gold" style="width:100%;padding:7px 10px;font-size:12px" onclick="window.ntSubTab='publish';go('nt')">${tr('Publish Notice to All →','అందరికీ ప్రచురించండి →')}</button>
+    </div>
+    <div class="card" style="margin:0;padding:12px 14px;border:1px solid rgba(34,197,94,0.35);border-left:4px solid var(--ok);background:linear-gradient(135deg,rgba(34,197,94,0.10),var(--card))">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+        <span style="font-size:10.5px;font-weight:800;letter-spacing:.7px;color:var(--ok);text-transform:uppercase">${tr('Send Emails & Alerts','ఈమెయిల్స్ & అలర్ట్స్')}</span>
+        <span class="chip ok" style="font-size:10px">${emailReady} ${tr('Emails','ఈమెయిల్స్')}</span>
+      </div>
+      <div class="mute" style="font-size:12px;margin:5px 0 8px">${tr('Filter by village, dues, or all & dispatch official emails.','గ్రామం లేదా బకాయి ఫిల్టర్‌తో అందరికీ ఈమెయిల్స్ పంపండి.')}</div>
+      <button class="ghost" style="width:100%;padding:7px 10px;font-size:12px;border-color:var(--ok);color:var(--ok)" onclick="window.ntSubTab='email';go('nt')">${tr('Open Email Center →','ఈమెయిల్ సెంటర్ →')}</button>
+    </div>
+    <div class="card" style="margin:0;padding:12px 14px;border:1px solid rgba(245,158,11,0.4);border-left:4px solid var(--warn);background:linear-gradient(135deg,rgba(245,158,11,0.10),var(--card))">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+        <span style="font-size:10.5px;font-weight:800;letter-spacing:.7px;color:var(--warn);text-transform:uppercase">${tr('Add Any Custom Field','కొత్త ఫీల్డ్స్ జోడించు')}</span>
+        <span class="chip warn" style="font-size:10px">${cfCount} ${tr('Fields','ఫీల్డ్స్')}</span>
+      </div>
+      <div class="mute" style="font-size:12px;margin:5px 0 8px">${tr('Add custom fields to applications, members & emails dynamically.','దరఖాస్తు & సభ్యుల ఫారానికి కొత్త ఫీల్డ్స్ జోడించండి.')}</div>
+      <button class="ghost" style="width:100%;padding:7px 10px;font-size:12px;border-color:var(--warn);color:var(--warn)" onclick="openCustomFieldsManager()">+ ${tr('Add / Manage Fields','ఫీల్డ్స్ జోడించండి')}</button>
+    </div>
+    <div class="card" style="margin:0;padding:12px 14px;border:1px solid var(--line-strong);border-left:4px solid var(--brass);background:var(--well)">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+        <span style="font-size:10.5px;font-weight:800;letter-spacing:.7px;color:var(--ink);text-transform:uppercase">${tr('Existing Applicants','పాత సభ్యుల అప్‌డేట్')}</span>
+        <span class="chip ${needApp > 0 ? 'bad-t' : 'ok'}" style="font-size:10px">${needApp} ${tr('Missing','పెండింగ్')}</span>
+      </div>
+      <div class="mute" style="font-size:12px;margin:5px 0 8px">${tr('Request existing borrowers missing email/app to submit details.','ఈమెయిల్ లేని సభ్యులను వివరాలు సమర్పించమని కోరండి.')}</div>
+      <button class="ghost" style="width:100%;padding:7px 10px;font-size:12px" onclick="${needApp > 0 ? 'askExistingApplicants()' : "go('mb')"}">${needApp > 0 ? tr('Ask Missing Applicants →','పెండింగ్ వారందరినీ అడుగు →') : tr('View Members →','సభ్యులను చూడు →')}</button>
+    </div>
+    <div class="card" style="margin:0;padding:12px 14px;border:1px solid rgba(245,158,11,0.45);border-left:4px solid var(--brass);background:linear-gradient(135deg,rgba(245,158,11,0.10),var(--card))">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+        <span style="font-size:10.5px;font-weight:800;letter-spacing:.7px;color:var(--brass);text-transform:uppercase">${tr('Payment Agent & Evening Report','పేమెంట్ ఏజెంట్ & సాయంత్రం రిపోర్ట్')}</span>
+        <span class="chip ${(S.proofs||[]).some(p=>p.status==='pending')?'warn':'ok'}" style="font-size:10px">${(S.proofs||[]).filter(p=>p.status==='pending').length} ${tr('Pending','పెండింగ్')}</span>
+      </div>
+      <div class="mute" style="font-size:12px;margin:5px 0 8px">${tr('Auto-verify UPI proofs, credit borrower khatas & email today\'s evening summary (7:00 PM IST).','UPI రుజువులు ధృవీకరించి జమ చేయండి & ఈరోజు సాయంత్రం రిపోర్ట్ పంపండి.')}</div>
+      <div class="row" style="gap:6px">
+        <button class="gold" style="flex:1;padding:7px 8px;font-size:11.5px" onclick="runPaymentAgentNow(false)">${tr('Run Agent ✓','ఏజెంట్ నడుపు ✓')}</button>
+        <button class="ghost" style="flex:1;padding:7px 8px;font-size:11.5px" onclick="sendEveningReportNow(false)">${tr('Evening Report →','సాయంత్రం రిపోర్ట్ →')}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderAdminActionCenter(wf) {
+  if (U.role !== 'a') return '';
+  wf = wf || getAdminWorkflowSummary();
+  const isOpen = window.admQueueOpen !== false;
+  const quickLaunch = `
+    <div class="row" style="gap:6px">
+      <button class="ghost" style="padding:6px 10px;font-size:12px" onclick="go('nl')">+ ${tr('Disburse Loan','రుణం మంజూరు')}</button>
+      <button class="ghost" style="padding:6px 10px;font-size:12px" onclick="addMM()">+ ${tr('Add Member','సభ్యుడిని చేర్చు')}</button>
+      <button class="ghost" style="padding:6px 10px;font-size:12px" onclick="go('pn')">${tr('Notes & Agreements','నోట్స్ & ఒప్పందాలు')}</button>
+      <button class="ghost" style="padding:6px 10px;font-size:12px" onclick="go('rm')">${tr('Reminders','రిమైండర్లు')} (${wf.dueToday.length}/${wf.overdue.length})</button>
+    </div>`;
+
+  if (wf.totalUrgent === 0) {
+    return `<div class="card" style="padding:14px 18px;border-left:4px solid var(--ok);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span class="chip ok">✓ ${tr('Queue Clear','పనులన్నీ క్లియర్')}</span>
+        <span class="mute" style="font-size:13px">${tr('No pending UPI proofs, KYC locks, loan requests, Collector forms, or support alerts.', 'పెండింగ్ ధృవీకరణలు, రుణ అభ్యర్థనలు లేదా కలెక్టర్ ఫారాలు లేవు.')}</span>
+      </div>
+      ${quickLaunch}
+    </div>`;
+  }
+
+  const cards = [];
+  if (wf.proofs.length) {
+    cards.push(`<div class="nf-wf-qcard" style="border-top:3px solid var(--brass)">
+      <div class="nf-wf-qhead"><span>${tr('UPI Payment Proofs','UPI చెల్లింపు రుజువులు')} (${wf.proofs.length})</span><a class="lk" href="#ac" onclick="event.preventDefault();go('ac')">${tr('Open All','అన్నీ చూడు')} →</a></div>
+      ${wf.proofs.slice(0,3).map(p => `<div class="nf-wf-qrow">
+        <div><b>${esc(nm(mem(p.mid)))}</b> · <span style="color:var(--ok);font-weight:700">${inr(p.amt)}</span><div class="mute" style="font-size:11px">UTR: ${esc(p.utr || '-')} · ${esc(p.d || '')}</div></div>
+        <div class="row" style="gap:4px">
+          <button class="ghost" style="padding:4px 8px;font-size:11.5px" onclick="viewP('${p.id}')">${tr('Proof','రుజువు')}</button>
+          <button class="gold" style="padding:4px 8px;font-size:11.5px" onclick="appP('${p.id}')">${tr('Verify ✓','ఆమోదించు ✓')}</button>
+          <button class="ghost" style="padding:4px 8px;font-size:11.5px;color:var(--bad);border-color:var(--bad)" onclick="rejPM('${p.id}')">✕</button>
+        </div>
+      </div>`).join('')}
+    </div>`);
+  }
+  if (wf.kycSubmitted.length) {
+    cards.push(`<div class="nf-wf-qcard" style="border-top:3px solid var(--brass)">
+      <div class="nf-wf-qhead"><span>${tr('Aadhaar & Xerox Verify','ఆధార్ & జిరాక్స్ పరిశీలన')} (${wf.kycSubmitted.length})</span><a class="lk" href="#ac" onclick="event.preventDefault();go('ac')">${tr('Open All','అన్నీ చూడు')} →</a></div>
+      ${wf.kycSubmitted.slice(0,3).map(([mid, k]) => { const m = mem(mid); return `<div class="nf-wf-qrow">
+        <div><b>${esc(nm(m))}</b> · <span class="mute">${esc(m.phone)}</span><div class="mute" style="font-size:11px">${k.xeroxPhoto ? tr('Xerox+Thumb ✓','జిరాక్స్+వేలిముద్ర ✓') : tr('Aadhaar Only','ఆధార్')} ${k.digSign ? '· ' + tr('Signed ✓','సంతకం ✓') : ''}</div></div>
+        <div class="row" style="gap:4px">
+          <button class="ghost" style="padding:4px 8px;font-size:11.5px" onclick="kycM('${mid}')">${tr('Docs','డాక్స్')}</button>
+          <button class="gold" style="padding:4px 8px;font-size:11.5px" onclick="kycR('${mid}','verified')">${tr('Verify & Lock ✓','లాక్ చేయి ✓')}</button>
+        </div>
+      </div>`; }).join('')}
+    </div>`);
+  }
+  if (wf.loanReqs.length) {
+    cards.push(`<div class="nf-wf-qcard" style="border-top:3px solid var(--warn)">
+      <div class="nf-wf-qhead"><span>${tr('Loan Approval Queue','రుణ ఆమోద క్యూ')} (${wf.loanReqs.length})</span><a class="lk" href="#nl" onclick="event.preventDefault();go('nl')">${tr('Open All','అన్నీ చూడు')} →</a></div>
+      ${wf.loanReqs.slice(0,3).map(p => `<div class="nf-wf-qrow">
+        <div><b>${esc(nm(mem(p.mid)))}</b> · <b>${inr(p.amt)}</b><div class="mute" style="font-size:11px">${p.status==='waiting' ? tr('Scheduled: ','నిర్ణయ తేదీ: ')+esc(p.waitTill||'') : tr('Requested by ','అభ్యర్థన: ')+esc(p.by||'Collector')}</div></div>
+        <div class="row" style="gap:4px">
+          <button class="gold" style="padding:4px 8px;font-size:11.5px" onclick="apvM('${p.id}')">${tr('Disburse','మంజూరు')}</button>
+          <button class="ghost" style="padding:4px 8px;font-size:11.5px" onclick="waitM('${p.id}')">${tr('Wait','తేదీ')}</button>
+          <button class="ghost" style="padding:4px 8px;font-size:11.5px;color:var(--bad);border-color:var(--bad)" onclick="rejLM('${p.id}')">✕</button>
+        </div>
+      </div>`).join('')}
+    </div>`);
+  }
+  if (wf.pnotesPending.length) {
+    cards.push(`<div class="nf-wf-qcard" style="border-top:3px solid var(--brass)">
+      <div class="nf-wf-qhead"><span>${tr('Collector Forms to Review','కలెక్టర్ నోట్లు / ఒప్పందాలు')} (${wf.pnotesPending.length})</span><a class="lk" href="#pn" onclick="event.preventDefault();go('pn')">${tr('Open Desk','డెస్క్ చూడు')} →</a></div>
+      ${wf.pnotesPending.slice(0,3).map(n => `<div class="nf-wf-qrow">
+        <div><b>${esc(n.bName)}</b> · <b>${inr(n.amt)}</b><div class="mute" style="font-size:11px">${n.docType==='agreement'?tr('Manual Agreement','ఒప్పందం'):tr('Promissory Note','ప్రామిసరీ నోట్')} · ${esc(n.place||'-')}</div></div>
+        <div class="row" style="gap:4px">
+          <button class="ghost" style="padding:4px 8px;font-size:11.5px" onclick="printPromissoryNoteDoc((S.pnotes||[]).find(x=>x.id==='${n.id}'))">${tr('PDF','PDF')}</button>
+          <button class="gold" style="padding:4px 8px;font-size:11.5px" onclick="approvePNote('${n.id}',false)">${tr('Approve ✓','ఆమోదించు ✓')}</button>
+          <button class="ghost" style="padding:4px 8px;font-size:11.5px;color:var(--bad);border-color:var(--bad)" onclick="rejectPNotePrompt('${n.id}')">✕</button>
+        </div>
+      </div>`).join('')}
+    </div>`);
+  }
+  if (wf.alertsTotal) {
+    cards.push(`<div class="nf-wf-qcard" style="border-top:3px solid var(--bad)">
+      <div class="nf-wf-qhead"><span>${tr('Support, Bugs & Device Locks','సహాయం, బగ్‌లు & భద్రత')} (${wf.alertsTotal})</span></div>
+      ${wf.unreadChats.slice(0,2).map(mid => `<div class="nf-wf-qrow">
+        <div><b>${esc(nm(mem(mid)))}</b> · <span class="chip warn" style="font-size:10px">${tr('Unread Chat','కొత్త చాట్')}</span></div>
+        <button class="gold" style="padding:4px 10px;font-size:11.5px" onclick="window.suM='${mid}';markSupportSeen('${mid}');go('su')">${tr('Reply','సమాధానం')}</button>
+      </div>`).join('')}
+      ${wf.openBugs.slice(0,2).map(b => `<div class="nf-wf-qrow">
+        <div><b>${esc(nm(mem(b.mid)))}</b> · <span class="mute">${esc((b.text||'').slice(0,38))}</span></div>
+        <button class="ghost" style="padding:4px 10px;font-size:11.5px" onclick="go('bg')">${tr('Resolve','పరిష్కరించు')}</button>
+      </div>`).join('')}
+      ${wf.locks.length ? `<div class="nf-wf-qrow">
+        <div><span class="chip bad-t">${wf.locks.length} ${tr('Locked Devices','లాక్ పరికరాలు')}</span></div>
+        <button class="gold" style="padding:4px 10px;font-size:11.5px" onclick="go('lk')">${tr('Review Locks','పరిశీలించు')}</button>
+      </div>` : ''}
+    </div>`);
+  }
+
+  return `<div class="card" style="border-top:3px solid var(--brass);padding:16px 18px">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span class="chip warn">${wf.totalUrgent} ${tr('Action Required','అడ్మిన్ చర్య అవసరం')}</span>
+        <h3 style="margin:0;font-size:17px">${tr('Admin Action Center & Daily Workflow','అడ్మిన్ యాక్షన్ సెంటర్ & రోజువారీ వర్క్‌ఫ్లో')}</h3>
+      </div>
+      <div class="row" style="gap:6px">
+        ${quickLaunch}
+        <button class="ghost" style="padding:6px 10px;font-size:12px" onclick="window.admQueueOpen=${!isOpen};draw()">${isOpen ? tr('Minimize','కుదించు') : tr('Expand Queue','విస్తరించు')}</button>
+      </div>
+    </div>
+    ${isOpen ? `<div class="nf-wf-qgrid">${cards.join('')}</div>` : ''}
+  </div>`;
+}
+
+/* Collect */
+function vFa(){const today=ist(),tp=S.txns.filter(t=>t.type==='pay'&&t.d===today),cash=tp.filter(t=>t.mode==='cash').reduce((a,t)=>a+t.amt,0),upi=tp.filter(t=>t.mode==='upi').reduce((a,t)=>a+t.amt,0);
+const sel=window.faV||'all';const flt=window.faFlt||'all';
+const allBase=active().filter(m=>(sel==='all'||m.vid===sel)&&(!q||(m.name+m.te+m.phone).toLowerCase().includes(q.toLowerCase())));
+const isTodayRoute=m=>due(m)>0&&nextCollectionInfo(m).isToday;
+const isPaidToday=m=>tp.some(t=>t.mid===m.id);
+const ms=allBase.filter(m=>{
+  if(flt==='today')return isTodayRoute(m);
+  if(flt==='unpaid')return due(m)>0&&!isPaidToday(m);
+  if(flt==='paid')return isPaidToday(m);
+  if(flt==='cleared')return due(m)<=0;
+  return true;
+});
+const paidN=allBase.filter(isPaidToday).length,tot=allBase.reduce((a,m)=>a+Math.max(0,due(m)),0);
+const dueTodayN=allBase.filter(isTodayRoute).length,unpaidN=allBase.filter(m=>due(m)>0&&!isPaidToday(m)).length,clearedN=allBase.filter(m=>due(m)<=0).length;
+const baseIds=new Set(allBase.map(m=>m.id));
+const todayExpectedRs=allBase.filter(isTodayRoute).reduce((a,m)=>a+Math.min(due(m),loanOf(m).inst||0),0);
+const todayCollRs=cash+upi;
+const routePct=todayExpectedRs>0?Math.min(100,Math.round(todayCollRs/todayExpectedRs*100)):(todayCollRs>0?100:0);
+const allRepaySum=(S.txns||[]).filter(t=>t.type==='loan'&&baseIds.has(t.mid)).reduce((a,t)=>a+(t.repay||t.amt||0),0);
+const allPaidSum=(S.txns||[]).filter(t=>t.type==='pay'&&baseIds.has(t.mid)).reduce((a,t)=>a+(t.amt||0),0);
+const recPct=allRepaySum>0?Math.min(100,Math.round(allPaidSum/allRepaySum*100)):100;
+return `<div class="kpis"><div class="kpi"><span>${tr('Collected today','ఈ రోజు వసూలు')}</span><b class="amt">${inr(cash+upi)}</b><span style="font-size:12px;margin-top:4px">${tr('Cash','నగదు')} ${inr(cash)} · UPI ${inr(upi)}</span></div>
+<div class="kpi"><span>${tr("Today's Route Target",'ఈ రోజు రూట్ లక్ష్యం')}</span><b class="amt" style="color:${routePct>=80?'var(--ok)':'var(--brass)'} !important">${routePct}%</b><div class="bar"><i style="width:${routePct}%"></i></div><span style="font-size:11.5px;margin-top:3px">${inr(todayCollRs)} / ${inr(todayExpectedRs)} (${dueTodayN} ${tr('due today','ఈ రోజు గడువు')})</span></div>
+<div class="kpi"><span>${tr('Paid today','ఈ రోజు చెల్లించినవారు')}</span><b class="amt">${paidN} / ${allBase.length}</b><div class="bar"><i style="width:${allBase.length?paidN/allBase.length*100:0}%"></i></div></div>
+<div class="kpi"><span>${tr('Village total due','గ్రామ మొత్తం బకాయి')}</span><b class="amt">${inr(tot)}</b></div>
+<div class="kpi"><span>${sel==='all'?tr('Portfolio Recovery','మొత్తం రికవరీ'):tr('Village Recovery','గ్రామ రికవరీ')}</span><b class="amt" style="color:var(--ok) !important">${recPct}%</b><span style="font-size:12px;margin-top:4px">${inr(allPaidSum)} / ${inr(allRepaySum)}</span></div></div>
+<div class="pills" style="margin:4px 0 0">
+  <button class="pill ${flt==='all'?'on':''}" onclick="window.faFlt='all';draw()">${tr('All','అన్నీ')} (${allBase.length})</button>
+  <button class="pill ${flt==='today'?'on':''}" onclick="window.faFlt='today';draw()">${tr('Due Today','ఈ రోజు గడువు')} (${dueTodayN})</button>
+  <button class="pill ${flt==='unpaid'?'on':''}" onclick="window.faFlt='unpaid';draw()">${tr('Unpaid Active','బకాయి ఉన్నవారు')} (${unpaidN})</button>
+  <button class="pill ${flt==='paid'?'on':''}" onclick="window.faFlt='paid';draw()">${tr('Paid Today','ఈ రోజు కట్టినవారు')} ✓ (${paidN})</button>
+  <button class="pill ${flt==='cleared'?'on':''}" onclick="window.faFlt='cleared';draw()">${tr('Cleared','పూర్తయినవి')} (${clearedN})</button>
+</div>
+<div class="row"><select class="grow" onchange="window.faV=this.value;draw()"><option value="all" ${sel==='all'?'selected':''}>${tr('All villages','అన్ని గ్రామాలు')}</option>${S.villages.map(v=>`<option value="${v.id}" ${v.id===sel?'selected':''}>${esc(vl(v))} · ${day(v.day)}</option>`).join('')}</select>
+<input class="grow" data-live="1" placeholder="${tr('Search member','సభ్యుని వెతకండి')}" value="${esc(q)}" oninput="setSearchQ(this.value)"></div>
+<div class="nf-member-grid">${ms.map(m=>{const d=due(m),ts=borrowerTrustScore(m),nc=nextCollectionInfo(m),pr=prog(m);return `
+  <div class="nf-member-card">
+    <div>
+      <div style="display:flex;align-items:center;gap:12px">
+        <div class="nf-avatar ${d<=0?'slate':''}">${esc(initialsOf(nm(m)))}</div>
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <b style="font-size:15.5px">${esc(nm(m))}</b>
+            <span class="chip ${ts.score>=700?'ok':''}" style="font-size:10px">${ts.score} · ${esc(ts.tier)}</span>
+            ${d>0&&nc.isToday?`<span class="chip warn" style="font-size:10px">${tr('Due Today','ఈ రోజు గడువు')}</span>`:''}
+          </div>
+          <div class="mute" style="font-size:12.5px">${esc(vl(vil(m.vid)))} · ${esc(m.phone)}</div>
+        </div>
+      </div>
+      <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:baseline;font-size:13px">
+        <span class="mute">${tr('Due Balance','మిగిలిన బకాయి')}</span>
+        <b class="amt" style="font-size:20px;color:${d>0?'var(--brass)':'var(--ok)'}">${inr(d)}</b>
+      </div>
+      <div class="bar"><i style="width:${pr}%"></i></div>
+    </div>
+    <div class="row" style="justify-content:space-between;padding-top:8px;border-top:1px solid var(--line)">
+      <span class="mute" style="font-size:11.5px">${pr}% ${tr('recovered','వసూలైంది')}</span>
+      <div class="row">${d<=0?`<span class="chip ok">${!loanOf(m).repay?tr('No loan','రుణం లేదు'):tr('Cleared','పూర్తయింది')}</span>`:`<button onclick="payM('${m.id}','cash')">${tr('Cash','నగదు')}</button><button class="gold" onclick="payM('${m.id}','upi')">UPI</button>`}</div>
+    </div>
+  </div>`;
+}).join('')||emptyStateHtml({
+  tag: (q||sel!=='all'||flt!=='all') ? tr('NO FILTER MATCHES','ఫిల్టర్ ఫలితాలు లేవు') : tr('NO BORROWERS YET','సభ్యులు లేరు'),
+  title: (q||sel!=='all'||flt!=='all') ? tr('No borrowers match this search or filter','ఈ వెతుకులాట లేదా ఫిల్టర్‌కు సరిపోయే సభ్యులు లేరు') : tr('No borrowers added to portfolio yet','పోర్ట్‌ఫోలియోలో ఇంకా సభ్యులు లేరు'),
+  desc: (q||sel!=='all'||flt!=='all') ? tr('Clear the search box, switch village to All, or reset collection status pills.','సెర్చ్, గ్రామం లేదా స్టేటస్ ఫిల్టర్‌లను రీసెట్ చేసి మళ్లీ చూడండి.') : tr('Add a member or disburse your first loan to begin field collections.','వసూళ్లు ప్రారంభించడానికి సభ్యుడిని చేర్చండి లేదా కొత్త రుణం మంజూరు చేయండి.'),
+  actionsHtml: (q||sel!=='all'||flt!=='all')
+    ? `<button class="gold" onclick="resetFaFilters()">${tr('Reset All Filters','అన్ని ఫిల్టర్లు రీసెట్')}</button>`
+    : `<button class="gold" onclick="go('nl')">+ ${tr('New Loan','కొత్త రుణం')}</button>`
+})}</div>`}
+function payM(id,mode){const m=mem(id),d=due(m);if(d<=0)return toast(tr('Loan already fully cleared','రుణం ఇప్పటికే పూర్తిగా చెల్లించబడింది'));
+const wkAmt=Math.min(loanOf(m).inst,d),wk2Amt=Math.min(loanOf(m).inst*2,d);
+openM(`<h3>${esc(nm(m))}</h3><p class="mute">${tr('Remaining due','మిగిలిన బకాయి')} ${inr(d)}</p><label for="amt">${tr('Amount','మొత్తం')}</label><input id="amt" type="number" min="1" max="${d}" value="${wkAmt}"><div class="pills" style="margin:8px 0 4px"><button type="button" class="pill" onclick="document.getElementById('amt').value='${wkAmt}'">${tr('1x Week','1 వారం')} (${inr(wkAmt)})</button>${wk2Amt>wkAmt?`<button type="button" class="pill" onclick="document.getElementById('amt').value='${wk2Amt}'">${tr('2x Weeks','2 వారాలు')} (${inr(wk2Amt)})</button>`:''}${d>wkAmt?`<button type="button" class="pill" onclick="document.getElementById('amt').value='${d}'">${tr('Full Close','పూర్తి క్లోజ్')} (${inr(d)})</button>`:''}</div>
+${mode==='upi'?`<label for="utr">${tr('UTR (optional, 12 digits)','UTR (ఐచ్ఛికం, 12 అంకెలు)')}</label><input id="utr" maxlength="12" inputmode="numeric">`:''}<div class="err" id="pe"></div>
+<div class="row" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button><button type="button" id="save_pay_btn" class="gold grow" onclick="savePay('${id}','${mode}')">${tr('Record payment','చెల్లింపు నమోదు')}</button></div>`)}
+async function savePay(id,mode){
+  const m=mem(id),amtVal=$('#amt')?.value,utrVal=($('#utr')?.value||'').trim();
+  const e=m?chk(m,amtVal,utrVal):'Unknown member';
+  if(e)return $('#pe').textContent=e;
+  if(!['cash','upi'].includes(mode))return $('#pe').textContent='Invalid mode';
+  const btn=$('#save_pay_btn');
+  if(_nativeFetch||typeof fetch==='function'){
+    if(btn){btn.disabled=true;btn.textContent=tr('Saving to Server DB...','డేటాబేస్‌లో సేవ్ అవుతోంది...');}
+    try{
+      const rcptNo='RCPT'+String(Date.now()).slice(-6);
+      const res=await safeFetch('/api/db',{
+        method:'POST',
+        credentials:'same-origin',
+        headers:getStaffHeaders({'Content-Type':'application/json'}),
+        body:JSON.stringify(Object.assign({
+          action:'record_payment',
+          mid:id,
+          amt:Number(amtVal),
+          mode,
+          utr:utrVal,
+          receiptId:rcptNo,
+          sendEmail:true
+        },getApiAuthPayload()))
+      });
+      const out=res?await res.json().catch(()=>null):null;
+      if(!res||!res.ok||!out||!out.ok){
+        if(btn){btn.disabled=false;btn.textContent=tr('Record payment','చెల్లింపు నమోదు');}
+        return $('#pe').textContent=(out&&out.error)||tr('Server sync failed — payment NOT saved and email NOT sent. Please retry.','సర్వర్ సింక్ విఫలమైంది — రసీదు సేవ్ కాలేదు మరియు మెయిల్ పంపబడలేదు. దయచేసి మళ్లీ ప్రయత్నించండి.');
+      }
+      if(!S.txns.some(x=>x&&x.id===out.txn.id))S.txns.push(out.txn);
+      if(!S.rcpts.some(x=>x&&x.id===out.rcpt.id))S.rcpts.push(out.rcpt);
+      if(out._rev)S._rev=Number(out._rev);
+      if(typeof window!=='undefined'){
+        window.__lastRcptId=out.rcpt.id;
+        window.__lastLocalMutationTs=Date.now();
+        if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;window.appNet.online=true;window.appNet.lastSyncAt=Date.now();}
+      }
+      try{localStorage.setItem('g_db',JSON.stringify(S))}catch(ex){}
+      closeM();chime();
+      setTimeout(()=>showR(out.rcpt.id),0);
+      toast(tr('Payment synced to DB & receipt emailed ✓','చెల్లింపు డేటాబేస్‌లో సేవ్ & రసీదు పంపబడింది ✓'));
+      draw();
+      return;
+    }catch(netErr){
+      if(btn){btn.disabled=false;btn.textContent=tr('Record payment','చెల్లింపు నమోదు');}
+      return $('#pe').textContent=tr('Network error — payment NOT saved. Check internet and retry.','నెట్‌వర్క్ లోపం — చెల్లింపు సేవ్ కాలేదు. మళ్లీ ప్రయత్నించండి.');
+    }
+  }
+  const err=rec(id,amtVal,mode,utrVal,U.role==='a'?'Admin':'Collector');
+  if(err)return $('#pe').textContent=err;
+  closeM();chime();setTimeout(()=>showR(S.rcpts[S.rcpts.length-1].id),0);toast(tr('Payment recorded','చెల్లింపు నమోదైంది'));draw();
+}
+
+
+/* ---------- Monthly Microfinance Tracking & Analytics ---------- */
+window.lgView = window.lgView || 'members';
+window.selMonth = window.selMonth || '';
+
+function renderMonthlyTracking() {
+  const currentMonth = ist().slice(0, 7);
+  const selMonth = window.selMonth || currentMonth;
+
+  // Extract all distinct months
+  const allMonths = [...new Set([
+    currentMonth,
+    ...S.txns.map(t => (t.d || '').slice(0, 7)).filter(m => /^\d{4}-\d{2}$/.test(m))
+  ])].sort().reverse();
+
+  const mTxns = S.txns.filter(t => (t.d || '').startsWith(selMonth));
+  const mPay = mTxns.filter(t => t.type === 'pay');
+  const mLoan = mTxns.filter(t => t.type === 'loan');
+
+  const cash = mPay.filter(t => t.mode === 'cash').reduce((a, t) => a + t.amt, 0);
+  const upi = mPay.filter(t => t.mode === 'upi').reduce((a, t) => a + t.amt, 0);
+  const totCollected = cash + upi;
+  const totDisbursed = mLoan.reduce((a, t) => a + t.amt, 0);
+  const netFlow = totCollected - totDisbursed;
+
+  const vStats = S.villages.map(v => {
+    const vMembers = S.members.filter(m => m.vid === v.id).map(m => m.id);
+    const vColl = mPay.filter(t => vMembers.includes(t.mid)).reduce((a, t) => a + t.amt, 0);
+    const vDisb = mLoan.filter(t => vMembers.includes(t.mid)).reduce((a, t) => a + t.amt, 0);
+    return { name: vl(v), coll: vColl, disb: vDisb };
+  }).sort((a, b) => b.coll - a.coll);
+
+  const [yr, mo] = selMonth.split('-');
+  const monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const monthName = monthNames[parseInt(mo, 10) - 1] + ' ' + yr;
+
+  return `
+    <div class="card" style="border-top:3px solid var(--brass)">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+        <div>
+          <h2 style="font-size:22px">${tr('Monthly Microfinance Performance & Tracking', 'నెలవారీ మైక్రోఫైనాన్స్ ట్రాకింగ్ & నివేదికలు')}</h2>
+          <p class="mute">${tr('Comprehensive monthly collections, disbursements, and village recovery audit.', 'నెలవారీ వసూళ్లు, మంజూరు చేసిన రుణాలు మరియు రికవరీ వివరాలు.')}</p>
+        </div>
+        <div class="row">
+          <label style="margin:0;font-size:13px;font-weight:700">${tr('Select Month', 'నెల ఎంచుకోండి')}:</label>
+          <select style="font-weight:700" onchange="window.selMonth=this.value;draw()">
+            ${allMonths.map(m => {
+              const [y, mm] = m.split('-');
+              const nm = monthNames[parseInt(mm, 10) - 1] + ' ' + y;
+              return `<option value="${m}" ${m === selMonth ? 'selected' : ''}>${nm}</option>`;
+            }).join('')}
+          </select>
+        </div>
+      </div>
+
+      <div class="kpis" style="margin-top:16px">
+        <div class="kpi">
+          <span>${tr('Total Collected in', 'మొత్తం వసూలు')} ${monthName}</span>
+          <b class="amt" style="color:var(--ok) !important">${inr(totCollected)}</b>
+          <small class="mute">${tr('Cash', 'నగదు')}: ${inr(cash)} · UPI: ${inr(upi)}</small>
+        </div>
+        <div class="kpi">
+          <span>${tr('Disbursed in', 'మంజూరు చేసిన రుణాలు')} ${monthName}</span>
+          <b class="amt">${inr(totDisbursed)}</b>
+          <small class="mute">${mLoan.length} ${tr('new loans issued', 'కొత్త రుణాలు')}</small>
+        </div>
+        <div class="kpi">
+          <span>${tr('Net Cash Flow', 'నికర నగదు ప్రవాహం')}</span>
+          <b class="amt" style="color:${netFlow >= 0 ? 'var(--ok)' : 'var(--bad)'} !important">${netFlow >= 0 ? '+' : ''}${inr(netFlow)}</b>
+          <small class="mute">${mPay.length} ${tr('installments collected', 'వాయిదాలు')}</small>
+        </div>
+      </div>
+
+      <div style="margin-top:20px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <h3 style="font-size:16px;margin:0">${tr('Village-wise Collection Breakdown for', 'గ్రామాల వారీగా వసూళ్ల వివరాలు')} ${monthName}</h3>
+          <button class="ghost" onclick="printMonthlyTable('${esc(monthName)}')">${tr('Print Monthly Report (PDF)','నెలవారీ నివేదిక ప్రింట్')}</button>
+        </div>
+        <div id="nfMonthlyTableWrap" style="overflow-x:auto">
+        <table style="width:100%;min-width:520px;border-collapse:collapse;font-size:13px">
+          <thead>
+            <tr style="background:#141414;color:#fff">
+              <th style="padding:10px;text-align:left">${tr('Village / Center', 'గ్రామం / కేంద్రం')}</th>
+              <th style="padding:10px;text-align:right">${tr('Disbursed (₹)', 'మంజూరు (₹)')}</th>
+              <th style="padding:10px;text-align:right">${tr('Collected (₹)', 'వసూలు (₹)')}</th>
+              <th style="padding:10px;text-align:right">${tr('Ratio', 'శాతం')}</th>
+              <th style="padding:10px;text-align:right">${tr('Net Status', 'స్థితి')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${vStats.map(v => `
+              <tr>
+                <td style="padding:10px;border-bottom:1px solid var(--line)"><b>${esc(v.name)}</b></td>
+                <td style="padding:10px;border-bottom:1px solid var(--line);text-align:right">${inr(v.disb)}</td>
+                <td style="padding:10px;border-bottom:1px solid var(--line);text-align:right;font-weight:700;color:var(--ok)">${inr(v.coll)}</td>
+                <td style="padding:10px;border-bottom:1px solid var(--line);text-align:right">${v.disb>0?Math.round(v.coll/v.disb*100)+'%':'—'}</td>
+                <td style="padding:10px;border-bottom:1px solid var(--line);text-align:right">
+                  <span class="chip ${v.coll > 0 ? 'ok' : 'warn'}">${v.coll > 0 ? tr('Active', 'యాక్టివ్') : tr('No Collections', 'వసూలు లేదు')}</span>
+                </td>
+              </tr>
+            `).join('') || `<tr><td colspan="5" style="text-align:center;padding:16px;color:var(--mute)">${tr('No village data recorded.', 'డేటా లేదు.')}</td></tr>`}
+          </tbody>
+        </table>
+        </div>
+      </div>
+    </div>
+  `;
+}
+function printMonthlyTable(monthLabel){
+  const w=document.getElementById('nfMonthlyTableWrap');
+  if(!w)return;
+  const firm=(S.settings&&S.settings.firm)?S.settings.firm:'Gangaya Finance';
+  const body=`<div style="font-family:Arial,sans-serif;padding:24px;color:#111">
+    <div style="border-bottom:2px solid #111;padding-bottom:10px;margin-bottom:16px">
+      <div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#555">${esc(firm)} · Monthly Village Collection Report</div>
+      <h2 style="margin:4px 0 0;font-size:20px">${esc(monthLabel||'Monthly Report')}</h2>
+      <div style="font-size:12px;color:#666;margin-top:4px">Generated on ${esc(ist())}</div>
+    </div>
+    ${w.innerHTML}
+  </div>`;
+  printIsolatedDoc(body,'Monthly-Report-'+String(monthLabel||'').replace(/\s+/g,'-'));
+}
+
+/* Ledger */
+function exportPortfolioCSV() {
+  const rows = ['Name,Village,Phone,Given_INR,Repayable_INR,Paid_INR,Due_INR,Trust_Score,Tier,Unlocked_Limit_INR'];
+  active().forEach(m => {
+    const l = loanOf(m), p = paidOf(m), d = due(m), ts = borrowerTrustScore(m);
+    rows.push([nm(m), vl(vil(m.vid)), m.phone, l.amt || 0, l.repay || 0, p || 0, d || 0, ts.score, ts.tier, ts.limit].map(x => `"${String(x).replace(/"/g,'""')}"`).join(','));
+  });
+  try {
+    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `Gangaya_Portfolio_${ist()}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast(tr('Portfolio CSV exported!','పోర్ట్‌ఫోలియో CSV డౌన్‌లోడ్ అయింది!'));
+  } catch (e) {}
+}
+
+function vLg(){
+  const view = window.lgView || 'members';
+  const ms = active().filter(m => !q || (m.name + m.te + m.phone).toLowerCase().includes(q.toLowerCase()));
+
+  const subNav = `
+    <div class="row" style="justify-content:space-between;margin-bottom:4px">
+      <div class="row">
+        <button class="pill ${view==='members'?'on':''}" onclick="window.lgView='members';draw()">${tr('Member Khata Ledger','సభ్యుల ఖాతా లెడ్జర్')}</button>
+        <button class="pill ${view==='monthly'?'on':''}" onclick="window.lgView='monthly';draw()">${tr('Monthly Tracking & Analytics','నెలవారీ ట్రాకింగ్ & నివేదికలు')}</button>
+      </div>
+      <button class="ghost" onclick="exportPortfolioCSV()">↓ ${tr('Export Portfolio CSV','CSV డౌన్‌లోడ్')}</button>
+    </div>
+  `;
+
+  if (view === 'monthly') {
+    return subNav + renderMonthlyTracking();
+  }
+
+  const todayLg = ist();
+  const curQInfo = getIstQuarterInfo(todayLg);
+  const allActive = active();
+  const hCleared = allActive.filter(m => due(m) <= 0).length;
+  const hOverdue = allActive.filter(m => isMemberOverdue(m, todayLg)).length;
+  const hOnTrack = Math.max(0, allActive.length - hCleared - hOverdue);
+  const qUrgCount = (S.reqs || []).filter(r => r && (r.isUrgent || r.kind === 'urgency') && r.quarterKey === curQInfo.key && r.status !== 'rejected').length;
+
+  return subNav + `
+    <div class="card" style="padding:12px 14px;margin-bottom:10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <b style="font-size:13px">${tr('Portfolio Health & Risk Pulse','పోర్ట్‌ఫోలియో ఆరోగ్య స్థితి')}</b>
+        <div class="row" style="gap:6px">
+          <span class="chip ok" style="font-size:11px">${tr('On-Track','సరైన ట్రాక్')}: ${hOnTrack}</span>
+          <span class="chip ${hOverdue>0?'bad-t':'ok'}" style="font-size:11px">${tr('Overdue 7d+','7రో+ బకాయి')}: ${hOverdue}</span>
+          <span class="chip" style="font-size:11px">${tr('Cleared','పూర్తయినవి')}: ${hCleared}</span>
+          <span class="chip ${qUrgCount>0?'warn':''}" style="font-size:11px">${esc(curQInfo.key)} ${tr('Urgency Used','అత్యవసర రుణాలు')}: ${qUrgCount}</span>
+        </div>
+      </div>
+    </div>
+    <div class="row"><input class="grow" data-live="1" placeholder="${tr('Search member','సభ్యుని వెతకండి')}" value="${esc(q)}" oninput="setSearchQ(this.value)"></div>
+    <div class="nf-member-grid">${ms.map(m=>{
+      const l=loanOf(m),p=paidOf(m),d=due(m),ts=borrowerTrustScore(m),pr=prog(m);
+      return `<div class="nf-member-card">
+        <div>
+          <div style="display:flex;align-items:center;gap:12px">
+            <div class="nf-avatar ${d<=0?'slate':''}">${esc(initialsOf(nm(m)))}</div>
+            <div style="flex:1;min-width:0">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <b>${esc(nm(m))}</b>
+                <span class="chip ${ts.score>=700?'ok':''}" style="font-size:10px">${tr('Trust','ట్రస్ట్')} ${ts.score} · ${esc(ts.tier)}</span>
+              </div>
+              <div class="mute" style="font-size:12px">${esc(vl(vil(m.vid)))} · ${esc(m.phone)}</div>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px;background:var(--well);padding:10px;border-radius:4px;font-size:12px">
+            <div><span class="mute">${tr('Given','ఇచ్చినది')}</span><div><b>${inr(l.amt)}</b></div></div>
+            <div><span class="mute">${tr('Paid','చెల్లించినది')}</span><div><b style="color:var(--ok)">${inr(p)}</b></div></div>
+            <div><span class="mute">${tr('Due','బకాయి')}</span><div><b style="color:${d>0?'var(--brass)':'var(--ok)'}">${inr(d)}</b></div></div>
+          </div>
+          <div class="bar"><i style="width:${pr}%"></i></div>
+        </div>
+        <div class="row" style="padding-top:8px;border-top:1px solid var(--line)">
+          ${l.repay > 0 ? `<button class="ghost" onclick="editLoanM('${m.id}')">${tr('Edit Loan','రుణం సవరించు')}</button>` : ''}
+          ${d <= 0 && (l.repay > 0 || ts.closedLoans > 0) ? `<button class="ghost" style="color:var(--ok);border-color:var(--ok)" onclick="printNocDoc(mem('${m.id}'))">NOC</button>` : ''}
+          <button class="ghost" onclick="histM('${m.id}')">${tr('History','చరిత్ర')}</button>
+          <button class="gold grow" onclick="openPassbookM('${m.id}')">${tr('Passbook','పాస్‌బుక్')}</button>
+        </div>
+      </div>`;
+    }).join('')||emptyStateHtml({
+      tag: q ? tr('NO LEDGER MATCHES','లెడ్జర్ ఫలితాలు లేవు') : tr('EMPTY LEDGER','లెడ్జర్ ఖాళీగా ఉంది'),
+      title: q ? tr('No member khata matches your search','మీ వెతుకులాటకు సరిపోయే ఖాతా లేదు') : tr('No member accounts in ledger yet','లెడ్జర్‌లో ఇంకా సభ్యుల ఖాతాలు లేవు'),
+      desc: q ? tr('Clear the search input to view all active member khata ledgers.','అన్ని సభ్యుల ఖాతాలను చూడటానికి సెర్చ్ క్లియర్ చేయండి.') : tr('Add members and disburse loans to build your khata ledger.','ఖాతా లెడ్జర్ కోసం సభ్యులను చేర్చండి మరియు రుణాలు ఇవ్వండి.'),
+      actionsHtml: q ? `<button class="gold" onclick="setSearchQ('')">${tr('Clear Search','వెతుకులాట క్లియర్')}</button>` : `<button class="gold" onclick="go('mb')">${tr('Go to Members','సభ్యులకు వెళ్లు')}</button>`
+    })}</div>
+  `;
+}
+function histM(id){const m=mem(id),T=S.txns.filter(t=>t.mid===id).reverse();
+openM(`<h3>${esc(nm(m))}</h3><p class="mute">${esc(vl(vil(m.vid)))} · ${esc(m.phone)}</p>
+<div style="max-height:360px;overflow:auto">${T.map(t=>`<div class="item"><div><b>${t.type==='loan'?tr('Loan disbursed','రుణం మంజూరు'):tr('Payment','చెల్లింపు')}</b><div class="mute">${t.d} · ${t.mode==='upi'?'UPI ('+esc(t.utr||'-')+')':(t.mode||'cash')} · ${esc(t.by)}</div></div><b class="amt">${t.type==='loan'?'+':'-'}${inr(t.amt)}</b></div>`).join('')||emptyStateHtml({compact:true,tag:tr('NO ENTRIES','లావాదేవీలు లేవు'),title:tr('No transactions recorded yet','ఇంకా లావాదేవీలు నమోదు కాలేదు'),desc:tr('Disbursed loans and installment payments will appear here chronologically.','మంజూరైన రుణాలు మరియు చెల్లించిన వాయిదాలు ఇక్కడ కనిపిస్తాయి.')})}</div>
+<div class="row" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button><button class="ghost" onclick="exportPassbookCSV('${m.id}')">CSV</button><button class="gold" onclick="openPassbookM('${m.id}')">${tr('Print Passbook','పాస్‌బుక్ ప్రింట్')}</button></div>`)}
+
+/* Reminders */
+function vRm(){const today=ist(),ms=active();
+const sel=remV||'all';
+const byV=sel==='all'?ms:ms.filter(m=>m.vid===sel);
+const isTodayDue=m=>{const v=vil(m.vid);return due(m)>0&&v&&(v.day||'').trim().toLowerCase()===dow().toLowerCase()};
+const isOverdue=m=>isMemberOverdue(m,today);
+const isSent=m=>S.notifs.some(n=>n.mid===m.id&&new Date(n.ts).toISOString().slice(0,10)===today);
+const counts={all:byV.filter(m=>due(m)>0).length,today:byV.filter(isTodayDue).length,overdue:byV.filter(isOverdue).length,sent:byV.filter(isSent).length};
+const flt=cflt==='today'?byV.filter(isTodayDue):cflt==='overdue'?byV.filter(isOverdue):cflt==='sent'?byV.filter(isSent):byV.filter(m=>due(m)>0);
+return `<div class="kpis">
+<div class="kpi"><span>${tr('Active dues','బకాయిలు ఉన్నవారు')}</span><b class="amt">${counts.all}</b></div>
+<div class="kpi"><span>${tr('Due today','ఈ రోజు గడువు')}</span><b class="amt" style="color:var(--brass) !important">${counts.today}</b></div>
+<div class="kpi"><span>${tr('Overdue','గడువు దాటినవి')}</span><b class="amt" style="color:${counts.overdue>0?'var(--bad)':'var(--ink)'} !important">${counts.overdue}</b></div>
+<div class="kpi"><span>${tr('Reminded today','ఈ రోజు పంపినవి')}</span><b class="amt" style="color:var(--ok) !important">${counts.sent}</b></div>
+</div>
+<div class="pills" style="margin-top:14px">${['all','today','overdue','sent'].map(k=>`<button class="pill ${cflt===k?'on':''}" onclick="setRemFilter('${k}')">${{all:tr('All active dues','అన్ని బకాయిలు'),today:tr('Due today','ఈ రోజు గడువు'),overdue:tr('Overdue','గడువు దాటినవి'),sent:tr('Sent today','ఈ రోజు పంపినవి')}[k]} (${counts[k]})</button>`).join('')}</div>
+<div class="row"><select class="grow" onchange="setRemVillage(this.value)"><option value="all" ${sel==='all'?'selected':''}>${tr('All villages','అన్ని గ్రామాలు')}</option>${S.villages.map(v=>`<option value="${v.id}" ${v.id===sel?'selected':''}>${esc(vl(v))} · ${day(v.day)}</option>`).join('')}</select><button class="gold" onclick="bulkSendReminders()">${tr('Notify & Email Filtered','అందరికీ నోటీసు & ఈమెయిల్')}</button>${U&&U.role==='a'?`<button class="ghost" onclick="runAutoRemindersNow()">${tr('Auto-Email Due & Pending Summary','ఆటో రిమైండర్ & పెండింగ్ ఈమెయిల్')}</button>`:''}</div>
+<div class="card" style="margin-top:12px">${flt.map(m=>{const d=due(m),l=loanOf(m),v=vil(m.vid),already=S.notifs.some(n=>n.mid===m.id&&new Date(n.ts).toISOString().slice(0,10)===today);
+return `<div class="item"><div><b>${esc(nm(m))}</b> <span class="mute">· ${esc(vl(v))} (${day(v.day)}) · ${esc(m.phone)}</span>
+<div class="mute" style="margin-top:2px">${tr('Due','బకాయి')} <b style="color:var(--brass)">${inr(d)}</b> · ${tr('Installment','వాయిదా')} <b>${inr(l.inst)}</b></div></div>
+<div class="row">${already?`<span class="chip ok">${tr('Sent today','ఈ రోజు పంపబడింది')} ✓</span>`:''}<button class="ghost" onclick="copyRem('${m.id}')">${tr('Copy','కాపీ')}</button><button class="gold" onclick="sendRem('${m.id}')">${tr('Send reminder','రిమైండర్ పంపు')}</button></div></div>`}).join('')||emptyStateHtml({
+  compact: true,
+  tag: tr('REMINDERS CLEAR','రిమైండర్లు ఖాళీ'),
+  title: tr('No borrowers match this reminder filter','ఈ రిమైండర్ ఫిల్టర్‌లో బకాయిలు లేవు'),
+  desc: tr('Either all dues for this selection are settled/notified, or switch back to All Active Dues.','ఈ ఫిల్టర్‌లో బకాయిలు లేవు లేదా అన్ని బకాయిలు చూడు క్లిక్ చేయండి.'),
+  actionsHtml: (cflt!=='all'||sel!=='all') ? `<button class="gold" onclick="resetRemFilters()">${tr('Show All Active Dues','అన్ని బకాయిలు చూడు')}</button>` : ''
+})}</div>`;
+}
+
+function isMemberOverdue(m,today=ist()){if(due(m)<=0)return false;const t=S.txns.filter(x=>x.mid===m.id&&x.type==='pay');const last=t[t.length-1];if(!last||!last.d)return true;return Math.floor((new Date(today)-new Date(last.d))/86400000)>=7;}
+function buildReminderMsg(m,d,l){const firm=(S.settings&&S.settings.firm)?S.settings.firm:'Gangaya Finance';return `నమస్కారం ${m.name} గారు, ${firm} నుండి మీ రుణ వాయిదా బకాయి ${inr(d)} (వాయిదా: ${inr(l.inst)}). దయచేసి కలెక్టర్‌కు లేదా UPI (${getUpiId()}) ద్వారా చెల్లించండి.`;}
+function copyRem(id){const m=mem(id);if(!m)return;const d=due(m),l=loanOf(m),msg=buildReminderMsg(m,d,l);
+copyTextSafe(msg,tr('Reminder message copied!','రిమైండర్ మెసేజ్ కాపీ అయింది!'))}
+function sendRem(id){const m=mem(id),d=due(m),l=loanOf(m);if(!m)return;
+const msg=buildReminderMsg(m,d,l);
+S.notifs.push({id:uid(),mid:id,ts:Date.now(),read:false,en:`Reminder: due ${inr(d)} (installment ${inr(l.inst)})`,te:`రిమైండర్: బకాయి ${inr(d)} (వాయిదా ${inr(l.inst)})`});
+save();
+const hasMail=Boolean(m.email&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(m.email));
+if(U&&U.role==='a'&&hasMail&&typeof safeFetch==='function'){
+  safeFetch('/api/mail-notify',{method:'POST',credentials:'same-origin',headers:getStaffHeaders({'Content-Type':'application/json'}),body:JSON.stringify(Object.assign({event:'reminder_single',payload:{mid:m.id,email:m.email,message:msg}},getApiAuthPayload()))}).catch(()=>{});
+}
+if(typeof window!=='undefined'&&window.open)window.open(`https://wa.me/91${m.phone}?text=${encodeURIComponent(msg)}`,'_blank');
+toast(hasMail&&U&&U.role==='a'?tr('Reminder logged, emailed & WhatsApp opened','రిమైండర్ నమోదై, ఈమెయిల్ & వాట్సాప్ పంపబడింది'):tr('Reminder logged and WhatsApp opened','రిమైండర్ నమోదైంది, వాట్సాప్ తెరిచాము'));draw()}
+function bulkSendReminders(){
+  const today=ist(),sel=remV||'all',fltMode=cflt||'all';
+  const byV=active().filter(m=>sel==='all'||m.vid===sel);
+  const isTodayDue=m=>{const v=vil(m.vid);return due(m)>0&&v&&(v.day||'').trim().toLowerCase()===dow().toLowerCase();};
+  const list=(fltMode==='today'?byV.filter(isTodayDue):fltMode==='overdue'?byV.filter(m=>isMemberOverdue(m,today)):byV.filter(m=>due(m)>0)).filter(m=>!S.notifs.some(n=>n.mid===m.id&&new Date(n.ts).toISOString().slice(0,10)===today));
+  if(!list.length)return toast(tr('All matching borrowers were already notified today.','అందరికీ ఈ రోజు నోటీసు ఇప్పటికే పంపబడింది.'));
+  list.forEach(m=>{const d=due(m),l=loanOf(m);S.notifs.push({id:uid(),mid:m.id,ts:Date.now(),read:false,en:`Reminder: due ${inr(d)} (installment ${inr(l.inst)})`,te:`రిమైండర్: బకాయి ${inr(d)} (వాయిదా ${inr(l.inst)})`});});
+  save();
+  if(U&&U.role==='a'&&typeof safeFetch==='function'){
+    safeFetch('/api/mail-notify',{method:'POST',credentials:'same-origin',headers:getStaffHeaders({'Content-Type':'application/json'}),body:JSON.stringify(Object.assign({event:'broadcast_customer_email',payload:{memberIds:list.map(m=>m.id),subject:'Weekly Loan Installment & Balance Reminder',badge:'PAYMENT REMINDER',message:'Friendly reminder from Gangaya Finance: please review your balance due and submit your installment via Collector or UPI QR in your Digital Khata.',sendEmail:true,sendInApp:false,includeLoanSummary:true,fields:{balanceLeft:true,installment:true,villageDay:true,summaryNote:true}}},getApiAuthPayload()))}).catch(()=>{});
+  }
+  toast(tr(`Reminders sent to ${list.length} borrowers`, `${list.length} మందికి రిమైండర్ పంపబడింది`));draw();
+}
+async function runAutoRemindersNow(){
+  if(typeof safeFetch!=='function'||!U||U.role!=='a')return;
+  toast(tr('Running automated due & pending email reminders...','ఆటోమేటెడ్ రిమైండర్ & పెండింగ్ ఈమెయిల్ పంపుతోంది...'));
+  try{
+    const res=await safeFetch('/api/auto-reminders',{method:'POST',credentials:'same-origin',headers:getStaffHeaders({'Content-Type':'application/json'}),body:JSON.stringify(Object.assign({},getApiAuthPayload()))});
+    const out=await safeJson(res);
+    await loadServerDB(true);
+    if(res&&res.ok&&out&&out.ok){
+      toast(tr(`Auto-Reminders: ${out.emailsSent||0} borrower email(s), ${out.totalPendingItems||0} pending item(s) sent to Admin ✓`,`ఆటో రిమైండర్లు: ${out.emailsSent||0} ఖాతాదారులకు, ${out.totalPendingItems||0} పెండింగ్ రిపోర్ట్ అడ్మిన్‌కు పంపబడింది ✓`));
+    }else{
+      toast((out&&out.error)||tr('Auto-reminders failed','ఆటో రిమైండర్లు విఫలమయ్యాయి'));
+    }
+    draw();
+  }catch(e){
+    toast(tr('Could not trigger auto-reminders while offline','ఆఫ్‌లైన్‌లో ఆటో రిమైండర్ పంపలేము'));
+  }
+}
+
+/* Admin Filtered Borrower Email & Notification Hub */
+function getNtFilteredMembers() {
+  const vid = (typeof window !== 'undefined' && window.ntVid) || 'all';
+  const mode = (typeof window !== 'undefined' && window.ntMode) || 'all';
+  const search = ((typeof window !== 'undefined' && window.ntQ) || '').trim().toLowerCase();
+  return active().filter(m => {
+    if (vid !== 'all' && m.vid !== vid) return false;
+    if (mode === 'with_email' && !(m.email && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(m.email))) return false;
+    if (mode === 'due' && due(m) <= 0) return false;
+    if (mode === 'missing_app' && m.email && m.appSubmitted) return false;
+    if (search && !`${m.name || ''} ${m.te || ''} ${m.phone || ''} ${m.email || ''}`.toLowerCase().includes(search)) return false;
+    return true;
+  });
+}
+
+function getNtFieldFlags() {
+  const def = { balanceLeft: true, totalPaid: true, loanPrincipal: false, installment: true, villageDay: true, summaryNote: true };
+  if (typeof window === 'undefined' || !window.ntFields || typeof window.ntFields !== 'object') return def;
+  return Object.assign({}, def, window.ntFields);
+}
+
+function toggleBroadcastField(key, val) {
+  if (typeof window === 'undefined') return;
+  window.ntFields = getNtFieldFlags();
+  window.ntFields[key] = Boolean(val);
+  draw();
+}
+
+function buildNtSampleLines(m, flags) {
+  if (!m) return { summaryParts: [], rows: [] };
+  const c = loanCycle(m);
+  const v = vil(m.vid);
+  const bal = c.due;
+  const paid = paidOf(m);
+  const prin = c.amt || c.allAmt || 0;
+  const rep = c.repay || c.allRepay || 0;
+  const remWks = (bal > 0 && c.inst > 0) ? Math.ceil(bal / c.inst) : 0;
+  const summaryParts = [];
+  const rows = [
+    [tr('Borrower','పేరు'), nm(m)],
+    [tr('Khata Account','ఖాతా'), '#' + String(m.id || '').toUpperCase()]
+  ];
+  if (flags.villageDay) rows.push([tr('Village & Day','గ్రామం & రోజు'), `${vl(v)}${v.day ? ' (' + day(v.day) + ')' : ''}`]);
+  if (flags.loanPrincipal && prin > 0) {
+    summaryParts.push(`${tr('Loan Given','అసలు')}: ${inr(prin)}`);
+    rows.push([tr('Loan Principal / Repayable','అసలు / మొత్తం'), `${inr(prin)} / ${inr(rep)}`]);
+  }
+  if (flags.totalPaid) {
+    summaryParts.push(`${tr('Paid','చెల్లించినది')}: ${inr(paid)}`);
+    rows.push([tr('Total Paid Amount','చెల్లించిన మొత్తం'), inr(paid)]);
+  }
+  if (flags.balanceLeft) {
+    summaryParts.push(`${tr('Balance Left','మిగిలిన బకాయి')}: ${inr(bal)}`);
+    rows.push([tr('Balance Due (Amount Left)','మిగిలిన బకాయి'), bal > 0 ? inr(bal) : '₹0 (' + tr('Cleared ✓','పూర్తయింది ✓') + ')']);
+  }
+  if (flags.installment && bal > 0 && c.inst > 0) {
+    summaryParts.push(`${tr('Installment','వాయిదా')}: ${inr(c.inst)}/wk (${remWks} ${tr('wks left','వారాలు')})`);
+    rows.push([tr('Weekly Installment & Left','వారపు వాయిదా & మిగిలినవి'), `${inr(c.inst)}/wk (${remWks} ${tr('weeks left','వారాలు మిగిలాయి')})`]);
+  }
+  return { summaryParts, rows };
+}
+
+function applyBroadcastTemplate(kind) {
+  window.ntPreset = kind;
+  if (kind === 'due_reminder') {
+    window.ntSub = 'Weekly Loan Installment & Balance Reminder';
+    window.ntBadge = 'PAYMENT REMINDER';
+    window.ntMsg = 'Friendly reminder from Gangaya Finance: please review your balance due and paid summary below, and submit your weekly installment via Collector or UPI QR in your Digital Khata.';
+    window.ntFields = { balanceLeft: true, totalPaid: true, loanPrincipal: true, installment: true, villageDay: true, summaryNote: true };
+  } else if (kind === 'app_request') {
+    window.ntSub = 'Complete Your Borrower Profile & Email Registration';
+    window.ntBadge = 'ACTION REQUIRED';
+    window.ntMsg = 'Please open your Gangaya Digital Khata and submit/verify your full application details, village, and email address so all loan approvals and payment receipts reach your email automatically.';
+    window.ntFields = { balanceLeft: false, totalPaid: false, loanPrincipal: false, installment: false, villageDay: true, summaryNote: false };
+  } else {
+    window.ntSub = 'Important Notice from Gangaya Finance';
+    window.ntBadge = 'OFFICIAL NOTICE';
+    window.ntMsg = 'Dear valued borrower, please check your Digital Khata portal for your latest loan schedule, receipts, and upcoming collection visit date.';
+    window.ntFields = { balanceLeft: true, totalPaid: true, loanPrincipal: false, installment: true, villageDay: true, summaryNote: true };
+  }
+  draw();
+}
+
+function toggleBroadcastMember(mid, checked) {
+  const ms = getNtFilteredMembers();
+  if (!Array.isArray(window.ntSelected)) {
+    window.ntSelected = ms.map(m => m.id);
+  }
+  const set = new Set(window.ntSelected);
+  if (checked) set.add(mid);
+  else set.delete(mid);
+  window.ntSelected = [...set];
+  draw();
+}
+
+function selectAllBroadcast(allFlag) {
+  window.ntSelected = allFlag ? getNtFilteredMembers().map(m => m.id) : [];
+  draw();
+}
+
+async function sendBroadcastEmails() {
+  if (typeof fetch !== 'function' || !isStaff()) return;
+  const sub = ($('#nt_sub')?.value || '').trim();
+  const badge = ($('#nt_badge')?.value || 'OFFICIAL NOTICE').trim();
+  const msg = ($('#nt_msg')?.value || '').trim();
+  const sendEmail = Boolean($('#nt_send_email')?.checked);
+  const sendInApp = Boolean($('#nt_send_inapp')?.checked);
+  const requireAck = Boolean($('#nt_req_ack')?.checked);
+  const fields = {
+    balanceLeft: Boolean($('#nt_f_bal')?.checked),
+    totalPaid: Boolean($('#nt_f_paid')?.checked),
+    loanPrincipal: Boolean($('#nt_f_prin')?.checked),
+    installment: Boolean($('#nt_f_inst')?.checked),
+    villageDay: Boolean($('#nt_f_vil')?.checked),
+    summaryNote: Boolean($('#nt_f_note')?.checked)
+  };
+  window.ntFields = fields;
+  const includeLoanSummary = fields.balanceLeft || fields.installment || fields.totalPaid || fields.loanPrincipal;
+  const errEl = $('#nt_err');
+  if (errEl) errEl.textContent = '';
+
+  window.ntSub = sub;
+  window.ntBadge = badge;
+  window.ntMsg = msg;
+
+  if (!sub || !msg) {
+    if (errEl) errEl.textContent = tr('Enter both email subject and notification message', 'దయచేసి ఈమెయిల్ సబ్జెక్ట్ మరియు సందేశాన్ని నమోదు చేయండి');
+    return;
+  }
+  if (!sendEmail && !sendInApp) {
+    if (errEl) errEl.textContent = tr('Enable at least Email or In-App Notification delivery', 'ఈమెయిల్ లేదా యాప్ నోటిఫికేషన్‌లలో కనీసం ఒకదాన్ని ఎంచుకోండి');
+    return;
+  }
+
+  const ms = getNtFilteredMembers();
+  const selSet = Array.isArray(window.ntSelected) ? new Set(window.ntSelected) : null;
+  const targetIds = selSet ? ms.filter(m => selSet.has(m.id)).map(m => m.id) : ms.map(m => m.id);
+  if (!targetIds.length) {
+    if (errEl) errEl.textContent = tr('Select at least one borrower in your filtered list', 'కనీసం ఒక్క సభ్యుడిని ఎంచుకోండి');
+    return;
+  }
+
+  const btn = $('#nt_send_btn');
+  if (btn) { btn.disabled = true; btn.textContent = tr('Sending notifications...', 'నోటిఫికేషన్లు పంపుతోంది...'); }
+  try {
+    const res = await safeFetch('/api/mail-notify', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({
+        event: 'broadcast_customer_email',
+        payload: {
+          vid: (typeof window !== 'undefined' && window.ntVid) || 'all',
+          filterMode: (typeof window !== 'undefined' && window.ntMode) || 'all',
+          memberIds: targetIds,
+          subject: sub,
+          badge,
+          message: msg,
+          fields,
+          includeLoanSummary,
+          requireAck,
+          sendEmail,
+          sendInApp
+        }
+      }, getApiAuthPayload()))
+    });
+    const out = await res.json();
+    if (!res || !res.ok || !out || !out.ok) {
+      if (errEl) errEl.textContent = (out && out.error) || tr('Broadcast failed', 'పంపడంలో లోపం');
+      if (btn) { btn.disabled = false; btn.textContent = tr('Send Email & Notices to Selected Borrowers ✓', 'ఎంచుకున్న సభ్యులకు ఈమెయిల్ & నోటీసులు పంపండి ✓'); }
+      return;
+    }
+    window.ntResult = out;
+    toast(tr(`Done! Emails sent: ${out.emailsSent}/${out.emailsAttempted}, In-app: ${out.inAppSent}`, `పూర్తయింది! ఈమెయిల్స్: ${out.emailsSent}/${out.emailsAttempted}, యాప్ నోటీసులు: ${out.inAppSent}`));
+    loadServerDB(false);
+    draw();
+  } catch (e) {
+    if (errEl) errEl.textContent = tr('Network error sending notifications', 'నెట్‌వర్క్ లోపం');
+    if (btn) { btn.disabled = false; btn.textContent = tr('Send Email & Notices to Selected Borrowers ✓', 'ఎంచుకున్న సభ్యులకు ఈమెయిల్ & నోటీసులు పంపండి ✓'); }
+  }
+}
+
+async function submitCreateFieldRequestAdmin() {
+  if (!isStaff() || U.role !== 'a') return;
+  const title = ($('#fr_adm_title')?.value || '').trim().slice(0, 120);
+  const reason = ($('#fr_adm_reason')?.value || '').trim().slice(0, 300);
+  const targetMode = ($('#fr_adm_tmode')?.value || 'all').trim();
+  const targetVid = targetMode === 'village' ? ($('#fr_adm_vid')?.value || '').trim() : '';
+  const targetMid = targetMode === 'member' ? ($('#fr_adm_mid')?.value || '').trim() : '';
+  const sendEmail = Boolean($('#fr_adm_email')?.checked);
+  const errEl = $('#fr_adm_err');
+  if (errEl) errEl.textContent = '';
+
+  const checked = [];
+  if (document.querySelectorAll) {
+    document.querySelectorAll('input[name="fr_pick_fld"]:checked').forEach((el) => {
+      if (el.value) checked.push(el.value);
+    });
+  }
+  if (!checked.length) {
+    if (errEl) errEl.textContent = tr('Select at least one field to request from borrowers', 'కనీసం ఒక్క ఫీల్డ్‌నైనా ఎంచుకోండి');
+    return;
+  }
+  const btn = $('#fr_adm_btn');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({
+        action: 'create_field_request',
+        title: title || tr('Required Customer Information', 'తప్పనిసరి కస్టమర్ వివరాలు'),
+        reason,
+        targetMode,
+        targetVid,
+        targetMid,
+        fields: checked,
+        sendEmail
+      }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) {
+      if (errEl) errEl.textContent = (out && out.error) || tr('Could not send field request', 'ఫీల్డ్ అభ్యర్థన విఫలమైంది');
+      return;
+    }
+    if (Array.isArray(out.fieldRequests)) S.fieldRequests = out.fieldRequests;
+    if ($('#fr_adm_title')) $('#fr_adm_title').value = '';
+    if ($('#fr_adm_reason')) $('#fr_adm_reason').value = '';
+    toast(tr(`Mandatory field popup sent to ${out.matchedCount || 0} borrower(s) ✓`, `${out.matchedCount || 0} మంది సభ్యులకు తప్పనిసరి ఫీల్డ్ పాప్-అప్ పంపబడింది ✓`));
+    draw();
+  } catch (e) {
+    if (errEl) errEl.textContent = tr('Network error creating field request', 'నెట్‌వర్క్ లోపం');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function closeFieldRequestAdmin(reqId) {
+  if (!isStaff() || U.role !== 'a' || !reqId) return;
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'close_field_request', requestId: reqId }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (res && res.ok && out && out.ok) {
+      if (Array.isArray(out.fieldRequests)) S.fieldRequests = out.fieldRequests;
+      toast(tr('Field request closed ✓', 'ఫీల్డ్ అభ్యర్థన మూసివేయబడింది ✓'));
+      draw();
+    }
+  } catch (e) {}
+}
+
+async function submitDirectAdminNoticeAdmin() {
+  if (!isStaff() || U.role !== 'a') return;
+  const title = ($('#an_adm_title')?.value || '').trim().slice(0, 140);
+  const message = ($('#an_adm_msg')?.value || '').trim().slice(0, 1000);
+  const tone = ($('#an_adm_tone')?.value || 'urgent').trim();
+  const targetMode = ($('#an_adm_tmode')?.value || 'all').trim();
+  const targetVid = targetMode === 'village' ? ($('#an_adm_vid')?.value || '').trim() : '';
+  const targetMid = targetMode === 'member' ? ($('#an_adm_mid')?.value || '').trim() : '';
+  const sendEmail = Boolean($('#an_adm_email')?.checked);
+  const errEl = $('#an_adm_err');
+  if (errEl) errEl.textContent = '';
+  if (!title || !message) {
+    if (errEl) errEl.textContent = tr('Enter both Notice Title and Message', 'శీర్షిక మరియు సందేశం నమోదు చేయండి');
+    return;
+  }
+  const btn = $('#an_adm_btn');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({
+        action: 'send_admin_notice',
+        title,
+        message,
+        tone,
+        targetMode,
+        targetVid,
+        targetMid,
+        sendEmail
+      }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) {
+      if (errEl) errEl.textContent = (out && out.error) || tr('Could not send notice', 'నోటీసు పంపడంలో లోపం');
+      return;
+    }
+    if (Array.isArray(out.adminNotices)) S.adminNotices = out.adminNotices;
+    if ($('#an_adm_title')) $('#an_adm_title').value = '';
+    if ($('#an_adm_msg')) $('#an_adm_msg').value = '';
+    toast(tr(`Acknowledge-required notice sent to ${out.matchedCount || 0} borrower(s) ✓`, `${out.matchedCount || 0} మందికి తప్పనిసరి నోటీసు పంపబడింది ✓`));
+    draw();
+  } catch (e) {
+    if (errEl) errEl.textContent = tr('Network error sending notice', 'నెట్‌వర్క్ లోపం');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function closeAdminNoticeAdmin(noticeId) {
+  if (!isStaff() || U.role !== 'a' || !noticeId) return;
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'close_admin_notice', noticeId }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (res && res.ok && out && out.ok) {
+      if (Array.isArray(out.adminNotices)) S.adminNotices = out.adminNotices;
+      toast(tr('Notice closed ✓', 'నోటీసు మూసివేయబడింది ✓'));
+      draw();
+    }
+  } catch (e) {}
+}
+
+function vNt() {
+  const subTab = (typeof window !== 'undefined' && window.ntSubTab) || 'publish';
+  const anns = Array.isArray(S.announcements) ? S.announcements : [];
+  const cfs = getCustomFields(true);
+  const vid = (typeof window !== 'undefined' && window.ntVid) || 'all';
+  const mode = (typeof window !== 'undefined' && window.ntMode) || 'all';
+  const search = (typeof window !== 'undefined' && window.ntQ) || '';
+  const ms = getNtFilteredMembers();
+  const selSet = (typeof window !== 'undefined' && Array.isArray(window.ntSelected)) ? new Set(window.ntSelected) : null;
+  const chosen = selSet ? ms.filter(m => selSet.has(m.id)) : ms;
+  const withEmailCount = chosen.filter(m => m.email && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(m.email)).length;
+  const missingEmailCount = chosen.length - withEmailCount;
+  const activeDueCount = chosen.filter(m => due(m) > 0).length;
+
+  const subVal = (typeof window !== 'undefined' && window.ntSub) || 'Important Notice & Schedule Update from Gangaya Finance';
+  const badgeVal = (typeof window !== 'undefined' && window.ntBadge) || 'OFFICIAL NOTICE';
+  const msgVal = (typeof window !== 'undefined' && window.ntMsg) || 'Dear valued borrower, please check your Gangaya Digital Khata for your current balance due, weekly installment date, and digital receipts.';
+  const incDue = (typeof window !== 'undefined' && window.ntIncDue !== undefined) ? window.ntIncDue : true;
+  const res = (typeof window !== 'undefined' && window.ntResult) || null;
+  const customerLogs = (S.mailLogs || []).filter(l => l && l.event === 'customer_email').slice(0, 10);
+
+  return `
+    <div class="pills" style="margin-bottom:4px">
+      <button class="pill ${subTab==='publish'?'on':''}" onclick="window.ntSubTab='publish';draw()">${tr('Publish in App to Participants','యాప్‌లో అందరికీ ప్రచురించండి')} (${anns.filter(a=>a&&a.active!==false).length})</button>
+      <button class="pill ${subTab==='email'?'on':''}" onclick="window.ntSubTab='email';draw()">${tr('Send Emails & Alerts (Village / All)','ఈమెయిల్స్ & అలర్ట్స్ పంపండి')} (${withEmailCount})</button>
+      <button class="pill ${subTab==='fields'?'on':''}" onclick="window.ntSubTab='fields';draw()">${tr('Custom Form Fields','కస్టమ్ ఫీల్డ్స్')} (${cfs.filter(f=>f&&f.active!==false).length})</button>
+    </div>
+
+    ${subTab === 'publish' ? `
+      <div class="card" style="border-top:4px solid var(--brass)">
+        <h3 style="margin:0 0 4px">${tr('Publish Anything Inside the App to All Participants','యాప్‌లో అందరికీ ఏదైనా సమాచారం ప్రచురించండి')}</h3>
+        <p class="mute" style="font-size:13px;margin:0 0 12px">${tr('Published notices appear as a highlighted billboard inside participants’ Digital Khata portals (and optionally on the public home page & email).','ఇక్కడ ప్రచురించిన సమాచారం సభ్యుల డాష్‌బోర్డ్‌లో, హోమ్ పేజీలో మరియు ఈమెయిల్‌లో కనిపిస్తుంది.')}</p>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px">
+          <div><label for="pub_title"><b>${tr('Headline / Title *','శీర్షిక *')}</b></label><input id="pub_title" placeholder="${tr('e.g. Festival Holiday Notice / New Loan Offer','ఉదా: పండుగ సెలవు ప్రకటన / కొత్త రుణ అవకాశం')}"></div>
+          <div><label for="pub_cat">${tr('Category Badge','విభాగం బ్యాడ్జ్')}</label><select id="pub_cat">
+            <option value="IMPORTANT NOTICE">${tr('IMPORTANT NOTICE','ముఖ్య గమనిక')}</option>
+            <option value="SCHEDULE / HOLIDAY">${tr('SCHEDULE / HOLIDAY','సెలవు / షెడ్యూల్')}</option>
+            <option value="NEW SCHEME / OFFER">${tr('NEW SCHEME / OFFER','కొత్త పథకం')}</option>
+            <option value="OFFICE UPDATE">${tr('OFFICE UPDATE','కార్యాలయ సమాచారం')}</option>
+            <option value="ANNOUNCEMENT">${tr('ANNOUNCEMENT','ప్రకటన')}</option>
+          </select></div>
+          <div><label for="pub_tone">${tr('Highlight Color','రంగు')}</label><select id="pub_tone">
+            <option value="urgent">${tr('Red Highlight (Urgent)','ఎరుపు హైలైట్ (ముఖ్యమైనది)')}</option>
+            <option value="warn">${tr('Amber Highlight (Reminder)','ఆంబర్ హైలైట్')}</option>
+            <option value="ok">${tr('Green Highlight (Good News)','ఆకుపచ్చ హైలైట్')}</option>
+            <option value="info">${tr('Blue Highlight (Info)','నీలం హైలైట్')}</option>
+          </select></div>
+          <div><label for="pub_vid">${tr('Target Participants','ఎవరికి చూపించాలి')}</label><select id="pub_vid">
+            <option value="all">${tr('All Participants (Every Village)','అందరు సభ్యులకు (అన్ని గ్రామాలు)')}</option>
+            ${S.villages.map(v => `<option value="${esc(v.id)}">${esc(vl(v))} (${day(v.day)})</option>`).join('')}
+          </select></div>
+        </div>
+
+        <label for="pub_msg" style="margin-top:8px"><b>${tr('Message / Details to Publish *','ప్రచురించాల్సిన వివరాలు *')}</b></label>
+        <textarea id="pub_msg" rows="3" placeholder="${tr('Write clear details for borrowers and participants...','సభ్యులందరికీ స్పష్టమైన సమాచారం వ్రాయండి...')}"></textarea>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:10px;margin-top:8px">
+          <div><label for="pub_cta">${tr('Optional Action Button','బటన్ చర్య (ఐచ్ఛికం)')}</label><select id="pub_cta" onchange="if($('#pub_url_wrap'))$('#pub_url_wrap').style.display=this.value==='link'?'block':'none'">
+            <option value="none">${tr('No button (Notice only)','బటన్ లేదు')}</option>
+            <option value="apply">${tr('Open Application & Email Form','దరఖాస్తు ఫారమ్ తెరువు')}</option>
+            <option value="pay">${tr('Scroll to UPI Pay Section','చెల్లింపు విభాగానికి వెళ్లు')}</option>
+            <option value="link">${tr('External HTTPS Link','బయటి వెబ్ లింక్')}</option>
+          </select></div>
+          <div><label for="pub_ctalbl">${tr('Button Label (Optional)','బటన్ పేరు')}</label><input id="pub_ctalbl" placeholder="${tr('e.g. Apply Now / View Details','ఉదా: దరఖాస్తు చేయండి')}"></div>
+          <div id="pub_url_wrap" style="display:none"><label for="pub_ctaurl">${tr('HTTPS Link URL','HTTPS లింక్')}</label><input id="pub_ctaurl" placeholder="https://..."></div>
+        </div>
+
+        <div style="display:grid;gap:6px;margin-top:10px">
+          <label class="chk" style="margin:0"><input type="checkbox" id="pub_pin" checked><span>${tr('Pin notice at top of participants dashboard','సభ్యుల డాష్‌బోర్డ్‌లో పైభాగంలో పిన్ చేయండి')}</span></label>
+          <label class="chk" style="margin:0"><input type="checkbox" id="pub_public" checked><span>${tr('Also publish on Public Home / Login portal (visible before login too)','లాగిన్ చేయకముందే అందరికీ హోమ్ పేజీలో చూపించండి')}</span></label>
+          <label class="chk" style="margin:0"><input type="checkbox" id="pub_req_ack"><span>${tr('Show as In-App Popup when borrower opens app (closes ONLY after they tick Acknowledge)','సభ్యులు యాప్ తెరిచిన వెంటనే చూపించి, Acknowledge టిక్ చేసిన తర్వాతే మూసివేయండి')}</span></label>
+          <label class="chk" style="margin:0"><input type="checkbox" id="pub_notify"><span>${tr('Also send Official Email + In-App Alert to all matching participants immediately','వెంటనే అందరికీ ఈమెయిల్ మరియు యాప్ నోటీసు కూడా పంపండి')}</span></label>
+        </div>
+
+        <div class="err" id="pub_err" style="margin-top:8px"></div>
+        <div class="row" style="margin-top:12px">
+          <button class="gold grow" onclick="publishAnnouncement()">${tr('Publish Live to App Participants ✓','యాప్‌లో అందరికీ ఇప్పుడే ప్రచురించండి ✓')}</button>
+        </div>
+      </div>
+
+      <div class="card" style="border-top:4px solid var(--ok)">
+        <h3 style="margin:0 0 4px">${tr('Send Direct In-App Notice (Must Tick Acknowledge on App Open)','యాప్ తెరిచినప్పుడు Acknowledge చేయాల్సిన నేరు నోటీసు')}</h3>
+        <p class="mute" style="font-size:12.5px;margin:0 0 10px">${tr('Target a specific borrower, village, or everyone. The popup stays on screen when they open the app until they tick Acknowledge and server confirms it.','ఒక ప్రత్యేక సభ్యునికి, గ్రామానికి లేదా అందరికీ పంపండి. వారు Acknowledge టిక్ చేసి సర్వర్‌లో నిర్ధారించే వరకు పాప్-అప్ పోదు.')}</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px">
+          <div><label for="an_adm_title"><b>${tr('Notice Title *','నోటీసు శీర్షిక *')}</b></label><input id="an_adm_title" placeholder="${tr('e.g. Collection Schedule Change','ఉదా: వసూలు సమయం మార్పు')}"></div>
+          <div><label for="an_adm_tone">${tr('Highlight','రంగు')}</label><select id="an_adm_tone"><option value="urgent">${tr('Red (Urgent)','ఎరుపు')}</option><option value="warn">${tr('Amber (Warning)','ఆంబర్')}</option><option value="ok">${tr('Green (Info)','ఆకుపచ్చ')}</option></select></div>
+          <div><label for="an_adm_tmode">${tr('Target','ఎవరికి')}</label><select id="an_adm_tmode" onchange="if($('#an_adm_vwrap'))$('#an_adm_vwrap').style.display=this.value==='village'?'block':'none';if($('#an_adm_mwrap'))$('#an_adm_mwrap').style.display=this.value==='member'?'block':'none'">
+            <option value="all">${tr('All Active Borrowers','అందరు సభ్యులు')}</option>
+            <option value="village">${tr('Specific Village','ప్రత్యేక గ్రామం')}</option>
+            <option value="member">${tr('Specific Borrower','ప్రత్యేక సభ్యుడు')}</option>
+          </select></div>
+          <div id="an_adm_vwrap" style="display:none"><label for="an_adm_vid">${tr('Select Village','గ్రామం')}</label><select id="an_adm_vid">${S.villages.map(v=>`<option value="${esc(v.id)}">${esc(vl(v))}</option>`).join('')}</select></div>
+          <div id="an_adm_mwrap" style="display:none"><label for="an_adm_mid">${tr('Select Borrower','సభ్యుడు')}</label><select id="an_adm_mid">${active().map(m=>`<option value="${esc(m.id)}">${esc(nm(m))} (${esc(m.phone)})</option>`).join('')}</select></div>
+        </div>
+        <label for="an_adm_msg" style="margin-top:8px"><b>${tr('Notice Message *','సందేశం *')}</b></label>
+        <textarea id="an_adm_msg" rows="2" placeholder="${tr('Write exact instruction or notice borrowers must acknowledge...','సభ్యులు చదివి అంగీకరించాల్సిన నోటీసు వ్రాయండి...')}"></textarea>
+        <label class="chk" style="margin-top:8px"><input type="checkbox" id="an_adm_email"><span>${tr('Also send email notification with one-time portal link','ఈమెయిల్ కూడా పంపండి')}</span></label>
+        <div class="err" id="an_adm_err" style="margin-top:6px"></div>
+        <button type="button" id="an_adm_btn" class="gold" style="width:100%;margin-top:8px" onclick="submitDirectAdminNoticeAdmin()">${tr('Send Acknowledge-Required Notice ✓','Acknowledge నోటీసు పంపండి ✓')}</button>
+
+        ${Array.isArray(S.adminNotices) && S.adminNotices.length ? `
+          <div style="margin-top:14px">
+            <h4 style="margin:0 0 8px">${tr('Sent Direct Notices & Server Acknowledgements','పంపిన నోటీసులు & అంగీకార స్థితి')} (${S.adminNotices.length})</h4>
+            ${S.adminNotices.slice(0, 12).map(n => {
+              const ackCount = Object.keys(n.acknowledgedBy || {}).length;
+              return `<div class="item">
+                <div style="flex:1;min-width:210px">
+                  <span class="chip ${n.active !== false ? 'ok' : 'warn'}" style="font-size:10px">${n.active !== false ? tr('ACTIVE','యాక్టివ్') : tr('CLOSED','మూసివేయబడింది')}</span>
+                  <span class="chip ok" style="font-size:10px">${ackCount} ${tr('Acknowledged ✓','అంగీకరించారు ✓')}</span>
+                  <b style="margin-left:4px">${esc(n.title || '')}</b>
+                  <div class="mute" style="font-size:12px;margin-top:2px">${esc(n.message || '')}</div>
+                </div>
+                ${n.active !== false ? `<button type="button" class="ghost" style="padding:5px 9px;font-size:11.5px" onclick="closeAdminNoticeAdmin('${esc(n.id)}')">${tr('Close','మూసివేయి')}</button>` : ''}
+              </div>`;
+            }).join('')}
+          </div>
+        ` : ''}
+      </div>
+
+      <div class="card">
+        <h3 style="margin-bottom:8px">${tr('Published App Announcements','ప్రస్తుతం ప్రచురించిన ప్రకటనలు')} (${anns.length})</h3>
+        ${anns.map(a => {
+          const vObj = a.vid && a.vid !== 'all' ? vil(a.vid) : null;
+          return `<div class="item">
+            <div style="flex:1;min-width:220px">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px">
+                <span class="chip ${a.active!==false?'ok':'warn'}" style="font-size:10px">${a.active!==false?tr('LIVE','లైవ్'):tr('PAUSED','ఆపబడింది')}</span>
+                <span class="chip" style="font-size:10px">${esc(a.category || 'NOTICE')}</span>
+                ${a.pinned ? `<span class="chip warn" style="font-size:10px">${tr('PINNED','పిన్')}</span>` : ''}
+                ${a.showPublic ? `<span class="chip" style="font-size:10px">${tr('Public + Borrowers','అందరికీ')}</span>` : ''}
+                <span class="chip" style="font-size:10px">${vObj ? esc(vl(vObj)) : tr('All Villages','అన్ని గ్రామాలు')}</span>
+              </div>
+              <b>${esc(a.title || '')}</b>
+              <div class="mute" style="font-size:12.5px;margin-top:2px">${esc(a.message || '')}</div>
+            </div>
+            <div class="row" style="gap:6px">
+              <button class="ghost" style="padding:5px 9px;font-size:11.5px" onclick="toggleAnnouncement('${esc(a.id)}','pin')">${a.pinned?tr('Unpin','అన్‌పిన్'):tr('Pin','పిన్')}</button>
+              <button class="ghost" style="padding:5px 9px;font-size:11.5px" onclick="toggleAnnouncement('${esc(a.id)}','active')">${a.active!==false?tr('Pause','ఆపు'):tr('Publish','ప్రచురించు')}</button>
+              <button class="ghost" style="padding:5px 9px;font-size:11.5px;color:var(--bad);border-color:var(--bad)" onclick="deleteAnnouncement('${esc(a.id)}')">${tr('Delete','తొలగించు')}</button>
+            </div>
+          </div>`;
+        }).join('') || emptyStateHtml({
+          compact: true,
+          tag: tr('NO ANNOUNCEMENTS','ప్రకటనలు లేవు'),
+          title: tr('No announcements published yet','ఇంకా ఎటువంటి ప్రకటనలు ప్రచురించలేదు'),
+          desc: tr('Use the form above to publish anything to all app participants or a specific village.','పైన ఉన్న ఫారమ్‌తో సభ్యులందరికీ ముఖ్య సమాచారం ప్రచురించండి.')
+        })}
+      </div>
+    ` : subTab === 'fields' ? `
+      <div class="card" style="border-top:4px solid var(--warn)">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
+          <div>
+            <h3 style="margin:0">${tr('Custom Fields Manager (Add Any Field)','కస్టమ్ ఫీల్డ్స్ మేనేజర్')}</h3>
+            <div class="mute" style="font-size:12.5px">${tr('Custom fields added here automatically appear in customer application forms, member profiles, Admin modals & emails.','మీరు చేర్చిన ఫీల్డ్స్ కస్టమర్ దరఖాస్తు, ప్రొఫైల్ మరియు ఈమెయిల్స్‌లో కనిపిస్తాయి.')}</div>
+          </div>
+          <button class="gold" onclick="openCustomFieldsManager()">+ ${tr('Add New Custom Field','కొత్త ఫీల్డ్ జతచేయండి')}</button>
+        </div>
+        ${cfs.map(f => `
+          <div class="item">
+            <div>
+              <b>${esc(tr(f.label, f.te || f.label))}</b>
+              <span class="chip" style="font-size:10.5px">${esc((f.type || 'text').toUpperCase())}</span>
+              ${f.required ? `<span class="chip bad-t" style="font-size:10.5px">${tr('Required','తప్పనిసరి')}</span>` : ''}
+              <span class="chip ${f.active !== false ? 'ok' : 'warn'}" style="font-size:10.5px">${f.active !== false ? tr('Active','యాక్టివ్') : tr('Hidden','దాచబడింది')}</span>
+            </div>
+            <div class="row" style="gap:6px">
+              <button class="ghost" style="padding:5px 9px;font-size:11.5px" onclick="toggleCustomField('${esc(f.id)}')">${f.active !== false ? tr('Hide','దాచు') : tr('Show','చూపించు')}</button>
+              <button class="ghost" style="padding:5px 9px;font-size:11.5px;color:var(--bad);border-color:var(--bad)" onclick="deleteCustomField('${esc(f.id)}')">${tr('Delete','తొలగించు')}</button>
+            </div>
+          </div>
+        `).join('') || emptyStateHtml({
+          compact: true,
+          tag: tr('NO CUSTOM FIELDS','కస్టమ్ ఫీల్డ్స్ లేవు'),
+          title: tr('No custom fields created yet','ఇంకా ఎటువంటి కస్టమ్ ఫీల్డ్స్ లేవు'),
+          desc: tr('Click "+ Add New Custom Field" to add text, number, dropdown, or date fields to your forms.','కొత్త ఫీల్డ్స్ జోడించడానికి "+ Add New Custom Field" క్లిక్ చేయండి.'),
+          actionsHtml: `<button class="gold" onclick="openCustomFieldsManager()">+ ${tr('Add First Custom Field','మొదటి ఫీల్డ్ జోడించు')}</button>`
+        })}
+      </div>
+
+      <div class="card" style="border-top:4px solid var(--brass)">
+        <h3 style="margin:0 0 4px">${tr('Ask Borrower Field(s) (Mandatory Popup on App Open)','సభ్యుని నుండి ఫీల్డ్ అడగండి (యాప్ తెరిచిన వెంటనే పాప్-అప్)')}</h3>
+        <p class="mute" style="font-size:12.5px;margin:0 0 10px">${tr('When requested, the chosen field(s) pop up automatically when the borrower opens the app and cannot be closed until filled and validated on the server.','ఇక్కడ పంపిన ఫీల్డ్‌లను సభ్యులు పూర్తి చేసి సర్వర్ ధృవీకరించే వరకు పాప్-అప్ మూసివేయబడదు.')}</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:10px">
+          <div><label for="fr_adm_title"><b>${tr('Popup Heading','పాప్-అప్ శీర్షిక')}</b></label><input id="fr_adm_title" placeholder="${tr('e.g. Please Update Ration Card & Address','ఉదా: రేషన్ కార్డు & చిరునామా ఇవ్వండి')}"></div>
+          <div><label for="fr_adm_tmode">${tr('Target Audience','ఎవరిని అడగాలి')}</label><select id="fr_adm_tmode" onchange="if($('#fr_adm_vwrap'))$('#fr_adm_vwrap').style.display=this.value==='village'?'block':'none';if($('#fr_adm_mwrap'))$('#fr_adm_mwrap').style.display=this.value==='member'?'block':'none'">
+            <option value="all">${tr('All Active Borrowers','అందరు సభ్యులు')}</option>
+            <option value="village">${tr('Specific Village','ప్రత్యేక గ్రామం')}</option>
+            <option value="member">${tr('Specific Borrower','ప్రత్యేక సభ్యుడు')}</option>
+          </select></div>
+          <div id="fr_adm_vwrap" style="display:none"><label for="fr_adm_vid">${tr('Select Village','గ్రామం')}</label><select id="fr_adm_vid">${S.villages.map(v=>`<option value="${esc(v.id)}">${esc(vl(v))}</option>`).join('')}</select></div>
+          <div id="fr_adm_mwrap" style="display:none"><label for="fr_adm_mid">${tr('Select Borrower','సభ్యుడు')}</label><select id="fr_adm_mid">${active().map(m=>`<option value="${esc(m.id)}">${esc(nm(m))} (${esc(m.phone)})</option>`).join('')}</select></div>
+        </div>
+        <label for="fr_adm_reason" style="margin-top:8px">${tr('Reason / Instruction (Shown to Borrower)','కారణం / సూచన')}</label>
+        <input id="fr_adm_reason" placeholder="${tr('Optional explanation for requesting this detail...','ఈ వివరం ఎందుకు అవసరమో వ్రాయండి...')}">
+        <div style="font-size:11px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--brass);margin:10px 0 6px">${tr('Select Field(s) to Enforce Server-Side:','తప్పనిసరిగా అడగవలసిన ఫీల్డ్స్ ఎంచుకోండి:')}</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px;padding:10px 12px;background:var(--well);border:1px solid var(--line);border-radius:6px">
+          ${[
+            ['std:email', tr('Email Address','ఈమెయిల్ చిరునామా')],
+            ['std:dob', tr('Date of Birth (18+)','పుట్టిన తేదీ (DOB)')],
+            ['std:address', tr('Residential Address','నివాస చిరునామా')],
+            ['std:occupation', tr('Occupation','వృత్తి / వ్యాపారం')],
+            ['std:income', tr('Monthly Income','నెలవారీ ఆదాయం')],
+            ['std:aadhaarLast4', tr('Last 4 Aadhaar Digits','చివరి 4 ఆధార్ అంకెలు')]
+          ].map(([k, lbl]) => `<label class="chk" style="margin:0"><input type="checkbox" name="fr_pick_fld" value="${k}"><span>${esc(lbl)}</span></label>`).join('')}
+          ${cfs.filter(f => f && f.active !== false).map(f => `<label class="chk" style="margin:0"><input type="checkbox" name="fr_pick_fld" value="custom:${esc(f.id)}"><span>${esc(tr(f.label, f.te || f.label))}</span></label>`).join('')}
+        </div>
+        <label class="chk" style="margin-top:8px"><input type="checkbox" id="fr_adm_email"><span>${tr('Also send Email alert with one-time portal link','ఈమెయిల్ లింక్ కూడా పంపండి')}</span></label>
+        <div class="err" id="fr_adm_err" style="margin-top:6px"></div>
+        <button type="button" id="fr_adm_btn" class="gold" style="width:100%;margin-top:8px" onclick="submitCreateFieldRequestAdmin()">${tr('Send Mandatory Field Popup Request →','తప్పనిసరి ఫీల్డ్ అభ్యర్థన పంపండి →')}</button>
+
+        ${Array.isArray(S.fieldRequests) && S.fieldRequests.length ? `
+          <div style="margin-top:14px">
+            <h4 style="margin:0 0 8px">${tr('Active & Past Requested Fields','పంపిన ఫీల్డ్ అభ్యర్థనలు')} (${S.fieldRequests.length})</h4>
+            ${S.fieldRequests.slice(0, 12).map(r => {
+              const doneCnt = Object.keys(r.fulfilledBy || {}).length;
+              return `<div class="item">
+                <div style="flex:1;min-width:210px">
+                  <span class="chip ${r.active !== false ? 'ok' : 'warn'}" style="font-size:10px">${r.active !== false ? tr('ACTIVE','యాక్టివ్') : tr('CLOSED','మూసివేయబడింది')}</span>
+                  <span class="chip ok" style="font-size:10px">${doneCnt} ${tr('Submitted ✓','పూర్తయ్యాయి ✓')}</span>
+                  <b style="margin-left:4px">${esc(r.title || '')}</b>
+                  <div class="mute" style="font-size:12px;margin-top:2px">${tr('Fields:','ఫీల్డ్స్:')} ${(r.fields || []).map(f => esc(f.label || f.key)).join(', ')}</div>
+                </div>
+                ${r.active !== false ? `<button type="button" class="ghost" style="padding:5px 9px;font-size:11.5px" onclick="closeFieldRequestAdmin('${esc(r.id)}')">${tr('Close','మూసివేయి')}</button>` : ''}
+              </div>`;
+            }).join('')}
+          </div>
+        ` : ''}
+      </div>
+    ` : `
+    <div class="kpis">
+      <div class="kpi"><span>${tr('Filtered Borrowers','ఫిల్టర్ చేసిన సభ్యులు')}</span><b class="amt">${chosen.length} <small style="font-size:13px">/ ${ms.length}</small></b></div>
+      <div class="kpi"><span>${tr('Valid Emails Ready','ఈమెయిల్ ఉన్నవారు')}</span><b class="amt" style="color:var(--ok) !important">${withEmailCount}</b></div>
+      <div class="kpi"><span>${tr('Active Dues in Selection','బకాయి ఉన్నవారు')}</span><b class="amt" style="color:var(--brass) !important">${activeDueCount}</b></div>
+      <div class="kpi"><span>${tr('Missing Email ID','ఈమెయిల్ లేనివారు')}</span><b class="amt" style="color:${missingEmailCount>0?'var(--warn)':'var(--mute)'} !important">${missingEmailCount}</b></div>
+    </div>
+
+    ${res ? `
+      <div class="card" style="border-left:4px solid ${res.emailsFailed > 0 ? 'var(--warn)' : 'var(--ok)'}">
+        <b>${tr('Last Broadcast Result','చివరి బ్రాడ్‌కాస్ట్ ఫలితం')}:</b>
+        <span class="mute">${res.matchedCount} ${tr('targeted','లక్ష్యం')} · <b style="color:var(--ok)">${res.emailsSent} ${tr('emails sent','ఈమెయిల్స్ పంపబడ్డాయి')}</b> · ${res.emailsFailed} ${tr('failed','విఫలం')} · ${res.skippedNoEmail} ${tr('skipped (no email)','ఈమెయిల్ లేదు')} · <b>${res.inAppSent} ${tr('in-app notices','యాప్ నోటీసులు')}</b></span>
+        ${res.firstError ? `<div class="err" style="margin-top:4px">${esc(res.firstError)}</div>` : ''}
+      </div>
+    ` : ''}
+
+    <div class="card" style="border-top:4px solid var(--brass)">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+        <div>
+          <h3 style="margin:0">${tr('Filter Audience (Village / Group)','సభ్యుల ఫిల్టర్ (గ్రామం / గ్రూప్)')}</h3>
+          <div class="mute" style="font-size:12.5px">${tr('Target all borrowers, filter by a specific village, active dues, or members missing an email.','అన్ని గ్రామాలకు లేదా ప్రత్యేక గ్రామానికి, బకాయి ఉన్నవారికి మాత్రమే ఎంచుకుని ఈమెయిల్ & నోటీసులు పంపండి.')}</div>
+        </div>
+        <div class="row">
+          <button class="ghost" style="font-size:12px;padding:6px 10px" onclick="selectAllBroadcast(true)">${tr('Select All Filtered','అన్నీ ఎంచుకో')}</button>
+          <button class="ghost" style="font-size:12px;padding:6px 10px" onclick="selectAllBroadcast(false)">${tr('Clear Selection','ఖాళీ చేయి')}</button>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:10px">
+        <div>
+          <label for="nt_vid">${tr('Filter by Village','గ్రామం ద్వారా ఫిల్టర్')}</label>
+          <select id="nt_vid" onchange="window.ntVid=this.value;window.ntSelected=null;draw()">
+            <option value="all" ${vid==='all'?'selected':''}>${tr('All Villages (Everyone)','అన్ని గ్రామాలు (అందరికీ)')}</option>
+            ${S.villages.map(v => `<option value="${esc(v.id)}" ${v.id===vid?'selected':''}>${esc(vl(v))} (${day(v.day)})</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label for="nt_mode">${tr('Borrower Group Filter','సభ్యుల వర్గం')}</label>
+          <select id="nt_mode" onchange="window.ntMode=this.value;window.ntSelected=null;draw()">
+            <option value="all" ${mode==='all'?'selected':''}>${tr('All Borrowers in Filter','అందరు సభ్యులు')}</option>
+            <option value="with_email" ${mode==='with_email'?'selected':''}>${tr('With Email Only','ఈమెయిల్ ఉన్నవారు మాత్రమే')}</option>
+            <option value="due" ${mode==='due'?'selected':''}>${tr('Active Dues Only (Due > ₹0)','బకాయి ఉన్నవారు మాత్రమే')}</option>
+            <option value="missing_app" ${mode==='missing_app'?'selected':''}>${tr('Missing Email / Application','ఈమెయిల్ / దరఖాస్తు లేనివారు')}</option>
+          </select>
+        </div>
+        <div>
+          <label for="nt_q">${tr('Search Name / Mobile / Email','పేరు / మొబైల్ వెతకండి')}</label>
+          <input id="nt_q" data-live="1" value="${esc(search)}" placeholder="${tr('Filter specific borrower...','పేరు లేదా నంబర్...')}" oninput="window.ntQ=this.value;clearTimeout(window.dt);window.dt=setTimeout(()=>{draw();const i=$('#nt_q');if(i){i.focus();i.setSelectionRange(window.ntQ.length,window.ntQ.length)}},250)">
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+        <h3 style="margin:0">${tr('Compose Notification Email & In-App Alert','ఈమెయిల్ & యాప్ నోటీసు సందేశం')}</h3>
+        <div class="row" style="gap:6px">
+          <button class="pill ${(window.ntPreset||'')==='due_reminder'?'on':''}" onclick="applyBroadcastTemplate('due_reminder')">${tr('Payment Reminder','వాయిదా రిమైండర్')}</button>
+          <button class="pill ${(window.ntPreset||'')==='app_request'?'on':''}" onclick="applyBroadcastTemplate('app_request')">${tr('Ask Application & Email','దరఖాస్తు & ఈమెయిల్ అడుగు')}</button>
+          <button class="pill ${(window.ntPreset||'')==='general'?'on':''}" onclick="applyBroadcastTemplate('general')">${tr('General Notice','సాధారణ నోటీసు')}</button>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px">
+        <div>
+          <label for="nt_sub">${tr('Email Subject / Alert Title *','సబ్జెక్ట్ / శీర్షిక *')}</label>
+          <input id="nt_sub" value="${esc(subVal)}" oninput="window.ntSub=this.value">
+        </div>
+        <div>
+          <label for="nt_badge">${tr('Email Top Badge','బ్యాడ్జ్')}</label>
+          <input id="nt_badge" value="${esc(badgeVal)}" oninput="window.ntBadge=this.value">
+        </div>
+      </div>
+
+      <label for="nt_msg" style="margin-top:8px">${tr('Message Body (Sent via Verified Notification Desk to Each Borrower) *','సందేశం (ప్రతి సభ్యుని ఈమెయిల్‌కు వెళ్తుంది) *')}</label>
+      <textarea id="nt_msg" rows="3" oninput="window.ntMsg=this.value">${esc(msgVal)}</textarea>
+
+      ${(() => {
+        const flags = getNtFieldFlags();
+        const sampleM = chosen[0] || ms[0] || null;
+        const prev = buildNtSampleLines(sampleM, flags);
+        return `
+          <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:12px;margin-top:10px">
+            <div style="font-size:11.5px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--brass);margin-bottom:8px">${tr('Personal Borrower Details to Include Automatically in Each Email','ప్రతి సభ్యుని ఈమెయిల్‌లో జతచేయవలసిన వ్యక్తిగత వివరాలు (చెక్ బాక్స్ ఎంచుకోండి)')}</div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr));gap:8px">
+              <label class="chk" style="margin:0"><input type="checkbox" id="nt_f_bal" ${flags.balanceLeft?'checked':''} onchange="toggleBroadcastField('balanceLeft',this.checked)"><span>${tr('Balance Due / Amount Left (₹)','మిగిలిన బకాయి మొత్తం (₹)')}</span></label>
+              <label class="chk" style="margin:0"><input type="checkbox" id="nt_f_paid" ${flags.totalPaid?'checked':''} onchange="toggleBroadcastField('totalPaid',this.checked)"><span>${tr('Total Amount Paid So Far (₹)','ఇప్పటివరకు చెల్లించిన మొత్తం (₹)')}</span></label>
+              <label class="chk" style="margin:0"><input type="checkbox" id="nt_f_prin" ${flags.loanPrincipal?'checked':''} onchange="toggleBroadcastField('loanPrincipal',this.checked)"><span>${tr('Loan Principal & Total Repayable','రుణ అసలు & మొత్తం బకాయి')}</span></label>
+              <label class="chk" style="margin:0"><input type="checkbox" id="nt_f_inst" ${flags.installment?'checked':''} onchange="toggleBroadcastField('installment',this.checked)"><span>${tr('Weekly Installment & Weeks Left','వారపు వాయిదా & మిగిలిన వారాలు')}</span></label>
+              <label class="chk" style="margin:0"><input type="checkbox" id="nt_f_vil" ${flags.villageDay?'checked':''} onchange="toggleBroadcastField('villageDay',this.checked)"><span>${tr('Village & Collection Day','గ్రామం & వసూలు రోజు')}</span></label>
+              <label class="chk" style="margin:0"><input type="checkbox" id="nt_f_note" ${flags.summaryNote?'checked':''} onchange="toggleBroadcastField('summaryNote',this.checked)"><span>${tr('Add Account Summary inside Message & App Alert','సందేశంలో ఖాతా సారాంశం జతచేయి')}</span></label>
+            </div>
+            ${sampleM ? `
+              <div style="margin-top:10px;padding:10px 12px;border-radius:6px;background:var(--card);border:1px dashed var(--line-strong);font-size:12px">
+                <div style="font-size:10.5px;font-weight:800;color:var(--ok);letter-spacing:.5px;text-transform:uppercase;margin-bottom:4px">${tr('Live Preview for First Selected Borrower:','మొదటి సభ్యునికి వెళ్లే ఈమెయిల్ నమూనా:')} ${esc(nm(sampleM))}</div>
+                <div class="mute" style="line-height:1.5;margin-bottom:6px">${esc(msgVal)}${(flags.summaryNote && prev.summaryParts.length) ? `<br><b style="color:var(--ink)">Account Summary:</b> ${esc(prev.summaryParts.join(' · '))}` : ''}</div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px">${prev.rows.map(([k, v]) => `<span class="chip" style="font-size:11px"><b>${esc(k)}:</b> ${esc(v)}</span>`).join('')}</div>
+              </div>
+            ` : ''}
+          </div>
+          <div style="display:grid;gap:6px;margin-top:10px">
+            <label class="chk" style="margin:0"><input type="checkbox" id="nt_send_email" checked><span>${tr(`Send Official Email to ${withEmailCount} selected borrower(s) with valid Email`, `ఈమెయిల్ ఉన్న ${withEmailCount} మందికి అధికారిక ఈమెయిల్ పంపండి`)}</span></label>
+            <label class="chk" style="margin:0"><input type="checkbox" id="nt_send_inapp" checked><span>${tr(`Also send personalized In-App Khata Notice to all ${chosen.length} selected borrower(s)`, `ఎంచుకున్న ${chosen.length} మంది ఖాతాలో యాప్ నోటీసు కూడా పంపండి`)}</span></label>
+            <label class="chk" style="margin:0"><input type="checkbox" id="nt_req_ack" checked><span>${tr('Require borrower to tick Acknowledge popup when they open the app','సభ్యులు యాప్ తెరిచిన వెంటనే Acknowledge టిక్ చేసే వరకు పాప్-అప్ చూపించు')}</span></label>
+          </div>
+        `;
+      })()}
+
+      <div class="err" id="nt_err" style="margin-top:8px"></div>
+      <div class="row" style="margin-top:12px">
+        <button class="gold grow" id="nt_send_btn" onclick="sendBroadcastEmails()">${tr(`Send Email & Notices to ${chosen.length} Filtered Borrower(s) ✓`, `ఎంచుకున్న ${chosen.length} మందికి ఈమెయిల్ & నోటీసు పంపండి ✓`)}</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+        <h3 style="margin:0">${tr('Matching Recipients','సరిపోలే సభ్యుల జాబితా')} (${chosen.length}/${ms.length})</h3>
+        <span class="mute" style="font-size:12px">${tr('Check/uncheck individual borrowers before sending','పంపే ముందు సభ్యులను ఎంచుకోండి లేదా తీసివేయండి')}</span>
+      </div>
+      ${ms.map(m => {
+        const isChecked = selSet ? selSet.has(m.id) : true;
+        const v = vil(m.vid);
+        const d = due(m);
+        const hasValidEmail = Boolean(m.email && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(m.email));
+        return `<div class="item">
+          <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:220px">
+            <input type="checkbox" ${isChecked ? 'checked' : ''} onchange="toggleBroadcastMember('${m.id}', this.checked)" style="width:18px;height:18px;flex-shrink:0" aria-label="Select ${esc(nm(m))}">
+            <div>
+              <b>${esc(nm(m))}</b> <span class="mute">· ${esc(vl(v))} · ${esc(m.phone)}</span>
+              <div class="row" style="gap:6px;margin-top:3px">
+                ${hasValidEmail ? `<span class="chip ok" style="font-size:11px">${esc(m.email)}</span>` : `<span class="chip warn" style="font-size:11px">${tr('No Email Registered','ఈమెయిల్ లేదు')}</span>`}
+                ${d > 0 ? `<span class="chip" style="font-size:11px">${tr('Due','బకాయి')}: ${inr(d)}</span>` : `<span class="chip" style="font-size:11px">${tr('No Due','బకాయి లేదు')}</span>`}
+              </div>
+            </div>
+          </div>
+          <div class="row">
+            <button class="ghost" style="padding:6px 10px;font-size:12px" onclick="openApplicationForm('${m.id}')">${hasValidEmail ? tr('Edit Details','వివరాలు మార్చు') : tr('+ Add Email','+ ఈమెయిల్ జతచేయి')}</button>
+          </div>
+        </div>`;
+      }).join('') || emptyStateHtml({
+        compact: true,
+        tag: tr('NO RECIPIENTS','సభ్యులు లేరు'),
+        title: tr('No borrowers match this village or group filter','ఈ ఫిల్టర్‌లో సభ్యులు ఎవరూ లేరు'),
+        desc: tr('Reset the village dropdown or group filter to select borrowers.','అన్ని గ్రామాలను చూడటానికి ఫిల్టర్ మార్చండి.'),
+        actionsHtml: `<button class="gold" onclick="window.ntVid='all';window.ntMode='all';window.ntQ='';window.ntSelected=null;draw()">${tr('Show All Borrowers','అందరినీ చూడు')}</button>`
+      })}
+    </div>
+
+    ${customerLogs.length ? `
+      <div class="card">
+        <h3 style="margin-bottom:8px">${tr('Recent Customer Email Dispatch Log','ఇటీవలి కస్టమర్ ఈమెయిల్ లాగ్')}</h3>
+        ${customerLogs.map(l => `
+          <div class="item">
+            <div>
+              <b>${esc(l.to || '')}</b> <span class="mute">· ${esc(l.subject || '')}</span>
+              <div class="mute" style="font-size:11.5px">${new Date(l.ts).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})}${l.error ? ' · ' + esc(l.error) : ''}</div>
+            </div>
+            <span class="chip ${l.ok ? 'ok' : 'bad-t'}">${esc(l.code || (l.ok ? 'SENT' : 'FAILED'))}</span>
+          </div>
+        `).join('')}
+      </div>
+    ` : ''}
+    `}
+  `;
+}
+
+/* Members */
+function vMb(){const ms=active().filter(m=>(memV==='all'||m.vid===memV)&&(!q||(m.name+m.te+m.phone).toLowerCase().includes(q.toLowerCase())));
+const needAppCount=active().filter(m=>!m.email||!m.appSubmitted).length;
+return `${needAppCount>0&&U.role==='a'?`<div class="card" style="margin-bottom:12px;border-left:4px solid var(--brass);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px"><div><b>${needAppCount} ${tr('Existing Applicant(s) Missing Full Application / Email','మంది పాత సభ్యులు పూర్తి దరఖాస్తు & ఈమెయిల్ ఇంకా నమోదు చేయలేదు')}</b><div class="mute" style="font-size:12.5px">${tr('Ask all existing borrowers to submit their Email ID & full details so notifications reach their inbox.','అన్ని నోటిఫికేషన్లు వారి ఈమెయిల్‌కు వెళ్ళడానికి వారిని వివరాలు సమర్పించమని కోరండి.')}</div></div><button class="gold" onclick="askExistingApplicants()">${tr('Ask All Existing Applicants to Submit','అందరినీ దరఖాస్తు అడగండి')}</button></div>`:''}
+<div class="row"><select onchange="setMemVillage(this.value)"><option value="all" ${memV==='all'?'selected':''}>${tr('All villages','అన్ని గ్రామాలు')}</option>${S.villages.map(v=>`<option value="${v.id}" ${v.id===memV?'selected':''}>${esc(vl(v))}</option>`).join('')}</select>
+<input class="grow" data-live="1" placeholder="${tr('Search member','సభ్యుని వెతకండి')}" value="${esc(q)}" oninput="setSearchQ(this.value)">
+<button class="gold" onclick="addMM()">${tr('+ Add member','+ సభ్యుడిని చేర్చండి')}</button><button class="ghost" onclick="addVM()">${tr('+ Add village','+ గ్రామాన్ని చేర్చండి')}</button></div>
+<div class="card" style="margin-top:12px">${ms.map(m=>{const isBlk=Boolean(m.blocked||(S.blockedPhones&&S.blockedPhones[m.phone]));const k=S.kyc&&S.kyc[m.id];const kVerified=Boolean(k&&k.status==='verified'&&!k.redo);const kSubmitted=Boolean(k&&k.status==='submitted'&&!k.redo);const kReq=Boolean(k&&(k.redo||k.signRequested)&&!kVerified);
+const dobTxt = m.dob ? esc(m.dob) : tr('DOB Missing','DOB లేదు');
+const aadTxt = m.aadhaarLast4 ? 'XXXX-' + esc(m.aadhaarLast4) : (k && k.aadhaar ? 'XXXX-' + esc(k.aadhaar) : '-');
+const occTxt = m.occupation ? esc(m.occupation) : '-';
+const incTxt = m.income ? inr(m.income) + '/mo' : '';
+const addrTxt = m.address || (k && k.addr) || '';
+return `<div class="item" style="flex-wrap:wrap;gap:10px"><div style="flex:1;min-width:250px"><b>${esc(nm(m))}</b> <span class="mute">· ${esc(vl(vil(m.vid)))} · ${esc(m.phone)}</span> ${m.email?`<span class="chip ok" style="font-size:11px">${esc(m.email)}</span>`:`<span class="chip warn" style="font-size:11px">${tr('App & Email Missing','దరఖాస్తు & ఈమెయిల్ లేదు')}</span>`} ${isBlk?`<span class="chip bad-t">${tr('Blocked','బ్లాక్')}</span>`:''} ${m.deviceLock?`<span class="chip ok">${tr('Device Lock ON','పరికర లాక్ ఆన్')}</span>`:''} ${kVerified?`<span class="chip ok">${tr('Docs Locked ✓','డాక్స్ లాక్ ✓')}</span>`:kSubmitted?`<span class="chip warn">${tr('Verify Docs','డాక్స్ పరిశీలన')}</span>`:kReq?`<span class="chip bad-t">${tr('Sign Requested','సంతకం కోరబడింది')}</span>`:`<span class="chip">${tr('Docs Pending','డాక్స్ లేవు')}</span>`} ${renderCustomDataTags(m.customData)}
+<div class="mute" style="font-size:12px;margin-top:3px"><b>DOB:</b> ${dobTxt} · <b>${tr('Occupation','వృత్తి')}:</b> ${occTxt}${incTxt?' ('+incTxt+')':''} · <b>Aadhaar:</b> ${aadTxt}${addrTxt?' · <b>'+tr('Addr','చిరునామా')+':</b> '+esc(addrTxt):''}</div>
+<div class="mute" style="font-size:11.5px;margin-top:2px">${(m.pass||m.hasPass)?tr('PIN: Set ✓','పిన్: సెట్ చేయబడింది ✓'):tr('PIN: Not set','పిన్: ఇంకా సెట్ చేయలేదు')}${m.appSubmitted?' · '+tr('App Submitted ✓','దరఖాస్తు సమర్పించబడింది ✓'):''}${m.lastLogin&&m.lastLogin.ts?' · '+tr('Last Login:','చివరి లాగిన్:')+' '+new Date(m.lastLogin.ts).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata'}):''}</div></div>
+<div class="row">
+  <button class="gold" onclick="viewCustomerDetailsM('${m.id}')" title="${tr('View Full Customer Profile & KYC Records','పూర్తి కస్టమర్ వివరాలు & KYC రికార్డులు చూడండి')}">${tr('Details & KYC','వివరాలు & KYC')}</button>
+  <button class="ghost" onclick="resetMemberPass('${m.id}')" title="Reset Customer PIN">${tr('Reset PIN','పిన్ రీసెట్')}</button>
+  ${m.deviceLock?`<button class="ghost" onclick="resetMemberDeviceLock('${m.id}')" title="Allow Customer on a New Phone">${tr('Unlock Device','పరికరం అన్‌లాక్')}</button>`:''}
+  <button class="ghost" onclick="kycM('${m.id}')">${tr('KYC / Docs','KYC / డాక్స్')}</button>
+  <button class="ghost" style="border-color:var(--brass);color:var(--brass)" onclick="requestSignDocsM('${m.id}')" title="${tr('Ask borrower to sign & upload Aadhaar + Thumb Xerox','సంతకం, ఆధార్ & వేలిముద్ర జిరాక్స్ అడగండి')}">${tr('Request Sign','సంతకం అడుగు')}</button>
+  ${loanOf(m).repay > 0 ? `<button class="ghost" onclick="editLoanM('${m.id}')">${tr('Edit Loan','రుణం సవరించు')}</button>` : ''}<button class="ghost" onclick="editMM('${m.id}')">${tr('Edit','సవరించు')}</button>
+  ${isBlk?`<button class="ghost" style="color:var(--ok);border-color:var(--ok)" data-ph="${esc(m.phone)}" onclick="unblockPhone(this.dataset.ph)">${tr('Unblock','అన్‌బ్లాక్')}</button>`:`<button class="ghost" style="color:var(--bad);border-color:var(--bad)" data-ph="${esc(m.phone)}" data-nm="${esc(m.name)}" onclick="blockPhonePrompt(this.dataset.ph,this.dataset.nm)">${tr('Block','బ్లాక్')}</button>`}
+  <button class="ghost" onclick="archM('${m.id}')">${tr('Archive','ఆర్కైవ్')}</button>
+</div></div>`;}).join('')||emptyStateHtml({
+  compact: true,
+  tag: (q||memV!=='all') ? tr('NO MATCHES','సరిపోలే సభ్యులు లేరు') : tr('NO MEMBERS','సభ్యులు లేరు'),
+  title: (q||memV!=='all') ? tr('No active members match this village/search','ఈ గ్రామం లేదా పేరుతో సభ్యులు కనబడలేదు') : tr('No active members registered yet','ఇంకా ఎవరూ సభ్యులు నమోదు కాలేదు'),
+  desc: (q||memV!=='all') ? tr('Reset the village dropdown and search query, or register a new borrower.','ఫిల్టర్లు తొలగించండి లేదా కొత్త సభ్యుడిని చేర్చండి.') : tr('Add villages and register borrowers to manage loans and KYC.','రుణాలు మరియు KYC నిర్వహించడానికి గ్రామాలను, సభ్యులను చేర్చండి.'),
+  actionsHtml: (q||memV!=='all')
+    ? `<button class="gold" onclick="resetMemFilters()">${tr('Reset Search & Village','ఫిల్టర్ రీసెట్')}</button>`
+    : `<button class="gold" onclick="addMM()">+ ${tr('Add Member','సభ్యుడిని చేర్చు')}</button><button class="ghost" onclick="addVM()">+ ${tr('Add Village','గ్రామాన్ని చేర్చు')}</button>`
+})}</div>`}
+
+function resetMemberPass(id){
+  const m=mem(id);
+  if(!m)return;
+  if(confirm(`${tr('Reset PIN & Unlock Devices for','పిన్ రీసెట్ చేయాలా')} ${m.name}?`)){
+    m.pass='';
+    m.hasPass=false;
+    m.deviceLock=false;
+    m.trustedDevices=[];
+    m.secVer=(m.secVer||1)+1;
+    save();
+    toast(tr('Customer PIN & device lock reset. They can set a new PIN on next login.','కస్టమర్ పిన్ & పరికర లాక్ రీసెట్ చేయబడింది.'));
+    draw();
+  }
+}
+
+function resetMemberDeviceLock(id){
+  const m=mem(id);
+  if(!m)return;
+  m.deviceLock=false;
+  m.trustedDevices=[];
+  m.secVer=(m.secVer||1)+1;
+  save();
+  toast(tr('Trusted device lock cleared for '+m.name, m.name+' కోసం పరికర లాక్ తొలగించబడింది'));
+  draw();
+}
+
+function addMM(){openM(`<h3>${tr('Add new member','కొత్త సభ్యుడిని చేర్చండి')}</h3>
+<label for="mn">${tr('Name (English)','పేరు (ఇంగ్లీష్)')}</label><input id="mn"><label for="mt">${tr('Name (Telugu)','పేరు (తెలుగు)')}</label><input id="mt">
+<label for="mp">${tr('Mobile number (10 digits)','మొబైల్ నంబర్ (10 అంకెలు)')}</label><input id="mp" maxlength="10" inputmode="numeric">
+<label for="m_em">${tr('Email Address (Optional)','ఈమెయిల్ (ఐచ్ఛికం)')}</label><input id="m_em" type="email" placeholder="name@gmail.com">
+<label for="mv">${tr('Village','గ్రామం')}</label><select id="mv">${S.villages.map(v=>`<option value="${v.id}">${esc(vl(v))}</option>`).join('')}</select>
+${renderCustomFieldInputs({})}
+<div class="err" id="me"></div><div class="row" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button><button class="gold grow" onclick="saveNewM()">${tr('Save member','భద్రపరచు')}</button></div>`)}
+function saveNewM(){const n=$('#mn').value.trim(),t=$('#mt').value.trim(),p=$('#mp').value.trim(),em=($('#m_em')?.value||'').trim().toLowerCase(),v=$('#mv').value;
+if(!n||!p||!/^\d{10}$/.test(p))return $('#me').textContent=tr('Enter a valid name and 10-digit number','సరైన పేరు మరియు 10 అంకెల నంబర్ నమోదు చేయండి');
+if(em&&!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(em))return $('#me').textContent=tr('Enter a valid email address','సరైన ఈమెయిల్ నమోదు చేయండి');
+const cfRead=readCustomFieldInputs();if(!cfRead.ok)return $('#me').textContent=cfRead.error;
+if(S.members.some(m=>m.phone===p&&!m.arch))return $('#me').textContent=tr('A member with this phone already exists','ఈ ఫోన్ నంబర్‌తో సభ్యుడు ఇప్పటికే ఉన్నారు');
+S.members.push({id:uid(),name:n,te:t||n,phone:p,email:em||'',vid:v,customData:cfRead.data||{},pass:'',arch:false});save();closeM();toast(tr('Member added','సభ్యుడు చేర్చబడ్డాడు'));draw()}
+function editMM(id){const m=mem(id);if(!m)return toast(tr('Member not found','సభ్యుడు కనుగొనబడలేదు'));openM(`<h3>${tr('Edit member','సభ్యుని వివరాలు సవరించండి')}</h3>
+<label for="mn">${tr('Name (English)','పేరు (ఇంగ్లీష్)')}</label><input id="mn" value="${esc(m.name)}"><label for="mt">${tr('Name (Telugu)','పేరు (తెలుగు)')}</label><input id="mt" value="${esc(m.te)}">
+<label for="mp">${tr('Mobile number','మొబైల్ నంబర్')}</label><input id="mp" maxlength="10" inputmode="numeric" value="${esc(m.phone)}">
+<label for="m_em">${tr('Email Address','ఈమెయిల్')}</label><input id="m_em" type="email" value="${esc(m.email||'')}" placeholder="name@gmail.com">
+<div class="row">
+  <div class="grow"><label for="m_dob">${tr('Date of Birth (DOB)','పుట్టిన తేదీ (DOB)')}</label><input id="m_dob" type="date" value="${esc(m.dob||'')}"></div>
+  <div class="grow"><label for="m_aad">${tr('Aadhaar Last 4','ఆధార్ చివరి 4 అంకెలు')}</label><input id="m_aad" maxlength="4" inputmode="numeric" value="${esc(m.aadhaarLast4||'')}"></div>
+</div>
+<div class="row">
+  <div class="grow"><label for="m_occ">${tr('Occupation','వృత్తి')}</label><input id="m_occ" value="${esc(m.occupation||'')}"></div>
+  <div class="grow"><label for="m_inc">${tr('Monthly Income (₹)','నెలవారీ ఆదాయం (₹)')}</label><input id="m_inc" type="number" min="0" value="${esc(m.income||'')}"></div>
+</div>
+<label for="m_adr">${tr('Address','చిరునామా')}</label><input id="m_adr" value="${esc(m.address||'')}">
+<label for="mv">${tr('Village','గ్రామం')}</label><select id="mv">${S.villages.map(v=>`<option value="${v.id}" ${v.id===m.vid?'selected':''}>${esc(vl(v))}</option>`).join('')}</select>
+${renderCustomFieldInputs(m.customData)}
+<div class="err" id="me"></div><div class="row" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button><button class="gold grow" onclick="saveEditM('${id}')">${tr('Save changes','మార్పులు భద్రపరచు')}</button></div>`)}
+function saveEditM(id){const m=mem(id),n=$('#mn').value.trim(),t=$('#mt').value.trim(),p=$('#mp').value.trim(),em=($('#m_em')?.value||'').trim().toLowerCase(),v=$('#mv').value;
+const dob=($('#m_dob')?.value||'').trim(),aad=($('#m_aad')?.value||'').replace(/\D+/g,'').slice(-4),occ=($('#m_occ')?.value||'').trim(),inc=Number($('#m_inc')?.value||0),adr=($('#m_adr')?.value||'').trim();
+if(!n||!p||!/^\d{10}$/.test(p))return $('#me').textContent=tr('Enter a valid name and 10-digit number','సరైన పేరు మరియు 10 అంకెల నంబర్ నమోదు చేయండి');
+if(em&&!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(em))return $('#me').textContent=tr('Enter a valid email address','సరైన ఈమెయిల్ నమోదు చేయండి');
+if(dob){const dc=parseValidDobClient(dob);if(!dc.ok)return $('#me').textContent=dc.error;}
+const cfRead=readCustomFieldInputs();if(!cfRead.ok)return $('#me').textContent=cfRead.error;
+m.name=n;m.te=t||n;m.phone=p;m.email=em||m.email||'';if(dob){m.dob=dob;m.hasDob=true;}if(aad)m.aadhaarLast4=aad;if(occ)m.occupation=occ;if(inc>0)m.income=inc;if(adr)m.address=adr;m.vid=v;m.customData=Object.assign({},m.customData||{},cfRead.data||{});save();closeM();toast(tr('Member updated','సభ్యుని వివరాలు మారాయి'));draw()}
+function archM(id){const m=mem(id);if(due(m)>0)return toast(tr('Cannot archive member with an active due','బకాయి ఉన్న సభ్యుడిని ఆర్కైవ్ చేయలేరు'));if(confirm(tr('Archive this member?','ఈ సభ్యుడిని ఆర్కైవ్ చేయాలా?'))){m.arch=true;save();toast(tr('Member archived','ఆర్కైవ్ చేయబడింది'));draw()}}
+function addVM(){openM(`<h3>${tr('Add village','గ్రామాన్ని చేర్చండి')}</h3>
+<label for="vn">${tr('Village name (English)','గ్రామం పేరు (ఇంగ్లీష్)')}</label><input id="vn"><label for="vt">${tr('Village name (Telugu)','గ్రామం పేరు (తెలుగు)')}</label><input id="vt">
+<label for="vd">${tr('Collection day','వసూలు రోజు')}</label><select id="vd">${Object.keys(DAYS).map(d=>`<option value="${d}">${day(d)}</option>`).join('')}</select>
+<div class="err" id="ve"></div><div class="row" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button><button class="gold grow" onclick="saveNewV()">${tr('Save village','గ్రామం భద్రపరచు')}</button></div>`)}
+function saveNewV(){const n=$('#vn').value.trim(),t=$('#vt').value.trim(),d=$('#vd').value;if(!n)return $('#ve').textContent=tr('Enter village name','గ్రామం పేరు నమోదు చేయండి');
+S.villages.push({id:uid(),name:n,te:t||n,day:d});save();closeM();toast(tr('Village added','గ్రామం చేర్చబడింది'));draw()}
+
+/* Verify proofs & KYC */
+function vAc(){
+  const P = S.proofs.slice().reverse();
+  const kycList = Object.entries(S.kyc || {}).filter(([mid, k]) => k && mem(mid));
+  const pendingKyc = kycList.filter(([mid, k]) => k.status === 'submitted' && !k.redo);
+  const pendingProofs = P.filter(p => (p.status === 'pending' || p.status === 'waiting'));
+
+  return `
+    <!-- Borrower Digital KYC, Aadhaar & Signed Thumb Xerox Submissions -->
+    <div class="card" style="border-top:3px solid var(--brass);margin-bottom:18px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div>
+          <h3 style="margin:0">${tr('KYC, Aadhaar & Signed Xerox Verification Queue','KYC, ఆధార్ & సంతకం జిరాక్స్ ధృవీకరణ')}</h3>
+          <p class="mute" style="margin:4px 0 0">${tr('Verify borrower Aadhaar photo, signed & thumb-stamped xerox copy, and digital signature before locking.','ఆధార్ ఫోటో, సంతకం మరియు బొటనవేలి ముద్రతో కూడిన జిరాక్స్ కాపీని పరిశీలించి ధృవీకరించి లాక్ చేయండి.')}</p>
+        </div>
+        ${pendingKyc.length > 0 ? `<span class="chip warn">${pendingKyc.length} ${tr('Pending Verify','పరిశీలనలో ఉన్నాయి')}</span>` : `<span class="chip ok">${tr('Queue Clear','అన్నీ క్లియర్')} ✓</span>`}
+      </div>
+
+      <div style="margin-top:14px">
+        ${kycList.length ? kycList.map(([mid, k]) => {
+          const m = mem(mid);
+          const v = m ? vil(m.vid) : null;
+          const isPending = k.status === 'submitted' && !k.redo;
+          const isVerified = k.status === 'verified' && !k.redo;
+          const aImg = safeMediaUrl(k.aadharPhoto || k.photo || '');
+          const xImg = safeMediaUrl(k.xeroxPhoto || '');
+          const sImg = safeMediaUrl(k.digSign || '');
+          return `
+            <div class="item" style="flex-wrap:wrap;gap:12px;background:${isPending ? 'rgba(229,9,20,0.08)' : 'transparent'};padding:12px 14px;border-radius:8px;margin-bottom:8px;border:1px solid ${isPending ? 'var(--brass)' : 'var(--line)'}">
+              <div style="display:flex;align-items:center;gap:12px;flex:1;min-width:260px">
+                <div style="display:flex;gap:6px;flex-shrink:0">
+                  ${aImg ? `<img src="${aImg}" alt="Aadhaar" onclick="kycM('${mid}')" style="width:46px;height:46px;border-radius:5px;object-fit:cover;cursor:pointer;border:1.5px solid var(--line)" title="${tr('Aadhaar Photo','ఆధార్ ఫోటో')}">` : ''}
+                  ${xImg ? `<img src="${xImg}" alt="Xerox" onclick="kycM('${mid}')" style="width:46px;height:46px;border-radius:5px;object-fit:cover;cursor:pointer;border:1.5px solid var(--brass)" title="${tr('Signed & Thumb Xerox','సంతకం & వేలిముద్ర జిరాక్స్')}">` : ''}
+                  ${sImg ? `<img src="${sImg}" alt="Sign" onclick="kycM('${mid}')" style="width:68px;height:46px;border-radius:5px;object-fit:contain;cursor:pointer;background:#FFFFFF;border:1.5px solid var(--line)" title="${tr('Digital Signature','డిజిటల్ సంతకం')}">` : ''}
+                </div>
+                <div>
+                  <b>${esc(nm(m))}</b> · ${esc(m.phone)} ${v ? `· <span class="mute">${esc(vl(v))}</span>` : ''}
+                  <div class="mute" style="font-size:12px;margin-top:2px"><b>DOB:</b> ${esc(m.dob || '-')} · <b>${tr('Email','ఈమెయిల్')}:</b> ${esc(m.email || '-')} · <b>${tr('Occ','వృత్తి')}:</b> ${esc(m.occupation || '-')}</div>
+                  <div class="mute" style="margin-top:2px"><b>Address:</b> ${esc(k.addr || m.address || '-')} · <b>Aadhaar:</b> XXXX-XXXX-${esc(k.aadhaar || m.aadhaarLast4 || 'XXXX')}</div>
+                  <div class="mute" style="font-size:11px;margin-top:3px">
+                    ${isVerified ? `<span style="color:var(--ok);font-weight:700">✓ ${tr('Verified & Locked','ధృవీకరించబడింది & లాక్ చేయబడింది')}</span>`
+                      : k.redo ? `<span style="color:var(--bad);font-weight:700">! ${k.signRequested ? tr('Sign & Docs Requested (Waiting Borrower)','సంతకం & డాక్స్ కోసం వేచి ఉంది') : tr('Re-Upload Requested','మళ్లీ అప్‌లోడ్ కోరబడింది')}</span>`
+                      : `<span style="color:var(--warn);font-weight:700">● ${tr('Submitted · Pending Verify & Lock','సమర్పించబడింది · ధృవీకరణ కోసం వేచి ఉంది')}</span>`}
+                    ${(k.hasXerox || xImg) ? ` · <span style="color:var(--ok)">Xerox+Thumb ✓</span>` : ` · <span style="color:var(--mute)">No Xerox</span>`}
+                    ${(k.hasSign || sImg) ? ` · <span style="color:var(--ok)">Signed ✓</span>` : ''}
+                  </div>
+                </div>
+              </div>
+              <div class="row">
+                <button class="ghost" onclick="viewCustomerDetailsM('${mid}')">${tr('Customer Details','కస్టమర్ వివరాలు')}</button>
+                <button class="ghost" onclick="kycM('${mid}')">${tr('View Full Docs','పూర్తి డాక్స్ చూడు')}</button>
+                ${isPending ? `
+                  <button class="ghost" onclick="kycReuploadPrompt('${mid}')">${tr('Request Re-Upload','మళ్లీ అడుగు')}</button>
+                  <button class="gold" onclick="kycR('${mid}','verified')">${tr('Verify & Lock','ధృవీకరించి లాక్ చేయండి')}</button>
+                ` : (!k.redo ? `<button class="ghost" onclick="requestSignDocsM('${mid}')">${tr('Request New Sign','కొత్త సంతకం అడుగు')}</button>` : '')}
+              </div>
+            </div>
+          `;
+        }).join('') : emptyStateHtml({
+          compact: true,
+          tag: tr('KYC QUEUE CLEAR', 'KYC క్యూ ఖాళీ'),
+          title: tr('No KYC, Aadhaar, or Signed Xerox submissions yet', 'ఇంకా KYC, ఆధార్ లేదా సంతకం జిరాక్స్ సమర్పించబడలేదు'),
+          desc: tr('When borrowers submit Aadhaar photos and signed thumb-stamped xerox copies, they will appear here for verification and locking.', 'రుణగ్రహీతలు ఆధార్ ఫోటో మరియు సంతకం జిరాక్స్ అప్‌లోడ్ చేసినప్పుడు ఇక్కడ కనిపిస్తాయి.')
+        })}
+      </div>
+    </div>
+
+    <!-- Payment Verification & Credit Agent -->
+    ${(() => {
+      const runs = Array.isArray(S.agentRuns) ? S.agentRuns : [];
+      const lastRun = runs.length ? runs[runs.length - 1] : null;
+      const flaggedProofs = P.filter(p => p.agentFlag && p.status === 'pending');
+      return `<div class="card" style="border-top:3px solid var(--brass)">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <div>
+            <div style="font-size:11px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;color:var(--brass)">${tr('AUTOMATED VERIFICATION & CREDIT AGENT','ఆటోమేటెడ్ పేమెంట్ ఏజెంట్')}</div>
+            <h3 style="margin:2px 0 4px">${tr('Verify Payment Proofs, Credit Accounts & Share Receipts','చెల్లింపు రుజువుల ధృవీకరణ, ఖాతా జమ & రసీదు షేరింగ్')}</h3>
+          </div>
+          <span class="chip ${pendingProofs.length ? 'warn' : 'ok'}">${pendingProofs.length} ${tr('Pending Proofs','పెండింగ్')}</span>
+        </div>
+        <p class="mute" style="font-size:12.5px;margin:4px 0 10px">${tr('Audits every submitted 12-digit UTR & amount, reconciles accepted receipts missing credits, credits borrower khatas, emails official receipts, and compiles today\'s 7:00 PM IST Evening Report.', 'ప్రతి 12-అంకెల UTR & మొత్తాన్ని తనిఖీ చేసి ఖాతాలో జమ చేస్తుంది, అధికారిక రసీదు ఈమెయిల్ చేస్తుంది మరియు సాయంత్రం 7:00 గం. రిపోర్ట్ తయారు చేస్తుంది.')}</p>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <button class="gold" id="agent_run_btn" onclick="runPaymentAgentNow(false)">${tr('Verify & Credit Pending Proofs + Sync Receipts ✓','రుజువులు ధృవీకరించి జమ & రసీదులు పంపు ✓')}</button>
+          <button class="ghost" onclick="runPaymentAgentNow(true)">${tr('Dry-Run Audit Check','డ్రై-రన్ తనిఖీ')}</button>
+          <button class="ghost" onclick="sendEveningReportNow(false)">${tr('Email Today\'s Evening Report →','ఈరోజు సాయంత్రం రిపోర్ట్ పంపు →')}</button>
+        </div>
+        ${flaggedProofs.length ? `<div style="margin-top:10px;padding:8px 10px;border-radius:6px;background:var(--warn-bg);border:1px solid var(--warn-border);font-size:12px"><b>${tr('Flagged for Manual Review','మాన్యువల్ తనిఖీ అవసరం')}:</b> ${flaggedProofs.map(fp => esc(nm(mem(fp.mid))) + ' (' + inr(fp.amt) + ': ' + esc(fp.agentFlag) + ')').join(' · ')}</div>` : ''}
+        ${lastRun ? `<div class="mute" style="margin-top:8px;font-size:11.5px">${tr('Last Agent Run','చివరి ఏజెంట్ రన్')}: ${esc(new Date(lastRun.ts).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}))} · ${lastRun.verifiedCount || 0} verified · ${lastRun.reconciledCount || 0} reconciled · ${lastRun.flaggedCount || 0} flagged · Total ${inr(lastRun.totalCredited || 0)}</div>` : ''}
+      </div>`;
+    })()}
+
+    <!-- Payment Proofs Section -->
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <h3 style="margin:0">${tr('Payment Proofs (UPI / Bank Screenshots)','చెల్లింపు రుజువులు (UPI స్క్రీన్‌షాట్లు)')}</h3>
+        ${pendingProofs.length > 0 ? `<span class="chip warn">${pendingProofs.length} ${tr('Pending','పెండింగ్')}</span>` : `<span class="chip ok">${tr('All Proofs Cleared','అన్నీ క్లియర్ అయ్యాయి')} ✓</span>`}
+      </div>
+
+      <div style="margin-top:14px">
+        ${P.map(p=>`<div class="item">
+          <div>
+            <b>${esc(nm(mem(p.mid)))}</b> · ${inr(p.amt)} ${p.noUtrMode ? `<span class="chip warn" style="font-size:10px">${tr('ZERO-UTR DIRECT UPI · CHECK BANK SMS','UTR లేని డైరెక్ట్ UPI · బ్యాంకు SMS చూడండి')}</span>` : `· ${esc(p.utr || '-')}`} ${p.gatewayApp?`<span class="chip ok" style="font-size:10px">${esc(p.gatewayApp)} · GangayaPay</span>`:''} ${p.submissionReceiptNo?`<span class="chip" style="font-size:10px">#${esc(p.submissionReceiptNo)}</span>`:''} ${p.receiptId ? `<span class="chip ok" style="font-size:10px">#${esc(p.receiptId)}</span>` : ''}
+            <div class="mute">${p.d}${p.gatewayOrderId?' · Order: '+esc(p.gatewayOrderId):''} · ${p.status==='verified'?`<span style="color:var(--ok);font-weight:700">✓ ${tr('Verified','ధృవీకరించబడింది')}</span>`:p.status==='rejected'?`<span style="color:var(--bad);font-weight:700">✕ ${tr('Rejected','తిరస్కరించబడింది')}</span>`:tr('Awaiting Bank Check','బ్యాంకు నిర్ధారణ కోసం వేచి ఉంది')}${p.agentFlag && p.status==='pending' ? ` · <span style="color:var(--warn)">Flag: ${esc(p.agentFlag)}</span>` : ''}</div>
+          </div>
+          <div class="row">
+            ${(p.img || p.hasImg) ? `<button class="ghost" onclick="viewP('${p.id}')">${tr('View proof','రుజువు చూడండి')}</button>` : ''}
+            ${p.status==='pending' ? (
+              p.gatewayOrderId
+                ? `<button class="gold" onclick="confirmGatewayOrderAdmin('${esc(p.gatewayOrderId)}','${p.id}')">${tr('Confirm Received in Bank ✓','బ్యాంకులో జమ అయినట్లు నిర్ధారించు ✓')}</button><button class="bad" onclick="rejectGatewayOrderAdmin('${esc(p.gatewayOrderId)}','${p.id}')">${tr('Not Received','రాలేదు')}</button>`
+                : `<button class="gold" onclick="appP('${p.id}')">${tr('Verify & credit','ధృవీకరించి జమ చేయి')}</button><button class="bad" onclick="rejPM('${p.id}')">${tr('Reject','తిరస్కరించు')}</button>`
+            ) : ''}
+          </div>
+        </div>`).join('')||emptyStateHtml({
+          compact: true,
+          tag: tr('NO PROOFS PENDING', 'రుజువులు లేవు'),
+          title: tr('No payment proofs or bank confirmations pending', 'ఇంకా చెల్లింపు రుజువులు లేదా నిర్ధారణలు లేవు'),
+          desc: tr('Zero-UTR GangayaPay confirmation requests and UPI proofs will show up here for 1-tap Admin verification.', 'రుణగ్రహీతలు చెల్లించిన తర్వాత పంపే నిర్ధారణ అభ్యర్థనలు ఇక్కడ కనిపిస్తాయి.')
+        })}
+      </div>
+    </div>
+
+    <!-- Full Customer KYC & Identity Directory -->
+    <div class="card" style="margin-top:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+        <div>
+          <h3 style="margin:0">${tr('Customer KYC & Personal Details Directory','కస్టమర్ KYC & పూర్తి వివరాల డైరెక్టరీ')}</h3>
+          <p class="mute" style="margin:2px 0 0;font-size:12.5px">${tr('Inspect any customer\'s DOB, address, occupation, Aadhaar reference, and uploaded KYC photos.','ప్రతి కస్టమర్ యొక్క పుట్టిన తేదీ (DOB), చిరునామా, ఆధార్ నం. మరియు KYC పత్రాలను ఇక్కడ చూడండి.')}</p>
+        </div>
+        <span class="chip">${active().length} ${tr('Members','సభ్యులు')}</span>
+      </div>
+      ${active().map(m => {
+        const k = (S.kyc || {})[m.id];
+        const kOk = Boolean(k && k.status === 'verified' && !k.redo);
+        const kSub = Boolean(k && k.status === 'submitted' && !k.redo);
+        return `<div class="item" style="flex-wrap:wrap;gap:8px">
+          <div>
+            <b>${esc(nm(m))}</b> · ${esc(m.phone)} · <span class="mute">${esc(vl(vil(m.vid)))}</span>
+            <span class="chip ${kOk?'ok':kSub?'warn':''}" style="font-size:10px">${kOk ? 'KYC Verified ✓' : kSub ? 'KYC Submitted' : tr('Profile Only','ప్రొఫైల్ మాత్రమే')}</span>
+            <div class="mute" style="font-size:12px;margin-top:2px"><b>DOB:</b> ${esc(m.dob || '-')} · <b>${tr('Email','ఈమెయిల్')}:</b> ${esc(m.email || '-')} · <b>${tr('Occ','వృత్తి')}:</b> ${esc(m.occupation || '-')} · <b>Aadhaar:</b> XXXX-${esc((k && k.aadhaar) || m.aadhaarLast4 || 'XXXX')}</div>
+          </div>
+          <div class="row">
+            <button class="gold" onclick="viewCustomerDetailsM('${m.id}')">${tr('Customer Details','కస్టమర్ వివరాలు')}</button>
+            <button class="ghost" onclick="kycM('${m.id}')">${tr('KYC / Docs','KYC / డాక్స్')}</button>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>
+  `;
+}
+async function appP(id){if(!takeActionLock('pf_'+id))return;const p=S.proofs.find(x=>x.id===id),m=p?mem(p.mid):null;if(!p||p.status!=='pending')return;
+if(p.gatewayOrderId){return confirmGatewayOrderAdmin(p.gatewayOrderId,p.id);}
+if(_nativeFetch||typeof fetch==='function'){
+  try{
+    const errChk=m?chk(m,p.amt,p.utr):'Unknown member';
+    if(errChk)return toast(errChk);
+    const rcptNo='RCPT'+String(Date.now()).slice(-6);
+    const res=await safeFetch('/api/db',{method:'POST',credentials:'same-origin',headers:getStaffHeaders({'Content-Type':'application/json'}),body:JSON.stringify(Object.assign({action:'record_payment',mid:p.mid,amt:Number(p.amt),mode:'upi',utr:p.utr||'',proofId:p.id,by:'Client',receiptId:rcptNo,sendEmail:true},getApiAuthPayload()))});
+    const out=res?await res.json().catch(()=>null):null;
+    if(!res||!res.ok||!out||!out.ok)return toast((out&&out.error)||tr('Server sync failed — proof NOT approved','సర్వర్ సింక్ విఫలమైంది — మళ్లీ ప్రయత్నించండి'));
+    if(!S.txns.some(x=>x&&x.id===out.txn.id))S.txns.push(out.txn);
+    if(!S.rcpts.some(x=>x&&x.id===out.rcpt.id))S.rcpts.push(out.rcpt);
+    const now=Date.now();p.status='verified';p.updatedAt=now;p.ts=Math.max(p.ts||0,now);p.receiptId=out.rcpt.id;
+    note(p.mid,`UPI payment of Rs. ${p.amt} verified & credited. Receipt #${out.rcpt.id}.`,`మీ ${inr(p.amt)} UPI చెల్లింపు ధృవీకరించబడి జమ చేయబడింది. రసీదు #${out.rcpt.id}.`);
+    try{localStorage.setItem('g_db',JSON.stringify(S))}catch(ex){}
+    chime();toast(tr('Payment synced to DB & receipt emailed ✓','చెల్లింపు డేటాబేస్‌లో జమ & రసీదు పంపబడింది ✓'));draw();return;
+  }catch(e){return toast(tr('Network error — proof NOT approved','నెట్‌వర్క్ లోపం — మళ్లీ ప్రయత్నించండి'));}
+}
+const e=rec(p.mid,p.amt,'upi',p.utr,'Client',{skipReceiptEmail:true});if(e)return toast(e);
+const now=Date.now();p.status='verified';p.updatedAt=now;p.ts=Math.max(p.ts||0,now);const rId=(typeof window!=='undefined'&&window.__lastRcptId)||'';if(rId)p.receiptId=rId;note(p.mid,`UPI payment of Rs. ${p.amt} verified & credited. Receipt #${rId||'ISSUED'}.`,`మీ ${inr(p.amt)} UPI చెల్లింపు ధృవీకరించబడి జమ చేయబడింది. రసీదు #${rId||'ISSUED'}.`);save({immediate:true,onSuccess:()=>notifyCustomerByEmail(p.mid,{badge:rId?`OFFICIAL RECEIPT #${rId} ✓`:'OFFICIAL RECEIPT ✓',title:`Payment Receipt${rId?' #'+rId:''} · ${inr(p.amt)} Verified & Credited`,subject:`[Gangaya Finance] Payment Receipt${rId?' #'+rId:''} (${inr(p.amt)})`,ctaLabel:rId?tr('Verify Official Receipt','అధికారిక రసీదు చూడండి'):tr('Open My Khata','నా ఖాతా తెరవండి'),ctaUrl:rId?`https://gangaya-money-lending.vercel.app/#vr-${rId}`:'https://gangaya-money-lending.vercel.app/',pairs:[['Receipt No',rId||'-'],['Borrower',m?m.name:'Borrower'],['Amount Credited',inr(p.amt)],['Payment Mode','UPI'],['Remaining Balance',m?inr(due(m)):'-'],['Date (IST)',ist()]]})});chime();toast(tr('Payment verified & credited','చెల్లింపు ధృవీకరించబడి లెడ్జర్‌లో జమ అయింది'));draw()}
+const rejPM=id=>openM(`<h3>${tr('Reject proof','రుజువు తిరస్కరణ')}</h3><label for="rr">${tr('Reason (required)','కారణం (తప్పనిసరి)')}</label><input id="rr"><div class="err" id="pe"></div><div class="row" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button><button class="bad" onclick="rejP('${id}')">${tr('Reject','తిరస్కరించు')}</button></div>`);
+function rejP(id){if(!takeActionLock('pf_'+id))return;const r=$('#rr').value.trim();if(!r)return $('#pe').textContent=tr('Enter a reason','కారణం నమోదు చేయండి');const p=S.proofs.find(x=>x.id===id);if(!p||p.status!=='pending')return;const now=Date.now();p.status='rejected';p.reason=r;p.updatedAt=now;p.ts=Math.max(p.ts||0,now);note(p.mid,`UPI proof (${inr(p.amt)}, UTR ${p.utr}) rejected: ${r}`,`UPI చెల్లింపు రుజువు (${inr(p.amt)}, UTR ${p.utr}) తిరస్కరించబడింది: ${r}`);save({immediate:true});notifyCustomerByEmail(p.mid,{badge:'PAYMENT PROOF RETURNED',title:`Payment Proof (${inr(p.amt)}) Returned`,subject:`[Gangaya Finance] Payment Proof Update`,pairs:[['Amount',inr(p.amt)],['UTR',p.utr||'-'],['Reason',r]]});closeM();toast(tr('Proof rejected','రుజువు తిరస్కరించబడింది'));draw()}
+
+/* New loans */
+const loanErr=(m,a,r,i)=>{a=Number(a);r=Number(r);i=Number(i);if(!m)return 'Select a member';if(!Number.isInteger(a)||a<=0)return tr('Principal must be above ₹0','అసలు ₹0 కంటే ఎక్కువ ఉండాలి');if(!Number.isInteger(r)||r<a)return tr('Repayable must be at least the principal','చెల్లించాల్సినది అసలు కంటే తక్కువ ఉండకూడదు');if(!Number.isInteger(i)||i<=0||i>r)return tr('Installment must be between ₹1 and the repayable amount','వాయిదా ₹1 మరియు చెల్లించాల్సిన మొత్తం మధ్య ఉండాలి');return null};
+function mkLoan(mid,a,r,i,by){const m=mem(mid),e=loanErr(m,a,r,i);if(e)return e;S.txns.push({id:uid(),mid,type:'loan',amt:Number(a),repay:Number(r),inst:Number(i),d:ist(),ts:Date.now(),by,sent:false});save();return null}
+function vNl(){const adm=U.role==='a',APPS=dedupeApplicationsClient(S.applications||[]).slice().reverse();
+const P = S.reqs.slice().sort((a, b) => {
+  const aPend = a && (a.status === 'pending' || a.status === 'waiting') ? 1 : 0;
+  const bPend = b && (b.status === 'pending' || b.status === 'waiting') ? 1 : 0;
+  if (aPend !== bPend) return bPend - aPend;
+  const aUrg = a && (a.isUrgent || a.kind === 'urgency') ? 1 : 0;
+  const bUrg = b && (b.isUrgent || b.kind === 'urgency') ? 1 : 0;
+  if (aPend && aUrg !== bUrg) return bUrg - aUrg;
+  return (b.ts || 0) - (a.ts || 0);
+});
+const appsCard = adm ? `<div class="card" style="margin-bottom:14px;border-top:3px solid var(--ok)"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px"><h3 style="margin:0">${tr('Customer Applications & Email Onboarding','కస్టమర్ దరఖాస్తులు & ఈమెయిల్ నమోదు')}</h3><span class="chip ${APPS.some(a=>a.status==='pending')?'warn':'ok'}">${APPS.filter(a=>a.status==='pending').length} ${tr('Pending','పెండింగ్')}</span></div>${APPS.length ? APPS.map(app => `<div class="item" style="flex-wrap:wrap;gap:10px"><div><b>${esc(app.name)}</b> · ${esc(app.phone)} · <span class="chip" style="font-size:11px">${esc(app.email||'-')}</span> <span class="chip ${app.status==='approved'||app.status==='completed'?'ok':app.status==='rejected'?'bad-t':'warn'}" style="font-size:11px">${esc((app.status||'pending').toUpperCase())}</span><div class="mute" style="margin-top:3px">${esc(vl(vil(app.vid)))} · ${esc(app.occupation||'-')} ${app.amt?`· <b>${inr(app.amt)}</b> (${app.weeks||20} wks)`:''}</div><div class="mute" style="font-size:11.5px">${esc(app.address||'')} ${app.aadhaar?`· Aadhaar: XXXX-${esc(app.aadhaar)}`:''}</div></div>${app.status==='pending'?`<div class="row"><button class="gold" onclick="approveApplicationLocal('${app.id}')">${tr('Approve ✓','ఆమోదించు ✓')}</button><button class="bad" onclick="rejectApplicationLocal('${app.id}')">${tr('Decline','తిరస్కరించు')}</button></div>`:''}</div>`).join('') : `<p class="mute">${tr('No new customer applications submitted yet.','ఇంకా కొత్త దరఖాస్తులు రాలేదు.')}</p>`}</div>` : '';
+return appsCard + `<div class="card"><h3>${adm?tr('Disburse a loan','రుణం మంజూరు చేయండి'):tr('Request a loan','రుణం అభ్యర్థించండి')}</h3><div class="row"><div class="grow"><label for="lm">${tr('Member','సభ్యుడు')}</label><select id="lm">${active().map(m=>{const k=S.kyc&&S.kyc[m.id];const kTag=k&&k.status==='verified'?' [Docs Locked ✓]':k&&k.status==='submitted'?' [Verify Pending]':'';return `<option value="${m.id}">${esc(nm(m))} · ${esc(vl(vil(m.vid)))}${kTag}</option>`;}).join('')}</select></div><div class="grow"><label for="la">${tr('Principal','అసలు')}</label><input id="la" type="number" data-live="1" oninput="calcNewLoanPreview(this.value)"></div><div class="grow"><label for="lr">${tr('Repayable','చెల్లించాల్సినది')}</label><input id="lr" type="number" data-live="1" oninput="this.dataset.auto='0'"></div><div class="grow"><label for="li">${tr('Installment','వాయిదా')}</label><input id="li" type="number" data-live="1" oninput="this.dataset.auto='0'"></div></div><div class="err" id="le"></div><div class="row"><button class="gold" onclick="${adm?'disb()':'reqL()'}">${adm?tr('Disburse','మంజూరు'):tr('Submit request','అభ్యర్థన పంపు')}</button><button class="ghost" onclick="openUrgencyLoanM($('#lm')?.value||'')">${tr('Quarterly Urgency Loan (With Proofs)','త్రైమాసిక అత్యవసర రుణం')}</button></div></div>
+<div class="card"><h3>${tr('Approval queue','ఆమోద క్యూ')}</h3>${P.map(p => {
+  const m = mem(p.mid);
+  if (!m) return '';
+  const timeLabel = p.ts ? timeAgo(p.ts) : (p.d || '');
+  const isPending = (p.status === 'pending' || p.status === 'waiting');
+  const isWaiting = p.status === 'waiting';
+  const isActionable = isPending || isWaiting;
+  const kycOk = S.kyc && S.kyc[p.mid] && S.kyc[p.mid].status === 'verified';
+  const isUrg = Boolean(p.isUrgent || p.kind === 'urgency');
+  const urg = (p.urgency && typeof p.urgency === 'object') ? p.urgency : null;
+  const uCatObj = urg && URGENCY_CATS[urg.category];
+  const uCatLbl = uCatObj ? tr(uCatObj.en, uCatObj.te) : (urg ? esc(urg.category) : '');
+
+  return `
+    <div class="item" style="flex-wrap:wrap;gap:10px;padding:12px 14px;border-radius:8px;margin-bottom:8px;background:${isUrg && isPending ? 'rgba(229,9,20,0.12)' : isWaiting ? 'rgba(70,211,105,0.06)' : isPending ? 'rgba(229,9,20,0.07)' : 'transparent'};border:${isUrg ? '1.5px solid #E50914' : ('1px solid ' + (isWaiting ? 'var(--ok-border)' : isPending ? 'var(--brass)' : 'var(--line)'))}">
+      <div style="flex:1;min-width:240px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          ${isUrg ? `<span class="chip bad-t" style="font-size:10px;padding:2px 7px;font-weight:800">URGENT · ${esc(p.quarterKey || 'QUARTERLY')}</span>` : ''}
+          <b>${esc(nm(m))}</b>
+          <span class="mute">· ${esc(m.phone)} · ${esc(vl(vil(m.vid)))}</span>
+          ${kycOk ? `<span class="chip ok" style="font-size:10px;padding:2px 6px">KYC ✓</span>` : `<span class="chip warn" style="font-size:10px;padding:2px 6px">KYC Pending</span>`}
+          ${isWaiting ? `<span class="chip ok" style="font-size:10px;padding:2px 6px;background:rgba(34,197,94,0.15);color:#16a34a;border:1px solid rgba(34,197,94,0.4)">${tr('Waiting till: ','వేచి ఉండే తేదీ: ')}${esc(p.waitTill || '')}</span>` : (isPending ? `<span class="chip warn" style="font-size:10px;padding:2px 6px">${tr('Waiting for Admin','అడ్మిన్ కోసం వేచి ఉంది')}</span>` : '')}
+        </div>
+        <div style="margin-top:4px;font-size:14px">
+          <b>${inr(p.amt)}</b>
+          ${p.repay ? ` · <span class="mute">${tr('Repayable: ','చెల్లించాల్సినది: ')}</span><b>${inr(p.repay)}</b>` : ''}
+          ${p.inst ? ` · <span class="mute">${tr('Installment: ','వాయిదా: ')}</span><b>${inr(p.inst)}/wk</b>` : ''}
+        </div>
+        ${isUrg && urg ? `
+          <div style="margin-top:6px;padding:8px 10px;border-radius:6px;background:var(--well);border:1px solid var(--line);font-size:12px;line-height:1.5">
+            <div><b style="color:var(--brass)">${esc(uCatLbl)}</b> · ${tr('Authority','సంస్థ')}: <b>${esc(urg.issuer||'-')}</b> · ${tr('Ref #','బిల్ నం.')}: <b>${esc(urg.docRef||'-')}</b></div>
+            <div class="mute">${tr('Incident','సంఘటన')}: ${esc(urg.incidentDate||'-')} · ${tr('Need by','అవసరం తేదీ')}: <b style="color:var(--ink)">${esc(urg.neededBy||'-')}</b> · ${tr('Contact','సంప్రదింపు')}: ${esc(urg.contactName||'-')} (${esc(urg.contactPhone||'-')})</div>
+            <div style="margin-top:3px">${esc(urg.reason||'')}</div>
+          </div>
+        ` : ''}
+        ${isWaiting ? `
+          <div style="font-size:11px;color:var(--brass);font-weight:600;margin-top:3px">
+            · ${tr('Arranging funds to disburse on: ','నిధులు సర్దుబాటు చేసి మంజూరు చేయబోవు తేదీ: ')}<b>${esc(p.waitTill || '')}</b>${p.waitNote ? ' (' + esc(p.waitNote) + ')' : ''}
+          </div>
+        ` : ''}
+        <div class="mute" style="font-size:11px;margin-top:4px">
+          ${p.by ? tr('Requested by: ','కోరినవారు: ') + esc(p.by) : ''}
+          ${timeLabel ? ` · ${esc(timeLabel)}` : ''}
+          ${p.reason ? ` · <span style="color:var(--bad)">${esc(p.reason)}</span>` : ''}
+        </div>
+      </div>
+      <div class="row">
+        ${isUrg ? `<button class="ghost" onclick="viewUrgencyProof('${p.id}')">${tr('Inspect Proofs','రుజువులు చూడు')}</button>` : ''}
+        ${isActionable && adm ? `
+          <button class="gold" onclick="apvM('${p.id}')">${isWaiting ? tr('Disburse Now','ఇప్పుడే మంజూరు') : tr('Approve & Disburse','ఆమోదించు & మంజూరు')}</button>
+          <button class="ghost" onclick="waitM('${p.id}')" style="border-color:var(--brass);color:var(--brass)">${isWaiting ? tr('Change Date','తేదీ మార్చు') : tr('Wait till Date','తేదీ నిర్ణయించు')}</button>
+          <button class="ghost" onclick="rejLM('${p.id}')">${tr('Reject','తిరస్కరించు')}</button>
+        ` : sc(p.status)}
+      </div>
+    </div>
+  `;
+}).join('')||emptyStateHtml({
+  compact: true,
+  tag: tr('QUEUE CLEAR', 'అభ్యర్థనలు లేవు'),
+  title: tr('No loan requests in approval queue', 'ఆమోదం కోసం రుణ అభ్యర్థనలు లేవు'),
+  desc: tr('Collector-submitted loan requests and scheduled fund disbursement items will appear here.', 'కలెక్టర్ పంపిన రుణ అభ్యర్థనలు మరియు మంజూరు తేదీ వివరాలు ఇక్కడ కనిపిస్తాయి.')
+})}</div>`}
+const lf=()=>[$('#lm').value,+$('#la').value,+$('#lr').value,+$('#li').value];
+function calcNewLoanPreview(v){const a=Number(v);const rEl=$('#lr'),iEl=$('#li');if(a>0){const r=Math.round(a*1.2),i=Math.max(1,Math.round(r/20));if(rEl&&(!rEl.value||rEl.dataset.auto==='1')){rEl.value=r;rEl.dataset.auto='1';}if(iEl&&(!iEl.value||iEl.dataset.auto==='1')){iEl.value=i;iEl.dataset.auto='1';}}else{if(rEl&&rEl.dataset.auto==='1')rEl.value='';if(iEl&&iEl.dataset.auto==='1')iEl.value='';}}
+function disb(){let[m,a,r,i]=lf();if(a>0&&(!r||r<=0))r=Math.round(a*1.2);if(r>0&&(!i||i<=0))i=Math.max(1,Math.round(r/20));const e=mkLoan(m,a,r,i,'Admin');if(e)return $('#le').textContent=e;toast(tr('Loan disbursed','రుణం మంజూరైంది'));draw()}
+function reqL(){
+  let[m,a,r,i]=lf();
+  if(a>0&&(!r||r<=0))r=Math.round(a*1.2);
+  if(r>0&&(!i||i<=0))i=Math.max(1,Math.round(r/20));
+  const e=loanErr(mem(m),a,r,i);
+  if(e)return $('#le').textContent=e;
+  const reqItem = {id:uid(),mid:m,amt:a,repay:r,inst:i,by:'Collector',status:'pending',d:ist(),ts:Date.now()};
+  S.reqs.push(reqItem);
+  syncAndNotifyAdmin('loan_request', reqItem);
+  toast(tr('Request sent to Admin','అడ్మిన్‌కు అభ్యర్థన పంపబడింది'));
+  draw();
+}
+
+function getSuggestedDisburseDate(baseDateStr, addDays) {
+  const d = new Date(baseDateStr || Date.now());
+  d.setDate(d.getDate() + (addDays || 3));
+  return d.toISOString().slice(0, 10);
+}
+
+function waitM(id) {
+  const p = S.reqs.find(x => x.id === id);
+  if (!p) return;
+  const m = mem(p.mid);
+  const v = m ? vil(m.vid) : null;
+  const today = ist();
+  const defDate = p.waitTill || getSuggestedDisburseDate(today, 3);
+  const currentNote = p.waitNote || tr('Arranging funds / Collection day disbursement', 'నగదు సర్దుబాటు చేస్తున్నారు / కలెక్షన్ రోజున మంజూరు');
+
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+      <h3 style="margin:0">${tr('Wait Till Date to Approve (Adjust Money)', 'నిధుల సర్దుబాటు కోసం తేదీ నిర్ణయించండి')}</h3>
+      <p class="mute" style="margin:4px 0 0">${esc(nm(m))} · ${esc(m.phone)} ${v ? '· ' + esc(vl(v)) + ' (' + day(v.day) + ')' : ''}</p>
+    </div>
+
+    <div style="background:rgba(245,158,11,0.06);border-left:3px solid var(--brass);padding:10px 12px;border-radius:4px;margin-bottom:14px;font-size:13px;line-height:1.4">
+      ${tr('Set a target date when sufficient cash/funds will be arranged to disburse this loan. The borrower and collector will be informed of this scheduled date.', 'ఈ రుణం మంజూరు చేయడానికి నగదు/నిధులు సర్దుబాటు అయ్యే తేదీని ఎంచుకోండి. రుణగ్రహీతకు ఈ సమాచారం తెలియజేయబడుతుంది.')}
+    </div>
+
+    <div class="row">
+      <div class="grow">
+        <label><b>${tr('Requested Principal', 'అభ్యర్థించిన అసలు')}</b></label>
+        <div class="amt" style="font-size:22px;color:var(--brass);margin-top:2px">${inr(p.amt)}</div>
+      </div>
+      <div class="grow">
+        <label><b>${tr('Est. Repayable', 'అంచనా మొత్తం')}</b></label>
+        <div style="font-size:18px;font-weight:700;margin-top:4px">${inr(p.repay || Math.round(p.amt * 1.2))}</div>
+      </div>
+    </div>
+
+    <label for="wtd" style="margin-top:14px"><b>${tr('Target Disbursal Date (Wait Till)', 'మంజూరు చేయబోవు తేదీ (వేచి ఉండే తేదీ)')}</b></label>
+    <input id="wtd" type="date" min="${today}" value="${defDate}">
+
+    <label for="wtn" style="margin-top:12px"><b>${tr('Note for Borrower & Records', 'గమనిక / కారణం (నిధుల సర్దుబాటు)')}</b></label>
+    <input id="wtn" type="text" maxlength="150" value="${esc(currentNote)}" placeholder="e.g. Arranging cash by Wednesday collection day">
+
+    <div class="err" id="wte"></div>
+
+    <div class="row" style="margin-top:18px">
+      <button class="ghost" onclick="closeM()">${tr('Cancel', 'రద్దు')}</button>
+      <button class="gold grow" onclick="saveWaitDate('${id}')">${tr('Set Waiting Date & Notify', 'తేదీ ఖరారు చేయండి')}</button>
+    </div>
+  `);
+}
+
+function saveWaitDate(id) {
+  const p = S.reqs.find(x => x.id === id);
+  if (!p) return;
+  const dInput = $('#wtd').value;
+  const nInput = $('#wtn').value.trim();
+  if (!dInput) {
+    $('#wte').textContent = tr('Please select a valid target date', 'దయచేసి సరైన తేదీని ఎంచుకోండి');
+    return;
+  }
+  p.status = 'waiting';
+  p.waitTill = dInput;
+  p.waitNote = nInput;
+  p.waitSetAt = Date.now();
+  p.ts = Date.now();
+
+  const noteMsgEn = 'Your loan request of ' + inr(p.amt) + ' is scheduled for disbursal on ' + dInput + ' (arranging funds).';
+  const noteMsgTe = 'మీ ' + inr(p.amt) + ' రుణ అభ్యర్థన ' + dInput + ' తేదీన మంజూరు చేయడానికి షెడ్యూల్ చేయబడింది (నిధుల సర్దుబాటు జరుగుతోంది).';
+  note(p.mid, noteMsgEn, noteMsgTe);
+
+  save();
+  closeM();
+  toast(tr('Loan scheduled for disbursal on ' + dInput, dInput + ' తేదీన మంజూరు కోసం షెడ్యూల్ చేయబడింది'));
+  draw();
+}
+
+function apvM(id) {
+  const p = S.reqs.find(x => x.id === id);
+  if (!p) return;
+  const m = mem(p.mid);
+  const currentReqAmt = p.amt;
+  const defaultRepay = p.repay || Math.round(currentReqAmt * 1.2);
+  const defaultInst = p.inst || Math.max(1, Math.round(defaultRepay / 20));
+
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+      <h3 style="margin:0">${tr('Approve & Disburse Loan', 'రుణం ఆమోదించి మంజూరు చేయండి')}</h3>
+      <p class="mute" style="margin:4px 0 0">${esc(nm(m))} · ${esc(m.phone)} · ${esc(vl(vil(m.vid)))}</p>
+    </div>
+
+    <label for="aa"><b>${tr('Principal Amount Disbursed (₹)', 'మంజూరు చేసే అసలు మొత్తం (₹)')}</b></label>
+    <input id="aa" type="number" min="1" value="${currentReqAmt}" oninput="calcRepayPreview(this.value)">
+
+    <label for="ar" style="margin-top:12px"><b>${tr('Total Repayable Amount (₹)', 'మొత్తం చెల్లించాల్సినది (₹)')}</b></label>
+    <input id="ar" type="number" min="1" value="${defaultRepay}">
+
+    <label for="ai" style="margin-top:12px"><b>${tr('Weekly Installment (₹)', 'వారపు వాయిదా (₹)')}</b></label>
+    <input id="ai" type="number" min="1" value="${defaultInst}">
+
+    <div class="err" id="pe"></div>
+
+    <div class="row" style="margin-top:16px">
+      <button class="ghost" onclick="closeM()">${tr('Cancel', 'రద్దు')}</button>
+      <button class="ghost" onclick="closeM();waitM('${id}')" style="border-color:var(--brass);color:var(--brass)">${tr('Wait till Date (Adjust Money)', 'తేదీ నిర్ణయించండి (సర్దుబాటు)')}</button>
+      <button class="gold grow" onclick="apv('${id}')">${tr('Approve & Disburse Loan', 'ఆమోదించి మంజూరు చేయండి')}</button>
+    </div>
+  `);
+}
+
+function calcRepayPreview(amtVal) {
+  const a = Number(amtVal);
+  if (a > 0) {
+    const repay = Math.round(a * 1.2);
+    const inst = Math.max(1, Math.round(repay / 20));
+    const rInput = $('#ar');
+    const iInput = $('#ai');
+    if (rInput) rInput.value = repay;
+    if (iInput) iInput.value = inst;
+  }
+}
+
+function apv(id) {
+  if (!takeActionLock('req_' + id)) return;
+  const p = S.reqs.find(x => x.id === id);
+  if (!p || (p.status !== 'pending' && p.status !== 'waiting')) return;
+  const newAmt = Number($('#aa').value);
+  const newRepay = Number($('#ar').value);
+  const newInst = Number($('#ai').value);
+
+  const e = mkLoan(p.mid, newAmt, newRepay, newInst, 'Admin');
+  if (e) return $('#pe').textContent = e;
+
+  const now = Date.now();
+  p.amt = newAmt;
+  p.repay = newRepay;
+  p.inst = newInst;
+  p.status = 'approved';
+  p.updatedAt = now;
+  p.ts = Math.max(p.ts || 0, now);
+  note(p.mid, `Your loan of ${inr(newAmt)} is approved and disbursed.`, `మీ ${inr(newAmt)} రుణం ఆమోదించబడి మంజూరైంది.`);
+  save({ immediate: true });
+  notifyCustomerByEmail(p.mid, { badge: 'LOAN DISBURSED ✓', title: `Loan of ${inr(newAmt)} Approved & Disbursed`, subject: `[Gangaya Finance] Loan Disbursed (${inr(newAmt)})`, pairs: [['Principal', inr(newAmt)], ['Total Repayable', inr(newRepay)], ['Weekly Installment', inr(newInst)], ['Status', 'Disbursed ✓']] });
+  closeM();
+  chime();
+  toast(tr('Loan approved and disbursed!', 'రుణం ఆమోదించబడి మంజూరైంది!'));
+  draw();
+}
+
+function editLoanM(mid) {
+  const m = mem(mid);
+  if (!m) return;
+  const loanTxns = S.txns.filter(t => t.mid === mid && t.type === 'loan');
+  const activeTxn = loanTxns[loanTxns.length - 1];
+  if (!activeTxn) return toast(tr('No loan found for this member', 'ఈ సభ్యుడికి రుణం లేదు'));
+
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+      <h3 style="margin:0">${tr('Edit Active Loan Terms', 'రుణ వివరాలు సవరించండి')}</h3>
+      <p class="mute" style="margin:4px 0 0">${esc(nm(m))} · Khata #${esc(m.id.toUpperCase())}</p>
+    </div>
+
+    <label for="ela"><b>${tr('Principal Disbursed (₹)', 'ఇచ్చిన అసలు (₹)')}</b></label>
+    <input id="ela" type="number" min="1" value="${activeTxn.amt}">
+
+    <label for="elr" style="margin-top:12px"><b>${tr('Total Repayable (₹)', 'మొత్తం చెల్లించాల్సినది (₹)')}</b></label>
+    <input id="elr" type="number" min="1" value="${activeTxn.repay}">
+
+    <label for="eli" style="margin-top:12px"><b>${tr('Weekly Installment (₹)', 'వారపు వాయిదా (₹)')}</b></label>
+    <input id="eli" type="number" min="1" value="${activeTxn.inst}">
+
+    <div class="err" id="ele"></div>
+
+    <div class="row" style="margin-top:16px">
+      <button class="ghost" onclick="closeM()">${tr('Cancel', 'రద్దు')}</button>
+      <button class="gold grow" onclick="saveEditLoan('${activeTxn.id}', '${mid}')">${tr('Update Loan', 'రుణం అప్‌డేట్ చేయండి')}</button>
+    </div>
+  `);
+}
+
+function saveEditLoan(tid, mid) {
+  const t = S.txns.find(x => x.id === tid);
+  const m = mem(mid);
+  if (!t || !m) return;
+
+  const a = Number($('#ela').value);
+  const r = Number($('#elr').value);
+  const i = Number($('#eli').value);
+
+  const e = loanErr(m, a, r, i);
+  if (e) return $('#ele').textContent = e;
+
+  t.amt = a;
+  t.repay = r;
+  t.inst = i;
+  save();
+  closeM();
+  toast(tr('Loan terms updated successfully!', 'రుణ వివరాలు విజయవంతంగా అప్‌డేట్ అయ్యాయి!'));
+  draw();
+}
+const rejLM=id=>openM(`<h3>${tr('Reject request','అభ్యర్థన తిరస్కరణ')}</h3><label for="rl">${tr('Reason (required)','కారణం (తప్పనిసరి)')}</label><input id="rl"><div class="err" id="pe"></div><div class="row" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button><button class="bad" onclick="rejL('${id}')">${tr('Reject','తిరస్కరించు')}</button></div>`);
+function rejL(id){if(!takeActionLock('req_'+id))return;const r=$('#rl').value.trim();if(!r)return $('#pe').textContent=tr('Enter a reason','కారణం నమోదు చేయండి');const p=S.reqs.find(x=>x.id===id);if(!p||(p.status!=='pending'&&p.status!=='waiting'))return;const now=Date.now();p.status='rejected';p.reason=r;p.updatedAt=now;p.ts=Math.max(p.ts||0,now);note(p.mid,`Loan request rejected: ${r}`,`రుణ అభ్యర్థన తిరస్కరించబడింది: ${r}`);save({immediate:true});closeM();draw()}
+function timeAgo(ts) {
+  if (!ts) return '';
+  const sec = Math.floor((Date.now() - ts) / 1000);
+  if (sec < 60) return tr('Just now', 'ఇప్పుడే');
+  const min = Math.floor(sec / 60);
+  if (min < 60) return min + 'm ' + tr('ago', 'క్రితం');
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return hr + 'h ' + tr('ago', 'క్రితం');
+  const d = Math.floor(hr / 24);
+  return d + 'd ' + tr('ago', 'క్రితం');
+}
+function cancelReq(id) {
+  const p = S.reqs.find(x => x.id === id);
+  if (!p) return;
+  if (p.status === 'waiting') {
+    return toast(tr('This loan has already been scheduled by Admin and cannot be cancelled.', 'ఈ రుణం అడ్మిన్ ద్వారా ఇప్పటికే షెడ్యూల్ చేయబడింది, రద్దు చేయడం వీలుకాదు.'));
+  }
+  if (!confirm(tr('Are you sure you want to cancel this loan request?', 'మీరు ఈ రుణ అభ్యర్థనను రద్దు చేయాలనుకుంటున్నారా?'))) return;
+  const idx = S.reqs.findIndex(x => x.id === id);
+  if (idx !== -1 && S.reqs[idx].status === 'pending') {
+    S.reqs.splice(idx, 1);
+    save();
+    toast(tr('Loan request cancelled', 'రుణ అభ్యర్థన రద్దు చేయబడింది'));
+    draw();
+  }
+}
+function updateClientLoanPreview(amtVal, wksVal){
+  if(amtVal!==undefined)window.prefillLoanAmt=Number(amtVal)||0;
+  if(wksVal!==undefined)window.prefillLoanWeeks=Number(wksVal)||20;
+  const a=Number($('#ra')?.value||window.prefillLoanAmt||10000);
+  const w=Number(window.prefillLoanWeeks||20);
+  const c=calcLoanMetrics(a>0?a:10000,w);
+  const er=$('#ra_repay'),ei=$('#ra_inst');
+  if(er)er.textContent=a>0?inr(c.repay):'—';
+  if(ei)ei.textContent=a>0?(inr(c.weekly)+' / '+tr('wk','వారం')):'—';
+}
+
+const applyUI=m=>{
+  const P=S.reqs.filter(p=>p.mid===m.id).reverse(),
+        pend=P.find(p=>p.status==='pending'||p.status==='waiting'),
+        rj=P.find(p=>p.status==='rejected');
+
+  if (pend) {
+    const isWaiting = pend.status === 'waiting';
+    const estRepay = pend.repay || Math.round(pend.amt * 1.2);
+    const estInst = pend.inst || Math.max(1, Math.round(estRepay / 20));
+    const estWeeks = pend.tenure || Math.max(4, Math.min(52, Math.round(estRepay / estInst)));
+    const timeLabel = pend.ts ? timeAgo(pend.ts) : (pend.d || tr('Recently', 'ఇటీవల'));
+    const kycOk = Boolean(S.kyc && S.kyc[m.id] && S.kyc[m.id].status === 'verified');
+    const steps = [
+      { lbl: tr('KYC Verification','KYC పరిశీలన'), done: kycOk, active: !kycOk },
+      { lbl: tr('Underwriting','అడ్మిన్ సమీక్ష'), done: isWaiting, active: !isWaiting },
+      { lbl: isWaiting ? `${tr('Disbursal','మంజూరు')}: ${esc(pend.waitTill||'')}` : tr('Date Slot','తేదీ కేటాయింపు'), done: false, active: isWaiting },
+      { lbl: tr('Cash Handover','నగదు అందజేత'), done: false, active: false }
+    ];
+
+    return `
+      <div class="card" style="border:1.5px solid ${isWaiting ? 'var(--ok-border)' : 'var(--brass)'};padding:20px">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px">
+          <div>
+            ${isWaiting ? `
+              <span class="chip ok" style="font-weight:700;font-size:12px;padding:4px 10px">
+                ✓ ${tr('Approved · Scheduled Disbursal','ఆమోదించబడింది · మంజూరు తేదీ')}
+              </span>
+              <h3 style="margin:10px 0 4px;font-size:22px;color:var(--ink)">
+                ${tr('Disbursal Date:','మంజూరు చేయబోవు తేదీ:')} <span style="color:var(--brass);text-decoration:underline;font-weight:800">${esc(pend.waitTill || '')}</span>
+              </h3>
+              <p class="mute" style="margin:4px 0 0;font-size:13px;color:var(--mute)">
+                <b>${tr('Status:','స్టేటస్:')}</b> ${tr('Funds being arranged by Admin to disburse on','అడ్మిన్ నిధులు సర్దుబాటు చేస్తున్నారు')} <b style="color:var(--ink)">${esc(pend.waitTill || '')}</b>${pend.waitNote ? ' · ' + esc(pend.waitNote) : ''}
+              </p>
+            ` : `
+              <span class="chip warn" style="font-weight:700;font-size:12px;padding:4px 10px">
+                ${tr('Waiting for Admin Approval', 'అడ్మిన్ ఆమోదం కోసం వేచి ఉంది')}
+              </span>
+              <h3 style="margin:10px 0 4px;font-size:22px;color:var(--ink)">
+                ${tr('Loan Request Under Review', 'రుణ అభ్యర్థన పరిశీలనలో ఉంది')}
+              </h3>
+              <p class="mute" style="margin:4px 0 0;font-size:13px;color:var(--mute)">
+                ${tr('Submitted', 'సమర్పించబడింది')}: ${esc(timeLabel)} ${pend.d ? '· ' + esc(pend.d) : ''}
+              </p>
+            `}
+          </div>
+          <div style="text-align:right">
+            <span style="font-size:11px;color:var(--mute);text-transform:uppercase">${tr('Requested Principal', 'అభ్యర్థించిన అసలు')}</span>
+            <div class="amt" style="font-size:28px;color:var(--brass);font-weight:800">${inr(pend.amt)}</div>
+          </div>
+        </div>
+
+        <!-- 4-Stage Live Application Stepper -->
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px;margin-top:14px">
+          ${steps.map((st, idx) => `
+            <div style="background:var(--well);border:1px solid ${st.done?'var(--ok-border)':st.active?'var(--brass)':'var(--line)'};border-left:4px solid ${st.done?'var(--ok)':st.active?'var(--brass)':'var(--line-strong)'};border-radius:6px;padding:8px 10px;font-size:12px">
+              <div style="font-size:10px;font-weight:800;color:${st.done?'var(--ok)':st.active?'var(--brass)':'var(--mute)'};text-transform:uppercase">${st.done ? '✓ DONE' : st.active ? '● IN PROGRESS' : 'STEP ' + (idx+1)}</div>
+              <div style="font-weight:700;margin-top:2px;color:var(--ink)">${st.lbl}</div>
+            </div>
+          `).join('')}
+        </div>
+
+        <div style="background:var(--well);border-radius:8px;padding:14px 16px;margin:14px 0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;border:1px solid var(--line)">
+          <div>
+            <span style="font-size:11px;color:var(--mute);text-transform:uppercase;letter-spacing:0.5px">${tr('Est. Total Repayable', 'అంచనా మొత్తం')}</span>
+            <div style="font-size:17px;font-weight:700;color:var(--ink);margin-top:2px">${inr(estRepay)}</div>
+          </div>
+          <div>
+            <span style="font-size:11px;color:var(--mute);text-transform:uppercase;letter-spacing:0.5px">${tr('Est. Weekly Installment', 'వారపు వాయిదా')}</span>
+            <div style="font-size:17px;font-weight:700;color:var(--ok);margin-top:2px">${inr(estInst)} <small style="font-size:11px;color:var(--mute)">/ ${tr('week', 'వారం')}</small></div>
+          </div>
+          <div>
+            <span style="font-size:11px;color:var(--mute);text-transform:uppercase;letter-spacing:0.5px">${tr('Est. Tenure', 'వ్యవధి')}</span>
+            <div style="font-size:17px;font-weight:700;color:var(--ink);margin-top:2px">${estWeeks} ${tr('Weeks', 'వారాలు')}</div>
+          </div>
+        </div>
+
+        <div style="font-size:13px;color:var(--mute);line-height:1.6;padding:4px 0">
+          ${isWaiting ? `
+            · ${tr('Your loan application is approved in principle! The admin is adjusting cash and will disburse the loan on or before ','మీ రుణ అభ్యర్థన ఆమోదించబడింది! అడ్మిన్ ప్రస్తుతం నగదు సర్దుబాటు చేస్తున్నారు మరియు ఈ తేదీన లేదా అంతకుముందు నగదు ఇవ్వబడుతుంది: ')}<b style="color:var(--ink);text-decoration:underline">${esc(pend.waitTill || '')}</b>. ${tr('Cash handover will happen directly on the collection visit. No cancellation is permitted once scheduled.', 'కలెక్షన్ రోజున నేరుగా నగదు చేతికి అందించబడుతుంది. ఒకసారి షెడ్యూల్ చేయబడిన తర్వాత రద్దు అనుమతించబడదు.')}
+          ` : `
+            · ${tr('Our admin verifies past loan track records and KYC before disbursing funds. Once approved, the cash is disbursed and your new weekly installment roadmap opens automatically.', 'రుణం మంజూరు చేసే ముందు అడ్మిన్ మీ రికార్డులు మరియు KYC పరిశీలిస్తారు. రుణం ఆమోదించబడిన వెంటనే నగదు ఇవ్వబడుతుంది మరియు నూతన వాయిదాల ప్రగతి షెడ్యూల్ ప్రారంభమవుతుంది.')}
+          `}
+        </div>
+
+        ${!isWaiting ? `
+          <div class="row" style="margin-top:14px">
+            <button class="ghost" onclick="cancelReq('${pend.id}')" style="font-size:12px;color:var(--bad);border-color:var(--bad);padding:6px 14px">${tr('Cancel Request', 'అభ్యర్థన రద్దు చేయండి')}</button>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  const defAmt=window.prefillLoanAmt||'';
+  const defWks=window.prefillLoanWeeks||20;
+  const pv=calcLoanMetrics(Number(defAmt)||10000,defWks);
+  const ts=borrowerTrustScore(m);
+
+  return `
+    <div class="card" style="border-top:3px solid var(--brass)">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <h3 style="margin:0">${tr('Request a New Loan','కొత్త రుణం కావాలా?')}</h3>
+        <span class="chip ok">${tr('Unlocked Limit','అర్హత పరిమితి')}: ${inr(ts.limit)}</span>
+      </div>
+      <p class="mute" style="margin:4px 0 12px">${tr('Pick a preset amount or enter your custom principal and preferred weekly tenure.','కావలసిన మొత్తం మరియు వారపు వ్యవధిని ఎంచుకుని రుణం అభ్యర్థించండి.')}</p>
+      <div class="row" style="margin-bottom:10px">
+        ${[5000,10000,15000,20000,30000].map(a=>`<button class="pill ${Number(defAmt)===a?'on':''}" onclick="window.prefillLoanAmt=${a};if($('#ra'))$('#ra').value=${a};updateClientLoanPreview(${a},undefined)">${inr(a)}</button>`).join('')}
+      </div>
+      <label for="ra">${tr('Principal Amount (₹)','అసలు మొత్తం (₹)')}</label>
+      <input id="ra" type="number" min="1" data-live="1" placeholder="e.g. 10000" value="${esc(defAmt)}" oninput="updateClientLoanPreview(this.value,undefined)">
+      <label style="margin-top:12px">${tr('Preferred Tenure','వ్యవధి (వారాలు)')}</label>
+      <div class="row" style="margin-bottom:12px">
+        ${[10,15,20,25].map(w=>`<button class="pill ${defWks===w?'on':''}" onclick="window.prefillLoanWeeks=${w};draw()">${w} ${tr('Weeks','వారాలు')}</button>`).join('')}
+      </div>
+      <div style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px 14px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:10px">
+        <div><span class="mute" style="font-size:11px;text-transform:uppercase">${tr('Est. Total Repayable','అంచనా మొత్తం')}</span><div id="ra_repay" style="font-size:16px;font-weight:700">${defAmt>0?inr(pv.repay):'—'}</div></div>
+        <div><span class="mute" style="font-size:11px;text-transform:uppercase">${tr('Est. Weekly Installment','వారపు వాయిదా')}</span><div id="ra_inst" style="font-size:16px;font-weight:700;color:var(--ok)">${defAmt>0?inr(pv.weekly)+' / '+tr('wk','వారం'):'—'}</div></div>
+      </div>
+      <div class="err" id="re">${rj ? tr('Last request note: ','గత గమనిక: ') + esc(rj.reason) : ''}</div>
+      <div class="row" style="margin-top:12px">
+        <button class="gold grow" onclick="applyL('${m.id}')">${tr('Submit Loan Request','రుణ అభ్యర్థన పంపండి')}</button>
+      </div>
+    </div>
+  `;
+};
+function applyL(id){
+  const a=+$('#ra').value;
+  if(!(a>0))return $('#re').textContent=tr('Enter an amount above 0','0 కంటే ఎక్కువ మొత్తం నమోదు చేయండి');
+  const w=Number(window.prefillLoanWeeks||20);
+  const c=calcLoanMetrics(a,w);
+  const reqItem = {id:uid(),mid:id,amt:a,repay:c.repay,inst:c.weekly,tenure:c.weeks,by:'Borrower',status:'pending',d:ist(),ts:Date.now()};
+  S.reqs.push(reqItem);
+  window.prefillLoanAmt='';
+  syncAndNotifyAdmin('loan_request', reqItem);
+  toast(tr('Request sent to Admin','అడ్మిన్‌కు అభ్యర్థన పంపబడింది'));
+  draw();
+}
+
+async function ensureUrgencyMedia(id) {
+  const rq = (S.reqs || []).find(x => x && x.id === id);
+  if (!rq) return null;
+  if (rq.urgencyProofImg || typeof safeFetch !== 'function') return rq;
+  try {
+    const auth = getApiAuthPayload();
+    const qs = new URLSearchParams({ media: 'urgency', id });
+    const hdrs = getStaffHeaders({});
+    if (auth._auth) {
+      qs.set('custToken', auth._auth.custToken || '');
+      qs.set('phone', auth._auth.phone || '');
+    }
+    const res = await safeFetch('/api/db?' + qs.toString(), { cache: 'no-store', credentials: 'same-origin', headers: hdrs });
+    if (res && res.ok) {
+      const d = await safeJson(res);
+      if (d && d.ok) {
+        if (d.proofImg) rq.urgencyProofImg = d.proofImg;
+        if (d.proofImg2) rq.urgencyProofImg2 = d.proofImg2;
+      }
+    }
+  } catch (e) {}
+  return rq;
+}
+
+function renderQuarterlyUrgencyCard(m) {
+  if (!m) return '';
+  const st = getMemberQuarterlyUrgencyStatus(m.id);
+  const q = st.qInfo;
+  const uReq = st.usedReq;
+  const curYear = q.year;
+  const quarterCells = [1, 2, 3, 4].map((qn) => {
+    const k = `${curYear}-Q${qn}`;
+    const qReq = st.history.find(r => (r.quarterKey || getIstQuarterInfo(r.d).key) === k && r.status !== 'rejected');
+    const isCur = qn === q.quarter;
+    return `<div style="padding:7px 8px;border-radius:6px;text-align:center;font-size:11.5px;border:1px solid ${isCur ? 'var(--brass)' : 'var(--line)'};background:${qReq ? 'rgba(70,211,105,0.08)' : isCur ? 'rgba(229,9,20,0.08)' : 'var(--well)'}">
+      <div style="font-weight:800;color:${isCur ? 'var(--brass)' : 'var(--ink)'}">Q${qn}</div>
+      <div class="mute" style="font-size:10.5px">${qReq ? (qReq.status === 'approved' ? tr('Approved','ఆమోదం') : tr('Used','వాడినది')) : isCur ? tr('Open Now','అందుబాటులో') : (qn < q.quarter ? tr('Closed','ముగిసింది') : tr('Upcoming','తదుపరి'))}</div>
+    </div>`;
+  }).join('');
+
+  return `<div class="card" style="border-top:3px solid ${st.eligible ? '#E50914' : 'var(--brass)'}">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px">
+      <div>
+        <div style="font-size:10.5px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:#E50914">${tr('QUARTERLY EMERGENCY SUPPORT · ONCE PER QUARTER','త్రైమాసిక అత్యవసర రుణం · త్రైమాసికానికి ఒకసారి')}</div>
+        <h3 style="margin:3px 0 4px">${tr('Urgency Loan Request (Verified Proof Packet)','అత్యవసర రుణ అభ్యర్థన (రుజువులతో)')}</h3>
+        <p class="mute" style="margin:0;font-size:12.5px">${tr('Enabled once every calendar quarter for genuine medical, education, livelihood or crisis needs with mandatory supporting proofs.','వైద్యం, విద్య, జీవనోపాధి లేదా అత్యవసర అవసరాలకు సరైన రుజువులతో ప్రతి త్రైమాసికానికి ఒకసారి మాత్రమే అందుబాటులో ఉంటుంది.')}</p>
+      </div>
+      <span class="chip ${st.eligible ? 'ok' : 'warn'}">${esc(q.key)} · ${st.eligible ? tr('1/1 Slot Available ✓','1/1 అవకాశం అందుబాటులో ✓') : tr('Slot Used · Locked','ఈ త్రైమాసికంలో వాడబడింది')}</span>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px">${quarterCells}</div>
+
+    ${uReq ? `
+      <div style="margin-top:12px;padding:12px;border-radius:8px;background:var(--well);border:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <b>${inr(uReq.amt)} · ${esc(uReq.quarterLabel || uReq.quarterKey || q.label)}</b>
+            ${sc(uReq.status)}
+          </div>
+          <div class="mute" style="font-size:12px;margin-top:4px">${esc(uReq.urgency && uReq.urgency.issuer ? uReq.urgency.issuer : '')}${uReq.urgency && uReq.urgency.docRef ? ' · Ref #' + esc(uReq.urgency.docRef) : ''} · ${tr('Next slot unlocks:','తదుపరి అవకాశం:')} <b>${esc(q.nextQuarterLabel)}</b></div>
+        </div>
+        <div class="row">
+          <button class="ghost" onclick="viewUrgencyProof('${uReq.id}')">${tr('View Proof Packet','రుజువులు చూడు')}</button>
+          ${uReq.status === 'pending' ? `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="cancelReq('${uReq.id}')">${tr('Cancel','రద్దు')}</button>` : ''}
+        </div>
+      </div>
+    ` : `
+      ${st.lastRejectedReq ? `<p class="mute" style="color:var(--bad);font-size:12px;margin:10px 0 0">${tr('Previous urgency note:','గత గమనిక:')} ${esc(st.lastRejectedReq.reason || '')}</p>` : ''}
+      <div class="row" style="margin-top:12px;justify-content:space-between;align-items:center">
+        <span class="mute" style="font-size:12px">${tr('Requires all proof fields + bill/receipt photo before submission.','దరఖాస్తు కోసం అన్ని రుజువుల వివరాలు + ఫోటో తప్పనిసరి.')}</span>
+        <button class="gold" onclick="openUrgencyLoanM('${m.id}')" ${st.blocked ? 'disabled' : ''}>${tr('Submit Urgency Loan & Proofs →','అత్యవసర రుణం & రుజువులు పంపండి →')}</button>
+      </div>
+    `}
+  </div>`;
+}
+
+function updateUrgencyPreview() {
+  const a = Number($('#ur_amt')?.value || 5000);
+  const w = Number($('#ur_wks')?.value || 10);
+  const c = calcLoanMetrics(a > 0 ? a : 0, w);
+  if ($('#ur_repay')) $('#ur_repay').textContent = a > 0 ? inr(c.repay) : '—';
+  if ($('#ur_inst')) $('#ur_inst').textContent = a > 0 ? (inr(c.weekly) + ' / ' + tr('wk', 'వారం')) : '—';
+  const rTxt = ($('#ur_reason')?.value || '').trim().length;
+  if ($('#ur_rcnt')) $('#ur_rcnt').textContent = `${rTxt}/500 (${tr('min 15 chars', 'కనీసం 15 అక్షరాలు')})`;
+}
+
+async function previewUrgencyImgFile(inputEl, prevId, slot) {
+  const f = inputEl && inputEl.files && inputEl.files[0];
+  const pEl = document.getElementById(prevId);
+  if (!f) return;
+  try {
+    const dataUrl = await compressProofImage(f);
+    if (slot === 2) _urgProofCache2 = dataUrl; else _urgProofCache1 = dataUrl;
+    if (pEl) pEl.innerHTML = `<img src="${safeMediaUrl(dataUrl)}" alt="Urgency Proof ${slot}" style="max-height:96px;border-radius:6px;border:1px solid var(--ok);margin-top:6px">`;
+  } catch (e) {
+    if (slot === 2) _urgProofCache2 = ''; else _urgProofCache1 = '';
+    if (pEl) pEl.innerHTML = `<span style="color:var(--bad);font-size:11.5px">${tr('Use valid JPG/PNG/WebP under 10MB','దయచేసి JPG/PNG/WebP చిత్రం ఎంచుకోండి')}</span>`;
+  }
+}
+
+function openUrgencyLoanM(mid) {
+  const m = mem(mid) || (active()[0] || null);
+  if (!m) return toast(tr('Select a member first', 'ముందుగా సభ్యుని ఎంచుకోండి'));
+  const st = getMemberQuarterlyUrgencyStatus(m.id);
+  const q = st.qInfo;
+  if (!st.eligible) {
+    const r = st.usedReq;
+    openM(`
+      <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+        <span class="chip warn">${esc(q.key)} · ${tr('QUARTERLY QUOTA USED','త్రైమాసిక పరిమితి ముగిసింది')}</span>
+        <h3 style="margin:8px 0 4px">${tr('Urgency Loan Enabled Once Per Quarter','త్రైమాసికానికి ఒకసారి మాత్రమే అత్యవసర రుణం')}</h3>
+        <p class="mute" style="margin:0">${esc(nm(m))} · ${esc(m.phone)}</p>
+      </div>
+      <div style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:13px;line-height:1.6">
+        ${st.blocked ? `<div style="color:var(--bad)"><b>${tr('Account Locked/Blocked','ఖాతా బ్లాక్ చేయబడింది')}</b></div>` : `
+          <div><b>${tr('Current Quarter Slot','ప్రస్తుత త్రైమాసికం')}:</b> ${esc(q.label)} — <span style="color:var(--bad)">${tr('Already Submitted','ఇప్పటికే ఉపయోగించబడింది')}</span></div>
+          ${r ? `<div><b>${tr('Existing Request','మునుపటి అభ్యర్థన')}:</b> ${inr(r.amt)} (${esc(r.status)}) on ${esc(r.d || '-')}</div>` : ''}
+          <div><b>${tr('Next Urgency Slot Opens On','తదుపరి అవకాశం ప్రారంభ తేదీ')}:</b> <span style="color:var(--ok);font-weight:700">${esc(q.nextQuarterLabel)}</span></div>
+        `}
+      </div>
+      <div class="row" style="margin-top:14px">
+        ${r ? `<button class="gold" onclick="closeM();viewUrgencyProof('${r.id}')">${tr('Inspect Submitted Proofs','సమర్పించిన రుజువులు చూడు')}</button>` : ''}
+        <button class="ghost grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
+      </div>
+    `);
+    return;
+  }
+
+  _urgProofCache1 = '';
+  _urgProofCache2 = '';
+  const ts = borrowerTrustScore(m);
+  const todayStr = ist();
+  const nextDayStr = getSuggestedDisburseDate(todayStr, 1);
+
+  openM(`
+    <div style="border-bottom:2px solid #E50914;padding-bottom:10px;margin-bottom:12px">
+      <span class="chip bad-t">${esc(q.key)} · ${tr('ONCE PER QUARTER URGENCY SUBMISSION','త్రైమాసికానికి ఒక్కసారి · అత్యవసర దరఖాస్తు')}</span>
+      <h3 style="margin:8px 0 2px">${tr('Urgency Loan Request & Complete Proof Packet','అత్యవసర రుణ అభ్యర్థన & పూర్తి రుజువులు')}</h3>
+      <p class="mute" style="margin:0;font-size:12.5px">${esc(nm(m))} · ${esc(m.phone)} · ${tr('Eligible Limit','అర్హత పరిమితి')}: <b>${inr(ts.limit)}</b></p>
+    </div>
+
+    <div class="row" style="gap:6px;margin-bottom:8px">
+      ${[3000, 5000, 10000, 15000].map(a => `<button type="button" class="pill" onclick="if($('#ur_amt'))$('#ur_amt').value=${a};updateUrgencyPreview()">${inr(a)}</button>`).join('')}
+    </div>
+    <div class="row">
+      <div class="grow"><label for="ur_amt"><b>${tr('Urgent Amount Needed (₹)','అవసరమైన మొత్తం (₹)')}</b></label><input id="ur_amt" type="number" min="500" max="50000" value="5000" oninput="updateUrgencyPreview()"></div>
+      <div class="grow"><label for="ur_wks"><b>${tr('Tenure (Weeks)','వ్యవధి (వారాలు)')}</b></label><select id="ur_wks" onchange="updateUrgencyPreview()"><option value="10" selected>10 ${tr('Weeks','వారాలు')}</option><option value="15">15 ${tr('Weeks','వారాలు')}</option><option value="20">20 ${tr('Weeks','వారాలు')}</option></select></div>
+    </div>
+    <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px 12px;margin:8px 0;display:flex;justify-content:space-between;font-size:12.5px">
+      <span>${tr('Repayable','చెల్లించాల్సినది')}: <b id="ur_repay">${inr(calcLoanMetrics(5000,10).repay)}</b></span>
+      <span>${tr('Weekly','వారపు వాయిదా')}: <b id="ur_inst" style="color:var(--ok)">${inr(calcLoanMetrics(5000,10).weekly)} / ${tr('wk','వారం')}</b></span>
+    </div>
+
+    <div class="row">
+      <div class="grow"><label for="ur_cat"><b>${tr('Urgency Category *','అత్యవసర విభాగం *')}</b></label>
+        <select id="ur_cat">${Object.entries(URGENCY_CATS).map(([k, v]) => `<option value="${k}">${tr(v.en, v.te)}</option>`).join('')}</select>
+      </div>
+      <div class="grow"><label for="ur_payout"><b>${tr('Priority Payout Mode *','చెల్లింపు విధానం *')}</b></label>
+        <select id="ur_payout"><option value="cash_today">${tr('Priority Cash Handover','తక్షణ నగదు అందజేత')}</option><option value="upi_instant">${tr('Same-Day Bank / UPI','బ్యాంక్ / UPI ట్రాన్స్‌ఫర్')}</option></select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="grow"><label for="ur_issuer"><b>${tr('Hospital / Institution / Authority Name *','ఆసుపత్రి / సంస్థ / అధికారి పేరు *')}</b></label><input id="ur_issuer" maxlength="120" placeholder="${tr('e.g. GGH Hospital / School / Panchayat','ఉదా. ఆసుపత్రి / పాఠశాల పేరు')}"></div>
+      <div class="grow"><label for="ur_docref"><b>${tr('Official Bill / Receipt / Case Ref No. *','బిల్ / రసీదు / రిఫరెన్స్ నంబర్ *')}</b></label><input id="ur_docref" maxlength="80" placeholder="${tr('e.g. OP-4821 / INV-2026-9','ఉదా. బిల్ / రిజిస్ట్రేషన్ నంబర్')}"></div>
+    </div>
+
+    <div class="row">
+      <div class="grow"><label for="ur_incdate"><b>${tr('Incident / Emergency Date *','సంఘటన తేదీ *')}</b></label><input id="ur_incdate" type="date" value="${todayStr}"></div>
+      <div class="grow"><label for="ur_needdate"><b>${tr('Funds Needed By Date *','నిధులు కావలసిన తేదీ *')}</b></label><input id="ur_needdate" type="date" value="${nextDayStr}"></div>
+    </div>
+
+    <div class="row">
+      <div class="grow"><label for="ur_cname"><b>${tr('Verification Witness / Doctor / Relative Name *','ధృవీకరణ వ్యక్తి పేరు *')}</b></label><input id="ur_cname" maxlength="80" placeholder="${tr('Full name of contactable person','సంప్రదించదగిన వ్యక్తి పేరు')}"></div>
+      <div class="grow"><label for="ur_cphone"><b>${tr('Verification 10-Digit Mobile *','ధృవీకరణ 10-అంకెల ఫోన్ *')}</b></label><input id="ur_cphone" type="tel" maxlength="10" placeholder="9876543210"></div>
+    </div>
+
+    <label for="ur_reason" style="margin-top:8px"><b>${tr('Detailed Emergency Explanation *','వివరణాత్మక కారణం *')}</b> <small id="ur_rcnt" class="mute">0/500 (${tr('min 15 chars','కనీసం 15 అక్షరాలు')})</small></label>
+    <textarea id="ur_reason" rows="3" maxlength="500" oninput="updateUrgencyPreview()" placeholder="${tr('Explain the emergency situation, exact expense breakup, and why urgent funds are required...','అత్యవసర పరిస్థితి మరియు ఖర్చు వివరాలను స్పష్టంగా రాయండి...')}"></textarea>
+
+    <div class="row" style="margin-top:8px">
+      <div class="grow">
+        <label for="ur_img1"><b>${tr('Primary Urgency Proof Document Photo *','ప్రధాన రుజువు ఫోటో (తప్పనిసరి) *')}</b></label>
+        <input id="ur_img1" type="file" accept="image/png,image/jpeg,image/webp" onchange="previewUrgencyImgFile(this,'ur_prev1',1)">
+        <div id="ur_prev1"></div>
+      </div>
+      <div class="grow">
+        <label for="ur_img2"><b>${tr('Secondary Supporting Document (Optional)','రెండవ సపోర్టింగ్ ఫోటో (ఐచ్ఛికం)')}</b></label>
+        <input id="ur_img2" type="file" accept="image/png,image/jpeg,image/webp" onchange="previewUrgencyImgFile(this,'ur_prev2',2)">
+        <div id="ur_prev2"></div>
+      </div>
+    </div>
+
+    <label style="display:flex;gap:8px;align-items:flex-start;margin-top:10px;font-size:12.5px;cursor:pointer">
+      <input id="ur_declare" type="checkbox" style="width:auto;margin-top:3px">
+      <span>${tr('I hereby declare that all emergency fields and uploaded proof documents are 100% genuine. I understand this Urgency Loan facility is locked for the rest of this quarter once submitted.','ఈ అత్యవసర వివరాలు మరియు రుజువులు నిజమైనవని నేను ధృవీకరిస్తున్నాను. ఈ త్రైమాసికానికి ఇది ఒక్కసారి మాత్రమే అందుబాటులో ఉంటుందని నాకు తెలుసు.')}</span>
+    </label>
+
+    <div class="err" id="ure"></div>
+    <div class="row" style="margin-top:12px">
+      <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button type="button" class="gold grow" onclick="submitUrgencyLoan('${m.id}')">${tr('Submit Urgency Loan & All Proofs ✓','అత్యవసర రుణం & రుజువులు పంపండి ✓')}</button>
+    </div>
+  `);
+}
+
+async function submitUrgencyLoan(mid) {
+  const m = mem(mid);
+  const errEl = $('#ure');
+  const setErr = (msg) => { if (errEl) errEl.textContent = msg; return; };
+  if (!m) return setErr(tr('Member record not found', 'సభ్యుడు కనుగొనబడలేదు'));
+
+  const st = getMemberQuarterlyUrgencyStatus(m.id);
+  if (!st.eligible) {
+    return setErr(tr(`Quarterly urgency slot already used (${st.qInfo.key}). Next opens ${st.qInfo.nextQuarterLabel}.`, `ఈ త్రైమాసిక అవకాశం ఇప్పటికే వాడబడింది (${st.qInfo.key}).`));
+  }
+
+  const amt = Math.round(Number($('#ur_amt')?.value || 0));
+  const wks = Number($('#ur_wks')?.value || 10);
+  if (!(amt >= 500 && amt <= 500000)) return setErr(tr('Enter valid urgent amount (₹500 - ₹5,00,000)', 'సరైన మొత్తం (₹500 - ₹5,00,000) నమోదు చేయండి'));
+
+  const category = ($('#ur_cat')?.value || '').trim();
+  const payoutMode = ($('#ur_payout')?.value || 'cash_today').trim();
+  const issuer = ($('#ur_issuer')?.value || '').trim().slice(0, 120);
+  const docRef = ($('#ur_docref')?.value || '').trim().slice(0, 80);
+  const incidentDate = ($('#ur_incdate')?.value || '').trim();
+  const neededBy = ($('#ur_needdate')?.value || '').trim();
+  const contactName = ($('#ur_cname')?.value || '').trim().slice(0, 80);
+  const contactPhone = ($('#ur_cphone')?.value || '').replace(/\D+/g, '').slice(-10);
+  const reason = ($('#ur_reason')?.value || '').trim().slice(0, 500);
+  const declared = Boolean($('#ur_declare')?.checked);
+
+  if (!URGENCY_CATS[category]) return setErr(tr('Select an urgency category', 'అత్యవసర విభాగం ఎంచుకోండి'));
+  if (issuer.length < 2) return setErr(tr('Hospital / Institution / Authority name is required', 'ఆసుపత్రి / సంస్థ పేరు నమోదు చేయండి'));
+  if (docRef.length < 2) return setErr(tr('Bill / Receipt / Case Ref number is required', 'బిల్ / రిఫరెన్స్ నంబర్ నమోదు చేయండి'));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(incidentDate) || !/^\d{4}-\d{2}-\d{2}$/.test(neededBy)) return setErr(tr('Valid Incident Date and Needed-By Date are required', 'సంఘటన తేదీ మరియు కావలసిన తేదీ ఎంచుకోండి'));
+  if (contactName.length < 2 || !/^[6-9]\d{9}$/.test(contactPhone)) return setErr(tr('Enter valid verification contact name & 10-digit phone', 'సరైన ధృవీకరణ వ్యక్తి పేరు మరియు 10 అంకెల ఫోన్ నమోదు చేయండి'));
+  if (reason.length < 15) return setErr(tr('Detailed emergency explanation must be at least 15 characters', 'కారణం కనీసం 15 అక్షరాలు ఉండాలి'));
+  if (!declared) return setErr(tr('Please tick the proof authenticity declaration checkbox', 'దయచేసి ధృవీకరణ చెక్‌బాక్స్ టిక్ చేయండి'));
+
+  let img1 = _urgProofCache1 || '';
+  if (!img1) {
+    const f1 = $('#ur_img1')?.files?.[0];
+    if (!f1) return setErr(tr('Mandatory primary urgency proof document photo is required', 'ప్రధాన రుజువు ఫోటో తప్పనిసరిగా అప్‌లోడ్ చేయండి'));
+    try { img1 = await compressProofImage(f1); } catch (e) { return setErr(tr('Invalid primary proof image (use JPG/PNG/WebP)', 'సరైన JPG/PNG/WebP చిత్రం ఉపయోగించండి')); }
+  }
+  let img2 = _urgProofCache2 || '';
+  if (!img2 && $('#ur_img2')?.files?.[0]) {
+    try { img2 = await compressProofImage($('#ur_img2').files[0]); } catch (e) {}
+  }
+
+  const c = calcLoanMetrics(amt, wks);
+  const qInfo = st.qInfo;
+  const who = isStaff() ? (U.role === 'a' ? 'Admin (Urgent)' : 'Collector (Urgent)') : 'Borrower (Urgent)';
+  const reqItem = {
+    id: uid(),
+    mid: m.id,
+    amt,
+    repay: c.repay,
+    inst: c.weekly,
+    tenure: c.weeks,
+    by: who,
+    status: 'pending',
+    d: qInfo.ymd,
+    ts: Date.now(),
+    isUrgent: true,
+    kind: 'urgency',
+    priority: 'urgent',
+    quarterKey: qInfo.key,
+    quarterLabel: qInfo.label,
+    urgency: {
+      category,
+      reason,
+      issuer,
+      docRef,
+      incidentDate,
+      neededBy,
+      payoutMode,
+      contactName,
+      contactPhone,
+      declared: true,
+      declaredAt: Date.now()
+    },
+    urgencyProofImg: img1,
+    urgencyProofImg2: img2 || ''
+  };
+
+  S.reqs.push(reqItem);
+  _urgProofCache1 = '';
+  _urgProofCache2 = '';
+  const slimPayload = Object.assign({}, reqItem, { hasUrgencyProof: true, hasUrgencyProof2: Boolean(img2) });
+  delete slimPayload.urgencyProofImg;
+  delete slimPayload.urgencyProofImg2;
+  await syncAndNotifyAdmin('loan_request', slimPayload);
+  closeM();
+  chime();
+  toast(tr(`Urgency loan & proofs submitted for ${qInfo.key} ✓`, `${qInfo.key} అత్యవసర రుణం & రుజువులు పంపబడ్డాయి ✓`));
+  draw();
+}
+
+async function viewUrgencyProof(id) {
+  const rq = await ensureUrgencyMedia(id);
+  if (!rq) return toast(tr('Urgency request not found', 'అభ్యర్థన కనుగొనబడలేదు'));
+  const m = mem(rq.mid);
+  const urg = (rq.urgency && typeof rq.urgency === 'object') ? rq.urgency : {};
+  const cat = URGENCY_CATS[urg.category] ? tr(URGENCY_CATS[urg.category].en, URGENCY_CATS[urg.category].te) : (urg.category || '-');
+  const p1 = safeMediaUrl(rq.urgencyProofImg);
+  const p2 = safeMediaUrl(rq.urgencyProofImg2);
+  openM(`
+    <div style="border-bottom:2px solid #E50914;padding-bottom:10px;margin-bottom:12px">
+      <span class="chip bad-t">URGENT · ${esc(rq.quarterLabel || rq.quarterKey || 'Quarterly')}</span>
+      <h3 style="margin:8px 0 2px">${tr('Urgency Loan Verification Packet','అత్యవసర రుణ రుజువుల పరిశీలన')}</h3>
+      <p class="mute" style="margin:0">${m ? esc(nm(m)) + ' · ' + esc(m.phone) : esc(rq.mid)} · <b>${inr(rq.amt)}</b></p>
+    </div>
+    <div style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:12.5px;display:grid;gap:6px">
+      <div><b>${tr('Category','విభాగం')}:</b> ${esc(cat)} · <b>${tr('Status','స్థితి')}:</b> ${esc((rq.status||'pending').toUpperCase())}</div>
+      <div><b>${tr('Authority / Hospital','సంస్థ / ఆసుపత్రి')}:</b> ${esc(urg.issuer||'-')}</div>
+      <div><b>${tr('Bill / Case Ref No.','బిల్ / రిఫరెన్స్ నం.')}:</b> ${esc(urg.docRef||'-')}</div>
+      <div><b>${tr('Incident Date','సంఘటన తేదీ')}:</b> ${esc(urg.incidentDate||'-')} · <b>${tr('Needed By','అవసరం తేదీ')}:</b> ${esc(urg.neededBy||'-')}</div>
+      <div><b>${tr('Preferred Payout','చెల్లింపు విధానం')}:</b> ${urg.payoutMode === 'upi_instant' ? tr('Same-Day Bank / UPI','బ్యాంక్ / UPI') : tr('Priority Cash Handover','తక్షణ నగదు')}</div>
+      <div><b>${tr('Verification Contact','ధృవీకరణ వ్యక్తి')}:</b> ${esc(urg.contactName||'-')} (${esc(urg.contactPhone||'-')})</div>
+      <div><b>${tr('Detailed Reason','వివరణ')}:</b> ${esc(urg.reason||'-')}</div>
+    </div>
+    <div style="margin-top:12px;display:grid;gap:10px">
+      ${p1 ? `<div><b style="font-size:12px">${tr('Primary Proof Document','ప్రధాన రుజువు ఫోటో')}</b><img src="${p1}" alt="Urgency Proof 1" style="max-width:100%;max-height:55vh;display:block;margin-top:6px;border-radius:6px;border:1px solid var(--line)"></div>` : `<p class="mute">${tr('Primary proof image not attached or still loading.','ప్రధాన ఫోటో లేదు.')}</p>`}
+      ${p2 ? `<div><b style="font-size:12px">${tr('Secondary Supporting Photo','రెండవ రుజువు ఫోటో')}</b><img src="${p2}" alt="Urgency Proof 2" style="max-width:100%;max-height:45vh;display:block;margin-top:6px;border-radius:6px;border:1px solid var(--line)"></div>` : ''}
+    </div>
+    <div class="row" style="margin-top:14px">
+      ${U && U.role === 'a' && (rq.status === 'pending' || rq.status === 'waiting') ? `<button class="gold" onclick="closeM();apvM('${rq.id}')">${tr('Approve & Disburse','ఆమోదించి మంజూరు')}</button><button class="bad" onclick="closeM();rejLM('${rq.id}')">${tr('Reject','తిరస్కరించు')}</button>` : ''}
+      <button class="ghost grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
+    </div>
+  `);
+}
+
+function printTrustCertificate(mid) {
+  const m = mem(mid);
+  if (!m) return toast(tr('Member not found', 'సభ్యుడు కనుగొనబడలేదు'));
+  const ts = borrowerTrustScore(m);
+  const v = vil(m.vid);
+  const firm = (S.settings && S.settings.firm) ? S.settings.firm : 'Gangaya Finance';
+  const html = `
+    <div style="border:3px solid #D4AF37;padding:24px;border-radius:10px;background:#FFFFFF;color:#111111;max-width:680px;margin:0 auto">
+      <div style="text-align:center;border-bottom:2px solid #E50914;padding-bottom:14px">
+        <div style="font-size:11px;letter-spacing:2px;font-weight:800;color:#E50914">OFFICIAL CREDITWORTHINESS RECORD</div>
+        <h2 style="margin:6px 0;font-size:24px;color:#111">${esc(firm)} — Trust & Credit Certificate</h2>
+        <div style="font-size:12px;color:#555">Khata #${esc(m.id.toUpperCase())} · Issued on ${ist()}</div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:18px 0;font-size:13.5px">
+        <div><b>Borrower Name:</b> ${esc(nm(m))}</div>
+        <div><b>Mobile:</b> ${esc(m.phone)}</div>
+        <div><b>Village:</b> ${esc(vl(v))} (${day(v.day)})</div>
+        <div><b>KYC Status:</b> ${ts.kycOk ? 'Verified & Locked ✓' : 'Under Review'}</div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;background:#F8F9FA;padding:14px;border-radius:8px;border:1px solid #DDD;text-align:center">
+        <div><div style="font-size:11px;color:#666">KHATA TRUST SCORE</div><div style="font-size:26px;font-weight:800;color:#111">${ts.score}/900</div><div style="font-size:12px;font-weight:700;color:#B8860B">${esc(ts.tier)} Tier</div></div>
+        <div><div style="font-size:11px;color:#666">UNLOCKED LIMIT</div><div style="font-size:24px;font-weight:800;color:#16a34a">${inr(ts.limit)}</div><div style="font-size:11px;color:#555">Verified Limit</div></div>
+        <div><div style="font-size:11px;color:#666">TRACK RECORD</div><div style="font-size:24px;font-weight:800;color:#111">${ts.totalPays}</div><div style="font-size:11px;color:#555">${ts.closedLoans} Completed Cycles</div></div>
+      </div>
+      <p style="font-size:12px;color:#555;margin-top:16px;text-align:center">Verified digital record generated by ${esc(firm)}. Zero hidden charges &amp; 0% pre-closure penalty.</p>
+    </div>
+  `;
+  printDocument(html, `Trust-Certificate-${m.id}`);
+}
+
+function openQuickJumpM() {
+  if (!isStaff()) return;
+  const adm = U.role === 'a';
+  const tabs = adm ? Object.keys(TABS) : COLLECTOR_TABS;
+  const ms = active().slice(0, 60);
+  openM(`
+    <h3 style="margin:0 0 6px">⌘ ${tr('Quick Command & Member Jump','త్వరిత శోధన & విభాగ జంప్')}</h3>
+    <p class="mute" style="margin:0 0 10px;font-size:12px">${tr('Jump instantly to any section or search any borrower. (Shortcut: Ctrl+K)','ఏ విభాగానికైనా లేదా సభ్యుని ఖాతాకు త్వరగా వెళ్లండి.')}</p>
+    <input id="qj_inp" data-live="1" placeholder="${tr('Type borrower name, phone, or tab...','పేరు, ఫోన్ లేదా విభాగం టైప్ చేయండి...')}" oninput="const v=this.value.toLowerCase();document.querySelectorAll('#qj_list .qj-row').forEach(el=>{el.style.display=el.dataset.s.includes(v)?'flex':'none'})">
+    <div class="pills" style="margin:10px 0">${tabs.map(t => `<button class="pill" onclick="closeM();go('${t}')">${tr(...TABS[t])}</button>`).join('')}</div>
+    <div id="qj_list" style="max-height:280px;overflow:auto;display:grid;gap:6px">
+      ${ms.map(m => {
+        const d = due(m);
+        return `<div class="item qj-row" data-s="${esc((nm(m) + ' ' + m.phone + ' ' + vl(vil(m.vid))).toLowerCase())}">
+          <div><b>${esc(nm(m))}</b> <span class="mute">· ${esc(m.phone)} · ${esc(vl(vil(m.vid)))}</span></div>
+          <div class="row"><span class="chip ${d>0?'warn':'ok'}" style="font-size:11px">${inr(d)}</span><button class="gold" onclick="closeM();openPassbookM('${m.id}')">${tr('Passbook','పాస్‌బుక్')}</button></div>
+        </div>`;
+      }).join('')}
+    </div>
+  `);
+  setTimeout(() => $('#qj_inp')?.focus(), 40);
+}
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 'k' && isStaff()) {
+      e.preventDefault();
+      openQuickJumpM();
+    }
+  });
+}
+const msgs=id=>S.chats[id]||(S.chats[id]=[]);
+const thread=(id,me)=>msgs(id).map(x=>{const sender=(x.f==='m'||x.f==='c'||x.from==='m')?'c':(x.from==='admin'||x.f==='a'?'a':x.f);const txt=x.t||x.text||'';const isSelf=sender===me||(me==='a'&&sender==='a');return `<div style="text-align:${isSelf?'right':'left'};margin:6px 0"><span class="chip" style="display:inline-block;max-width:85%;white-space:pre-wrap;text-align:left;border-color:${isSelf?'var(--brass)':'var(--line)'}">${esc(txt)}</span></div>`;}).join('')||`<p class="mute">${tr('No messages yet. Start the conversation below!','సందేశాలు ఇంకా లేవు. క్రింద నుండి సందేశం పంపండి!')}</p>`;
+function send(id,f){const i=$('#cm'),t=(i?i.value:'').trim().slice(0,500);if(!t)return;msgs(id).push({f,t,ts:Date.now()});if(f==='c'){syncAndNotifyAdmin('support_message',{mid:id,text:t});}else{if(typeof note==='function')note(id,`Admin sent you a support message: ${t}`,`అడ్మిన్ నుండి సందేశం: ${t}`);save({immediate:true});toast(tr('Message sent to customer ✓','కస్టమర్‌కు సందేశం పంపబడింది ✓'));}draw();$('#cm')?.focus()}
+const chatBox=(id,me)=>`<div style="max-height:280px;overflow:auto">${thread(id,me)}</div><div class="row" style="margin-top:10px"><input id="cm" class="grow" maxlength="500" data-live="1" placeholder="${tr('Type a message','సందేశం టైప్ చేయండి')}" onkeydown="if(event.key==='Enter')send('${id}','${me}')"><button class="gold" onclick="send('${id}','${me}')">${tr('Send','పంపు')}</button></div>`;
+const chatUI=m=>`<div class="card"><h3>${tr('Help & Support','సహాయం మరియు మద్దతు')}</h3>${chatBox(m.id,'c')}</div>`;
+
+/* Receipts & Offline Vector SVG QR Generator */
+function buildQrSvg(text, size) {
+  const s = Number(size) || 170;
+  const QR = typeof QRCode !== 'undefined' ? QRCode : (typeof window !== 'undefined' ? window.QRCode : null);
+  if (QR) {
+    try {
+      const dummy = { innerHTML:'', title:'', appendChild(){}, hasChildNodes(){return false}, removeChild(){}, childNodes:[] };
+      const lvl = QR.CorrectLevel && QR.CorrectLevel.M !== undefined ? QR.CorrectLevel.M : 0;
+      const qr = new QR(dummy, { width: s, height: s, correctLevel: lvl });
+      qr._oDrawing = { draw(){}, clear(){}, makeImage(){} };
+      qr.makeCode(String(text || ''));
+      const model = qr && qr._oQRCode;
+      if (model && typeof model.getModuleCount === 'function') {
+        const n = model.getModuleCount();
+        const pad = 2;
+        const tot = n + pad * 2;
+        let pathData = '';
+        for (let row = 0; row < n; row++) {
+          for (let col = 0; col < n; col++) {
+            if (model.isDark(row, col)) pathData += `M${col + pad} ${row + pad}h1v1h-1z`;
+          }
+        }
+        return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${tot} ${tot}" width="${s}" height="${s}" shape-rendering="crispEdges" role="img" aria-label="UPI QR Code" style="display:block;background:#FFFFFF"><rect width="${tot}" height="${tot}" fill="#FFFFFF"/><path d="${pathData}" fill="#000000"/></svg>`;
+      }
+    } catch (e) {}
+  }
+  return '';
+}
+
+function renderQrBox(sel, text, size) {
+  const q = $(sel);
+  if (!q) return;
+  const s = Number(size) || 170;
+  const svg = buildQrSvg(text, s);
+  if (svg) {
+    q.innerHTML = svg;
+    return;
+  }
+  q.innerHTML = `<img src="https://api.qrserver.com/v1/create-qr-code/?size=${s}x${s}&data=${encodeURIComponent(text)}" width="${s}" height="${s}" alt="UPI QR Code" style="display:block;background:#FFFFFF">`;
+}
+
+function downloadQrCard(text, fname) {
+  const svg = buildQrSvg(text, 320);
+  if (!svg) return toast(tr('QR download unavailable','QR డౌన్‌లోడ్ సాధ్యపడలేదు'));
+  try {
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (fname || 'Gangaya_UPI_QR') + '.svg';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast(tr('QR Code downloaded!','QR కోడ్ డౌన్‌లోడ్ అయింది!'));
+  } catch (e) {}
+}
+
+const rid=()=>{const n=Math.floor(Math.random()*900000+100000);return 'RCPT'+n};
+function rcptBody(r){const m=mem(r.mid);const vUrl=(typeof location!=='undefined'?location.origin+location.pathname:'https://gangaya-money-lending.vercel.app/')+'#vr-'+r.id;const svg=buildQrSvg(vUrl,120);return `<div style="text-align:center;padding:10px 0"><small style="letter-spacing:1px;color:var(--mute)">GANGAYA FINANCE</small><h2 style="margin:4px 0">${tr('Official Receipt','అధికారిక రసీదు')}</h2><b class="amt" style="font-size:32px">${inr(r.amt)}</b><div class="mute">${r.d} · ${r.mode==='upi'?'UPI':'Cash'} ${r.utr?'· '+esc(r.utr):''}</div></div>
+<div class="item"><span class="mute">${tr('Borrower','రుణగ్రహీత')}</span><b>${esc(nm(m))}</b></div><div class="item"><span class="mute">${tr('Village','గ్రామం')}</span><b>${esc(vl(vil(m.vid)))}</b></div><div class="item"><span class="mute">${tr('Collector','వసూలు చేసినవారు')}</span><b>${esc(r.by)}</b></div><div class="item"><span class="mute">${tr('Remaining due','మిగిలిన బకాయి')}</span><b>${inr(r.bal)}</b></div><div class="item"><span class="mute">${tr('Receipt #','రసీదు #')}</span><code>${r.id}</code></div>
+<div id="rqr" class="nf-qr-wrap">${svg}</div><p class="mute" style="text-align:center;font-size:11px">${tr('Scan to verify authenticity · Gangaya Finance Ledger','నిజమైన రసీదుని సరిచూసేందుకు స్కాన్ చేయండి')}</p>`}
+
+/* ---------- Isolated Document Printing Engine (Never prints the host web page) ---------- */
+function buildPerPageSignHtml(sp) {
+  if (!sp) return '';
+  const dl = sp.lang === 'en' ? 'en' : sp.lang === 'te' ? 'te' : 'bi';
+  const showEn = dl !== 'te';
+  const showTe = dl !== 'en';
+  const lbl = (en, te) => dl === 'te' ? te : dl === 'en' ? en : `${en} / ${te}`;
+  const refStr = sp.refText ? `${esc(sp.refText)} · ` : '';
+  return `<div class="nf-page-sign-bar">
+    <div style="flex:1;min-width:180px">
+      <div style="font-weight:800;font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:#141414">
+        ${lbl('Signed & Accepted From Page 1 Onwards', 'మొదటి పేజీ నుండి ప్రతి పేజీకి సమ్మతి సంతకం')}
+      </div>
+      <div style="font-size:9.5px;color:#404040;margin-top:2px">
+        ${refStr}<b>${lbl('Executant / Borrower','సంతకందారు')}:</b> ${esc(sp.signerName || '________________')}${sp.dateStr ? ' · ' + esc(sp.dateStr) : ''}
+      </div>
+    </div>
+    <div style="display:flex;align-items:flex-end;gap:10px;flex-shrink:0">
+      ${sp.includeLti !== false ? `
+        <div style="width:54px;height:34px;border:1px solid #404040;display:flex;align-items:center;justify-content:center;font-size:8px;color:#333333;text-align:center;line-height:1.1">
+          ${showEn ? 'LTI' : 'వేలిముద్ర'}
+        </div>` : ''}
+      <div style="text-align:center;min-width:168px">
+        <div style="height:24px;border-bottom:1.5px solid #141414;margin-bottom:2px"></div>
+        <div style="font-size:9.5px;font-weight:800;color:#141414">${lbl('Borrower / Page Sign', 'పేజీ సంతకం')}</div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function printIsolatedDoc(title, bodyHtml, opts) {
+  const neutral = Boolean(opts && opts.neutral);
+  const signPerPage = (opts && opts.signPerPage) ? opts.signPerPage : null;
+  const pageSignHtml = signPerPage ? buildPerPageSignHtml(signPerPage) : '';
+  const w = window.open('', '_blank', 'width=860,height=920,menubar=no,toolbar=no,location=no,status=no');
+  if (!w) {
+    alert(tr('Please allow popups to download or print documents as PDF.', 'దయచేసి PDF ప్రింట్ చేయడానికి పాప్-అప్‌లను అనుమతించండి.'));
+    return;
+  }
+  const wrappedBody = pageSignHtml
+    ? `<table class="nf-print-shell"><tbody class="nf-print-shell-body"><tr><td class="nf-print-shell-td">${bodyHtml}</td></tr></tbody><tfoot class="nf-print-shell-foot"><tr><td class="nf-print-shell-td">${pageSignHtml}</td></tr></tfoot></table>`
+    : bodyHtml;
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>${esc(title)}</title>
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Noto+Sans+Telugu:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: 12mm 14mm 15mm 14mm;
+      @bottom-center {
+        content: "Page " counter(page) " of " counter(pages);
+        font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+        font-size: 9px;
+        color: #555555;
+      }
+    }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: ${neutral ? '#ECECEC' : '#141414'};
+      color: #141414;
+      font-family: "Plus Jakarta Sans", "Noto Sans Telugu", system-ui, -apple-system, sans-serif;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .print-doc-container {
+      max-width: 780px;
+      margin: 0 auto;
+      background: #ffffff;
+      border: ${neutral ? '2px solid #141414' : '1px solid #2b2b2b'};
+      border-top: ${neutral ? '4px solid #141414' : '5px solid #E50914'};
+      border-radius: ${neutral ? '2px' : '6px'};
+      padding: 32px;
+      box-shadow: ${neutral ? '0 8px 28px rgba(0,0,0,0.12)' : '0 18px 48px rgba(0,0,0,0.55)'};
+      position: relative;
+    }
+    .print-toolbar {
+      max-width: 780px;
+      margin: 0 auto 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      background: ${neutral ? '#1C1C1C' : '#0A0A0A'};
+      color: #ffffff;
+      padding: 12px 20px;
+      border: 1px solid #2B2B2B;
+      border-left: 4px solid ${neutral ? '#FFFFFF' : '#E50914'};
+      border-radius: 6px;
+    }
+    .print-toolbar button {
+      background: ${neutral ? '#FFFFFF' : '#E50914'};
+      color: ${neutral ? '#141414' : '#ffffff'};
+      border: none;
+      padding: 8px 18px;
+      border-radius: 4px;
+      font-weight: 700;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .print-toolbar button.close {
+      background: #242424;
+      color: #ffffff;
+      border: 1px solid #404040;
+      margin-left: 10px;
+    }
+    .watermark {
+      position: absolute;
+      top: 52%;
+      left: 50%;
+      transform: translate(-50%, -50%) rotate(-30deg);
+      font-size: 62px;
+      font-family: "Bebas Neue", sans-serif;
+      letter-spacing: 6px;
+      color: rgba(229, 9, 20, 0.045);
+      white-space: nowrap;
+      pointer-events: none;
+      z-index: 0;
+    }
+    .doc-content {
+      position: relative;
+      z-index: 1;
+    }
+    .doc-content table:not(.nf-print-shell) { width: 100%; border-collapse: collapse; margin: 16px 0; }
+    .doc-content table:not(.nf-print-shell) th { background: #141414; color: #ffffff; font-weight: 700; text-align: left; padding: 9px 10px; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.6px; }
+    .doc-content table:not(.nf-print-shell) td { border-bottom: 1px solid #e5e5e5; padding: 8px 10px; font-size: 12px; color: #141414; }
+    table.nf-print-shell { width: 100%; border-collapse: collapse; margin: 0; border: none; }
+    td.nf-print-shell-td { border: none !important; padding: 0 !important; background: transparent !important; vertical-align: top; }
+    tfoot.nf-print-shell-foot { display: table-footer-group; }
+    .nf-page-sign-bar {
+      margin-top: 14px;
+      padding: 8px 10px 4px;
+      border-top: 1.5px solid #222222;
+      background: #ffffff;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 12px;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .amt { font-weight: 800; font-variant-numeric: tabular-nums; }
+    .seal-box {
+      border: 2px dashed #E50914;
+      background: #FFF8F8;
+      border-radius: 6px;
+      padding: 10px 14px;
+      text-align: center;
+      display: inline-block;
+      min-width: 148px;
+    }
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      .print-toolbar { display: none !important; }
+      .print-doc-container { border: ${neutral ? '1.5px solid #141414' : 'none'}; border-top: ${neutral ? '3px solid #141414' : '4px solid #E50914'}; box-shadow: none; padding: ${neutral ? '16px 20px' : '0'}; max-width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="print-toolbar">
+    ${neutral
+      ? `<div style="font-weight:700;display:flex;align-items:center;gap:10px"><span style="font-size:15px;letter-spacing:0.6px;text-transform:uppercase">${signPerPage ? 'Legal Document · Sign Per Page' : 'Promissory Note'}</span><span style="color:#B3B3B3;font-size:12px">Neutral A4 Legal Document</span></div>`
+      : `<div style="font-weight:700;display:flex;align-items:center;gap:10px"><span style="font-family:'Bebas Neue',sans-serif;font-size:20px;color:#E50914;letter-spacing:1.5px">GANGAYA</span><span style="color:#B3B3B3;font-size:12.5px">${signPerPage ? 'Official PDF · Sign Per Page Active' : 'Official PDF Statement'}</span></div>`}
+    <div>
+      <button onclick="window.print()">Print / Save PDF</button>
+      <button class="close" onclick="window.close()">Close</button>
+    </div>
+  </div>
+  <div class="print-doc-container">
+    ${neutral ? '' : '<div class="watermark">GANGAYA FINANCE</div>'}
+    <div class="doc-content">
+      ${wrappedBody}
+    </div>
+  </div>
+  <script>
+    window.addEventListener('load', () => {
+      setTimeout(() => {
+        window.focus();
+        window.print();
+      }, 400);
+    });
+  <\/script>
+</body>
+</html>`;
+  w.document.open();
+  w.document.write(html);
+  w.document.close();
+}
+
+function printReceiptDoc(r) {
+  if (!r) return;
+  const m = mem(r.mid) || { name: 'Member', te: '', phone: '', vid: '' };
+  const v = vil(m.vid);
+  const verifyUrl = location.origin + location.pathname + '#vr-' + r.id;
+  const qrHtml = buildQrSvg(verifyUrl, 86) || `<img src="https://api.qrserver.com/v1/create-qr-code/?size=96x96&data=${encodeURIComponent(verifyUrl)}" alt="Verification QR" style="width:84px;height:84px">`;
+  const html = `
+    <div style="display:flex;justify-content:space-between;align-items:center;background:#141414;color:#ffffff;padding:16px 20px;border-radius:6px;border-bottom:3px solid #E50914;margin-bottom:18px">
+      <div>
+        <div style="font-family:'Bebas Neue',sans-serif;font-size:28px;letter-spacing:2px;color:#E50914;line-height:1">GANGAYA FINANCE</div>
+        <div style="font-size:11px;color:#B3B3B3;letter-spacing:0.8px;text-transform:uppercase;margin-top:2px">Private Community Credit · Est. 1992 · Andhra Pradesh</div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:12px;font-weight:800;color:#ffffff;text-transform:uppercase">${tr('OFFICIAL PAYMENT RECEIPT','అధికారిక చెల్లింపు రసీదు')}</div>
+        <div style="font-size:11px;color:#B3B3B3;margin-top:2px">Ref #${esc(r.id)} · ${r.d}</div>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;background:#f7f7f7;border:1px solid #dddddd;border-left:4px solid #E50914;border-radius:6px;padding:14px 18px;margin-bottom:18px">
+      <div>
+        <div style="font-size:10.5px;color:#525252;font-weight:700;text-transform:uppercase;letter-spacing:0.6px">${tr('Borrower Details','రుణగ్రహీత వివరాలు')}</div>
+        <div style="font-size:17px;font-weight:800;color:#141414;margin-top:2px">${esc(nm(m))}</div>
+        <div style="font-size:12px;color:#404040">Khata #${esc(m.id.toUpperCase())} · Ph: ${esc(m.phone)}</div>
+        <div style="font-size:12px;color:#404040">Village: ${esc(vl(v))} (${day(v.day)})</div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:10.5px;color:#525252;font-weight:700;text-transform:uppercase;letter-spacing:0.6px">${tr('Amount Received','స్వీకరించిన మొత్తం')}</div>
+        <div class="amt" style="font-size:32px;color:#141414;margin-top:2px">${inr(r.amt)}</div>
+        <div style="font-size:12px;font-weight:700;color:#15803d">PAID · ${r.mode === 'upi' ? 'UPI / Digital' : 'Cash Payment'}</div>
+      </div>
+    </div>
+
+    <table style="width:100%;border-collapse:collapse;margin-bottom:18px">
+      <thead>
+        <tr>
+          <th>Particulars</th>
+          <th>Details</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>Payment Mode</b></td>
+          <td>${r.mode === 'upi' ? 'Digital UPI' : 'Direct Cash'}</td>
+        </tr>
+        ${r.utr ? `<tr><td><b>UPI Ref / UTR Number</b></td><td><code>${esc(r.utr)}</code></td></tr>` : ''}
+        <tr>
+          <td><b>Collected & Acknowledged By</b></td>
+          <td>${esc(r.by || 'Field Collector')}</td>
+        </tr>
+        <tr>
+          <td><b>Remaining Loan Balance</b></td>
+          <td><b class="amt" style="font-size:15px;color:${r.bal>0?'#E50914':'#15803d'}">${inr(r.bal)}</b></td>
+        </tr>
+        <tr>
+          <td><b>Transaction Timestamp</b></td>
+          <td>${new Date(r.ts).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:24px;padding-top:16px;border-top:1px dashed #cccccc">
+      <div style="display:flex;align-items:center;gap:14px">
+        <div style="border:1px solid #cccccc;padding:4px;border-radius:4px;background:#ffffff">${qrHtml}</div>
+        <div style="font-size:11px;color:#525252;max-width:260px">
+          <b style="color:#141414">Scan to Verify Authenticity</b><br>
+          This official receipt is recorded in the Gangaya Finance registry.
+        </div>
+      </div>
+      <div class="seal-box">
+        <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#E50914">GANGAYA FINANCE</div>
+        <div style="font-size:12px;font-weight:800;color:#141414;margin:4px 0">VERIFIED RECEIPT</div>
+        <div style="font-size:9px;color:#525252">Authorized Signatory</div>
+      </div>
+    </div>
+  `;
+  printIsolatedDoc(`Receipt #${r.id} - Gangaya Finance`, html);
+}
+
+function printPassbookDoc(m) {
+  if (!m) return;
+  const l = loanOf(m), d = due(m), p = paidOf(m), v = vil(m.vid);
+  const k = S.kyc[m.id] || {};
+  const ts = borrowerTrustScore(m);
+  const txns = S.txns.filter(t => t.mid === m.id).sort((a,b) => (a.ts||0)-(b.ts||0));
+  let runBal = 0;
+  const rows = txns.map(t => {
+    const isLoan = t.type === 'loan';
+    if (isLoan) runBal += (t.repay || t.amt);
+    else runBal = Math.max(0, runBal - t.amt);
+    const modeLabel = isLoan ? (t.by || 'Disbursement') : (t.mode === 'upi' ? ('UPI' + (t.utr ? ' (' + esc(t.utr) + ')' : '')) : tr('Cash','నగదు'));
+    return `
+      <tr>
+        <td style="white-space:nowrap">${t.d}</td>
+        <td><b>${isLoan ? tr('Loan Disbursed','రుణం మంజూరు') : tr('Repayment','వాయిదా చెల్లింపు')}</b></td>
+        <td>${modeLabel}</td>
+        <td style="text-align:right;font-weight:700;color:${isLoan ? '#141414' : '#15803d'}">${isLoan ? '+' : '-'}${inr(t.amt)}</td>
+        <td style="text-align:right;font-weight:700">${inr(runBal)}</td>
+      </tr>
+    `;
+  }).join('');
+
+  const html = `
+    <div style="display:flex;justify-content:space-between;align-items:center;background:#141414;color:#ffffff;padding:16px 20px;border-radius:6px;border-bottom:3px solid #E50914;margin-bottom:18px">
+      <div>
+        <div style="font-family:'Bebas Neue',sans-serif;font-size:28px;letter-spacing:2px;color:#E50914;line-height:1">GANGAYA FINANCE</div>
+        <div style="font-size:11px;color:#B3B3B3;letter-spacing:0.8px;text-transform:uppercase;margin-top:2px">Private Community Credit · Est. 1992 · Andhra Pradesh</div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:12px;font-weight:800;color:#ffffff;text-transform:uppercase">${tr('OFFICIAL KHATA PASSBOOK','రుణగ్రహీత ఖాతా పాస్‌బుక్')}</div>
+        <div style="font-size:11px;color:#B3B3B3;margin-top:2px">Ref #KHATA-${esc(m.id.toUpperCase())} · ${ist()}</div>
+      </div>
+    </div>
+
+    <div style="background:#f7f7f7;border:1px solid #dddddd;border-left:4px solid #E50914;border-radius:6px;padding:14px 18px;margin-bottom:18px">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:1px dashed #cccccc;padding-bottom:10px;margin-bottom:10px">
+        <div>
+          <div style="font-size:10.5px;color:#525252;font-weight:700;text-transform:uppercase">BORROWER ACCOUNT & PROFILE</div>
+          <div style="font-size:18px;font-weight:800;color:#141414;margin-top:2px">${esc(nm(m))} ${m.name !== m.te ? ' / ' + esc(m.name) : ''}</div>
+          <div style="font-size:12.5px;color:#404040"><b>Phone:</b> ${esc(m.phone)} · <b>Village:</b> ${esc(vl(v))} (${day(v.day)})</div>
+        </div>
+        <div style="text-align:right">
+          <div style="background:#141414;color:#ffffff;font-size:11.5px;font-weight:700;padding:4px 10px;border-radius:4px;display:inline-block;border:1px solid #E50914">
+            TRUST ${ts.score} · ${esc(ts.tier)}
+          </div>
+          <div style="font-size:11px;color:#15803d;font-weight:700;margin-top:4px">${k.status === 'verified' ? '✓ KYC VERIFIED' : 'KHATA REGISTERED'}</div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1.2fr 0.8fr;gap:12px;font-size:12px;line-height:1.6">
+        <div>
+          <div><b>Residential Address:</b> ${esc(k.addr || 'On File with Field Officer')}</div>
+          <div><b>Aadhaar ID (Masked):</b> XXXX-XXXX-${esc(k.aadhaar || 'XXXX')}</div>
+        </div>
+        <div>
+          <div><b>Weekly Installment:</b> ${inr(l.inst)} (Every ${day(v.day)})</div>
+          <div><b>Loan Status:</b> ${d <= 0 ? 'Fully Cleared ✓' : 'Active Account'}</div>
+        </div>
+      </div>
+
+      <div style="border-top:1px dashed #cccccc;margin-top:10px;padding-top:10px;display:flex;justify-content:space-between;flex-wrap:wrap;font-size:12.5px">
+        <span><b>Principal Disbursed:</b> ${inr(l.amt)}</span>
+        <span><b>Total Repayable:</b> ${inr(l.repay)}</span>
+        <span><b>Total Paid:</b> <span style="color:#15803d;font-weight:800">${inr(p)}</span></span>
+        <span><b>Current Net Due:</b> <span style="color:${d>0?'#E50914':'#15803d'};font-weight:800">${inr(d)}</span></span>
+      </div>
+    </div>
+
+    <table style="width:100%;border-collapse:collapse">
+      <thead>
+        <tr>
+          <th>Date</th>
+          <th>Particulars</th>
+          <th>Mode / Ref</th>
+          <th style="text-align:right">Amount (INR)</th>
+          <th style="text-align:right">Running Due</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows || `<tr><td colspan="5" style="text-align:center;padding:24px;color:#525252">No transactions recorded in this khata yet.</td></tr>`}
+      </tbody>
+    </table>
+
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:28px;padding-top:16px;border-top:1px dashed #cccccc">
+      <div style="font-size:11px;color:#525252">
+        Official digital passbook generated on ${ist()} IST.<br>
+        All entries synchronized with Gangaya Finance Cloud Registry.
+      </div>
+      <div class="seal-box">
+        <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#E50914">GANGAYA FINANCE</div>
+        <div style="font-size:12px;font-weight:800;color:#141414;margin:4px 0">OFFICIAL LEDGER</div>
+        <div style="font-size:9px;color:#525252">Certified True Copy</div>
+      </div>
+    </div>
+  `;
+  printIsolatedDoc(`Passbook_${m.id.toUpperCase()}_Gangaya_Finance`, html);
+}
+function printAgreementDoc(m) {
+  if (!m) return;
+  const l = loanOf(m), v = vil(m.vid), d = due(m);
+  const sigDate = m.consent ? new Date(m.consent.ts).toLocaleDateString('en-IN') : ist();
+  const html = `
+    <div style="display:flex;justify-content:space-between;align-items:center;background:#141414;color:#ffffff;padding:16px 20px;border-radius:6px;border-bottom:3px solid #E50914;margin-bottom:18px">
+      <div>
+        <div style="font-family:'Bebas Neue',sans-serif;font-size:28px;letter-spacing:2px;color:#E50914;line-height:1">GANGAYA FINANCE</div>
+        <div style="font-size:11px;color:#B3B3B3;letter-spacing:0.8px;text-transform:uppercase;margin-top:2px">Private Community Credit · Est. 1992 · Andhra Pradesh</div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:12px;font-weight:800;color:#ffffff;text-transform:uppercase">${tr('LOAN FACILITY AGREEMENT','రుణ సదుపాయ ఒప్పందం')}</div>
+        <div style="font-size:11px;color:#B3B3B3;margin-top:2px">Ref #AGR-${esc(m.id.toUpperCase())}</div>
+      </div>
+    </div>
+
+    <div style="background:#f7f7f7;border:1px solid #dddddd;border-left:4px solid #E50914;border-radius:6px;padding:14px 18px;margin-bottom:18px;font-size:13px;line-height:1.7">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <div><b>Borrower Name:</b> ${esc(nm(m))}</div>
+        <div><b>Khata Number:</b> #${esc(m.id.toUpperCase())}</div>
+        <div><b>Mobile Number:</b> ${esc(m.phone)}</div>
+        <div><b>Village / Collection Center:</b> ${esc(vl(v))} (${day(v.day)})</div>
+        <div><b>Principal Disbursed:</b> ${inr(l.amt)}</div>
+        <div><b>Total Repayable:</b> ${inr(l.repay)}</div>
+        <div><b>Weekly Installment:</b> ${inr(l.inst)}</div>
+        <div><b>Tenure & Frequency:</b> Weekly on ${day(v.day)}</div>
+      </div>
+    </div>
+
+    <div style="font-size:12px;line-height:1.6;margin-bottom:18px">
+      <h3 style="font-size:14px;margin-bottom:8px;color:#141414">Terms and Conditions / నిబంధనలు మరియు షరతులు:</h3>
+      <ol style="margin:0 0 0 18px;padding:0;color:#333333">
+        <li style="margin-bottom:6px"><b>Weekly Repayment Commitment:</b> The borrower agrees to pay the agreed installment amount (${inr(l.inst)}) promptly every week on the scheduled collection day (${day(v.day)}) to the authorized field officer or via official UPI.</li>
+        <li style="margin-bottom:6px"><b>Official Receipts:</b> Every repayment shall be acknowledged by Gangaya Finance through an instant official digital receipt containing a verification QR code.</li>
+        <li style="margin-bottom:6px"><b>Pre-closure Without Penalty:</b> The borrower is entitled to repay the entire remaining balance (${inr(d)}) in advance without any penalty, foreclosure charges, or lock-in fee.</li>
+        <li style="margin-bottom:6px"><b>Truthful Representation:</b> The borrower confirms that all provided personal information, address, and KYC details are accurate and truthful.</li>
+        <li style="margin-bottom:6px"><b>Dispute Resolution:</b> In case of any dispute or payment mismatch, the entries recorded in the official Gangaya Finance ledger and verified UPI UTR references shall serve as binding proof.</li>
+      </ol>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:14px;margin-top:32px;padding-top:20px;border-top:1px dashed #cccccc">
+      <div style="display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap">
+        <div>
+          <div style="border-bottom:2px solid #141414;width:200px;margin-bottom:6px;padding-bottom:4px;font-weight:800">
+            ${(S.kyc && S.kyc[m.id] && S.kyc[m.id].digSign) ? `<img src="${S.kyc[m.id].digSign}" alt="Signature" style="max-height:42px;display:block;margin-bottom:2px">` : ''}${esc(nm(m))}
+          </div>
+          <div style="font-size:11px;color:#404040">
+            <b>Borrower Signature / Digital Auth</b><br>
+            Mobile: ${esc(m.phone)} · Date: ${sigDate}
+          </div>
+        </div>
+        <div style="width:106px;height:78px;border:1.5px solid #404040;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;text-align:center;font-size:9.5px;color:#333333;padding:5px">
+          <b>Left Thumb (LTI)</b>
+          <span>ఎడమ బొటనవేలు</span>
+        </div>
+      </div>
+      <div class="seal-box">
+        <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#E50914">GANGAYA FINANCE</div>
+        <div style="font-size:12px;font-weight:800;color:#141414;margin:4px 0">EXECUTED & SEALED</div>
+        <div style="font-size:9px;color:#525252">Managing Proprietor</div>
+      </div>
+    </div>
+  `;
+  printIsolatedDoc(`Agreement_${m.id.toUpperCase()}_Gangaya_Finance`, html, {
+    signPerPage: {
+      signerName: nm(m),
+      dateStr: sigDate,
+      lang: 'bi',
+      includeLti: true,
+      refText: 'Ref #AGR-' + m.id.toUpperCase()
+    }
+  });
+}
+
+/* Official No Dues Certificate (NOC) & Closure Letter */
+function printNocDoc(m) {
+  if (!m) return;
+  const c = loanCycle(m);
+  const v = vil(m.vid);
+  const nocRef = 'NOC-' + m.id.toUpperCase() + '-' + ist().replace(/-/g, '');
+  const verifyText = (typeof location !== 'undefined' ? location.origin + location.pathname : 'https://gangaya-money-lending.vercel.app/') + '#noc-' + nocRef;
+  const qrHtml = buildQrSvg(verifyText, 86);
+  const html = `
+    <div style="display:flex;justify-content:space-between;align-items:center;background:#141414;color:#ffffff;padding:16px 20px;border-radius:6px;border-bottom:3px solid #E50914;margin-bottom:18px">
+      <div>
+        <div style="font-family:'Bebas Neue',sans-serif;font-size:28px;letter-spacing:2px;color:#E50914;line-height:1">GANGAYA FINANCE</div>
+        <div style="font-size:11px;color:#B3B3B3;letter-spacing:0.8px;text-transform:uppercase;margin-top:2px">Private Community Credit · Est. 1992 · Andhra Pradesh</div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:12px;font-weight:800;color:#46D369;text-transform:uppercase">${tr('NO DUES CERTIFICATE (NOC)','నిరభ్యంతర పత్రం (NOC)')}</div>
+        <div style="font-size:11px;color:#B3B3B3;margin-top:2px">Ref #${esc(nocRef)} · ${ist()}</div>
+      </div>
+    </div>
+
+    <div style="background:#DCFCE7;border:1px solid #86EFAC;border-left:5px solid #15803D;border-radius:6px;padding:14px 18px;margin-bottom:18px">
+      <div style="font-size:14px;font-weight:800;color:#15803D">✓ TO WHOMSOEVER IT MAY CONCERN — ZERO PENDING DUES</div>
+      <div style="font-size:12.5px;color:#141414;margin-top:4px">This is to certify that the borrower below has paid all agreed installments and closed their Gangaya Finance account cleanly with <b>₹0 outstanding dues</b>.</div>
+    </div>
+
+    <div style="background:#f7f7f7;border:1px solid #dddddd;border-left:4px solid #E50914;border-radius:6px;padding:14px 18px;margin-bottom:18px;font-size:13px;line-height:1.7">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <div><b>Borrower Name:</b> ${esc(nm(m))}</div>
+        <div><b>Khata Account:</b> #${esc(m.id.toUpperCase())}</div>
+        <div><b>Registered Mobile:</b> ${esc(m.phone)}</div>
+        <div><b>Village Center:</b> ${esc(vl(v))}</div>
+        <div><b>Total Principal Disbursed:</b> ${inr(c.allAmt)}</div>
+        <div><b>Total Repaid to Date:</b> ${inr(paidOf(m))}</div>
+        <div><b>Current Outstanding Balance:</b> <b style="color:#15803D">${inr(Math.max(0, c.due))}</b></div>
+        <div><b>Certificate Date:</b> ${ist()}</div>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:28px;padding-top:16px;border-top:1px dashed #cccccc">
+      <div style="display:flex;align-items:center;gap:14px">
+        ${qrHtml ? `<div style="border:1px solid #cccccc;padding:4px;border-radius:4px;background:#ffffff">${qrHtml}</div>` : ''}
+        <div style="font-size:11px;color:#525252;max-width:260px">
+          <b style="color:#141414">Verified Closure Registry</b><br>
+          All obligations under Khata #${esc(m.id.toUpperCase())} stand settled in full. Eligible for fresh credit cycles anytime.
+        </div>
+      </div>
+      <div class="seal-box">
+        <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#E50914">GANGAYA FINANCE</div>
+        <div style="font-size:12px;font-weight:800;color:#15803D;margin:4px 0">LOAN CLOSED ✓</div>
+        <div style="font-size:9px;color:#525252">Managing Proprietor</div>
+      </div>
+    </div>
+  `;
+  printIsolatedDoc(`NOC_${m.id.toUpperCase()}_Gangaya_Finance`, html);
+}
+
+/* Visual Principal-vs-Margin Amortization Split Calculator */
+function buildAmortSchedule(amt, repay, inst, totalInst, paidCount) {
+  const n = Math.max(1, Number(totalInst) || 1);
+  const prinTotal = Math.max(0, Number(amt) || 0);
+  const totRepay = Math.max(prinTotal, Number(repay) || prinTotal);
+  const marginTotal = Math.max(0, totRepay - prinTotal);
+  const prinPerWk = Math.round(prinTotal / n);
+  const marginPerWk = Math.max(0, Math.round(marginTotal / n));
+  const eachInst = Number(inst) || Math.round(totRepay / n);
+  let bal = totRepay;
+  const rows = [];
+  for (let w = 1; w <= Math.min(52, n); w++) {
+    const dueWk = w === n ? Math.max(0, bal) : Math.min(eachInst, bal);
+    const pPart = w === n ? Math.max(0, prinTotal - prinPerWk * (n - 1)) : Math.min(prinPerWk, dueWk);
+    const mPart = Math.max(0, dueWk - pPart);
+    bal = Math.max(0, bal - dueWk);
+    const status = w <= paidCount ? 'paid' : (w === paidCount + 1 ? 'due' : 'upcoming');
+    rows.push({ week: w, installment: dueWk, principal: pPart, margin: mPart, balance: bal, status });
+  }
+  return { totalInst: n, principal: prinTotal, margin: marginTotal, totalRepay: totRepay, rows };
+}
+
+function openAmortModal(mid) {
+  const m = mem(mid);
+  if (!m) return;
+  const c = loanCycle(m);
+  if (!c.repay || c.totalInst <= 0) return toast(tr('No active loan schedule to amortize','రుణ షెడ్యూల్ లేదు'));
+  const sch = buildAmortSchedule(c.amt, c.repay, c.inst, c.totalInst, c.paidCount);
+  const pPct = sch.totalRepay > 0 ? Math.round((sch.principal / sch.totalRepay) * 100) : 100;
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+      <div style="font-size:11px;font-weight:800;letter-spacing:1px;color:var(--brass)">${tr('KEY FACT & AMORTIZATION SCHEDULE','అసలు & వడ్డీ పూర్తి వివరణ')}</div>
+      <h3 style="margin:4px 0 0">${esc(nm(m))} · ${sch.totalInst} ${tr('Weeks','వారాలు')}</h3>
+    </div>
+    <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:12px 14px;margin-bottom:12px">
+      <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px">
+        <span><b>${tr('Principal','అసలు')}:</b> ${inr(sch.principal)} (${pPct}%)</span>
+        <span><b>${tr('Agreed Margin','వడ్డీ / ఫీజు')}:</b> ${inr(sch.margin)} (${100-pPct}%)</span>
+      </div>
+      <div class="bar" style="height:8px;background:var(--brass);margin:0"><i style="width:${pPct}%;background:var(--ok)"></i></div>
+    </div>
+    <div style="max-height:330px;overflow:auto;border:1px solid var(--line);border-radius:6px">
+      <table style="width:100%;border-collapse:collapse;font-size:12px">
+        <thead>
+          <tr style="background:#141414;color:#ffffff">
+            <th style="padding:8px;text-align:left">${tr('Wk','వా')}</th>
+            <th style="padding:8px;text-align:right">${tr('EMI','వాయిదా')}</th>
+            <th style="padding:8px;text-align:right">${tr('Principal','అసలు')}</th>
+            <th style="padding:8px;text-align:right">${tr('Margin','వడ్డీ')}</th>
+            <th style="padding:8px;text-align:right">${tr('Balance','నిల్వ')}</th>
+            <th style="padding:8px;text-align:right">${tr('Status','స్థితి')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${sch.rows.map(r => `
+            <tr>
+              <td style="padding:7px 8px;border-bottom:1px solid var(--line)"><b>W${r.week}</b></td>
+              <td style="padding:7px 8px;border-bottom:1px solid var(--line);text-align:right">${inr(r.installment)}</td>
+              <td style="padding:7px 8px;border-bottom:1px solid var(--line);text-align:right">${inr(r.principal)}</td>
+              <td style="padding:7px 8px;border-bottom:1px solid var(--line);text-align:right">${inr(r.margin)}</td>
+              <td style="padding:7px 8px;border-bottom:1px solid var(--line);text-align:right;font-weight:700">${inr(r.balance)}</td>
+              <td style="padding:7px 8px;border-bottom:1px solid var(--line);text-align:right">
+                <span class="chip ${r.status==='paid'?'ok':r.status==='due'?'warn':''}" style="font-size:10px">${r.status==='paid'?'✓ Paid':r.status==='due'?'Next':'Sched'}</span>
+              </td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button class="gold grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
+    </div>
+  `);
+}
+
+/* ---------- Neutral Promissory Note Preparation (Admin Only) ---------- */
+function numberToIndianWords(num) {
+  const n = Math.floor(Math.abs(Number(num) || 0));
+  if (!n) return 'Zero Rupees Only';
+  const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const twoDigits = x => x < 20 ? ones[x] : (tens[Math.floor(x / 10)] + (x % 10 ? ' ' + ones[x % 10] : ''));
+  const parts = [];
+  const crore = Math.floor(n / 10000000);
+  const lakh = Math.floor((n % 10000000) / 100000);
+  const thousand = Math.floor((n % 100000) / 1000);
+  const hundred = Math.floor((n % 1000) / 100);
+  const rem = n % 100;
+  if (crore) parts.push((crore >= 100 ? numberToIndianWords(crore).replace(/ Rupees Only$/, '') : twoDigits(crore)) + ' Crore');
+  if (lakh) parts.push(twoDigits(lakh) + ' Lakh');
+  if (thousand) parts.push(twoDigits(thousand) + ' Thousand');
+  if (hundred) parts.push(ones[hundred] + ' Hundred');
+  if (rem) parts.push((parts.length ? 'and ' : '') + twoDigits(rem));
+  return parts.join(' ').trim() + ' Rupees Only';
+}
+
+function numberToTeluguWords(num) {
+  const n = Math.floor(Math.abs(Number(num) || 0));
+  if (!n) return 'సున్నా రూపాయలు మాత్రమే';
+  const ones = ['', 'ఒక', 'రెండు', 'మూడు', 'నాలుగు', 'ఐదు', 'ఆరు', 'ఏడు', 'ఎనిమిది', 'తొమ్మిది', 'పది', 'పదకొండు', 'పన్నెండు', 'పదమూడు', 'పద్నాలుగు', 'పదిహేను', 'పదహారు', 'పదిహేడు', 'పద్దెనిమిది', 'పందొమ్మిది'];
+  const tens = ['', '', 'ఇరవై', 'ముప్పై', 'నలభై', 'యాభై', 'అరవై', 'డెబ్బై', 'ఎనభై', 'తొంభై'];
+  const two = x => x < 20 ? ones[x] : (tens[Math.floor(x / 10)] + (x % 10 ? ' ' + ones[x % 10] : ''));
+  const parts = [];
+  const cr = Math.floor(n / 10000000);
+  const lk = Math.floor((n % 10000000) / 100000);
+  const th = Math.floor((n % 100000) / 1000);
+  const hd = Math.floor((n % 1000) / 100);
+  const rm = n % 100;
+  if (cr) parts.push(cr === 1 ? (lk || th || hd || rm ? 'ఒక కోటి' : 'కోటి') : two(cr) + ' కోట్ల');
+  if (lk) parts.push(lk === 1 ? 'ఒక లక్ష' : two(lk) + ' లక్షల');
+  if (th) parts.push(th === 1 ? (hd || rm ? 'వెయ్యి' : 'ఒక వెయ్యి') : two(th) + (hd || rm ? ' వేల' : ' వేల'));
+  if (hd) parts.push(hd === 1 ? (rm ? 'నూట' : 'వంద') : ones[hd] + ' వందల');
+  if (rm) parts.push(two(rm));
+  return parts.join(' ').trim() + ' రూపాయలు మాత్రమే';
+}
+
+function buildEmptyPNoteDraft() {
+  const lnd = (S && S.settings && S.settings.lender) ? S.settings.lender : {};
+  const dStr = ist();
+  return {
+    id: '',
+    mid: '',
+    docType: 'pnote',
+    agrBrand: 'neutral',
+    syncToMember: true,
+    noteNo: '',
+    date: dStr,
+    startDate: dStr,
+    repayMode: 'Cash / Collector / Official UPI',
+    customClauses: '',
+    place: '',
+    docLang: 'bi',
+    bName: '',
+    bRelType: 'S/o',
+    bRelName: '',
+    bAge: '',
+    bPhone: '',
+    bAddr: '',
+    bIdType: 'Aadhaar',
+    bIdNo: '',
+    lName: lnd.name || '',
+    lRelType: lnd.relType || 'S/o',
+    lRelName: lnd.relName || '',
+    lPhone: lnd.phone || '',
+    lAddr: lnd.address || '',
+    saveLender: true,
+    amt: '',
+    mode: 'Cash',
+    refNo: '',
+    purpose: 'Personal / Family Necessity',
+    termType: 'demand',
+    rate: '2',
+    rateUnit: 'per100',
+    repay: '',
+    inst: '',
+    weeks: '20',
+    day: 'Sunday',
+    dueDate: '',
+    penaltyType: 'none',
+    penaltyVal: '',
+    penaltyGrace: '',
+    penaltyTillDate: '',
+    penaltyActionType: 'handover',
+    penaltyAction: 'Surety / pledged security handed over to & taken over by Lender without objection',
+    penaltyNote: '',
+    suretyMode: 'both',
+    suretyLiableAfterDate: true,
+    sName: '',
+    sRel: '',
+    sPhone: '',
+    sAddr: '',
+    sAsset: '',
+    jurisdiction: '',
+    includeStamp: true,
+    includeLti: true,
+    signPerPage: true,
+    includeW1: true,
+    includeW2: true,
+    w1Name: '', w1Rel: '', w1Addr: '', w1Phone: '',
+    w2Name: '', w2Rel: '', w2Addr: '', w2Phone: ''
+  };
+}
+
+function getPNoteDraft() {
+  if (!window.pnDraft) window.pnDraft = buildEmptyPNoteDraft();
+  return window.pnDraft;
+}
+
+function openPNoteForMember(mid) {
+  const m = mem(mid);
+  const d = buildEmptyPNoteDraft();
+  if (m) {
+    const v = vil(m.vid);
+    const k = (S.kyc && S.kyc[m.id]) ? S.kyc[m.id] : null;
+    const cyc = loanCycle(m);
+    const actLoan = loanOf(m);
+    d.mid = m.id;
+    d.suretyMode = 'none';
+    d.noteNo = 'PN-' + ist().replace(/-/g, '') + '-' + Math.floor(100 + Math.random() * 900);
+    d.bName = m.name || '';
+    d.bPhone = m.phone || '';
+    d.bAddr = (k && (k.addr || k.address)) ? (k.addr || k.address) : (v ? v.name : '');
+    d.place = v ? v.name : '';
+    d.jurisdiction = v ? v.name : '';
+    const kAad = (k && (k.aadhaar || k.aadhar)) ? (k.aadhaar || k.aadhar) : '';
+    if (kAad) {
+      d.bIdType = 'Aadhaar';
+      d.bIdNo = /^\d{4}$/.test(kAad) ? ('XXXX-XXXX-' + kAad) : kAad;
+    }
+    const baseAmt = cyc.amt || actLoan.amt || 0;
+    if (baseAmt > 0) {
+      d.amt = String(baseAmt);
+      d.repay = String(cyc.repay || actLoan.repay || Math.round(baseAmt * 1.2));
+      d.inst = String(cyc.inst || actLoan.inst || '');
+      d.weeks = String(cyc.totalInst || 20);
+      if (v && v.day) d.day = v.day;
+      d.termType = 'weekly';
+    }
+  }
+  window.pnDraft = d;
+  if (!isStaff()) U.role = 'a';
+  go('pn');
+}
+
+function readPNoteFromDom() {
+  const d = getPNoteDraft();
+  const val = id => { const el = document.getElementById(id); return el ? el.value : undefined; };
+  const chk = id => { const el = document.getElementById(id); return el ? Boolean(el.checked) : undefined; };
+  const map = {
+    noteNo: 'pn_no', date: 'pn_date', place: 'pn_place', docLang: 'pn_lang',
+    bName: 'pn_bname', bRelType: 'pn_brel_type', bRelName: 'pn_brel_name', bAge: 'pn_bage',
+    bPhone: 'pn_bphone', bAddr: 'pn_baddr', bIdType: 'pn_bid_type', bIdNo: 'pn_bid_no',
+    lName: 'pn_lname', lRelType: 'pn_lrel_type', lRelName: 'pn_lrel_name', lPhone: 'pn_lphone', lAddr: 'pn_laddr',
+    amt: 'pn_amt', mode: 'pn_mode', refNo: 'pn_refno', purpose: 'pn_purpose',
+    termType: 'pn_term_type', rate: 'pn_rate', rateUnit: 'pn_rate_unit',
+    repay: 'pn_repay', inst: 'pn_inst', weeks: 'pn_weeks', day: 'pn_day', dueDate: 'pn_due_date',
+    penaltyType: 'pn_pen_type', penaltyVal: 'pn_pen_val', penaltyGrace: 'pn_pen_grace',
+    penaltyTillDate: 'pn_pen_till', penaltyActionType: 'pn_pen_act_type', penaltyAction: 'pn_pen_action', penaltyNote: 'pn_pen_note',
+    docType: 'pn_doc_type', agrBrand: 'pn_agr_brand', startDate: 'pn_start_date', repayMode: 'pn_repay_mode', customClauses: 'pn_custom_clauses',
+    suretyMode: 'pn_sur_mode', sName: 'pn_sname', sRel: 'pn_srel', sPhone: 'pn_sphone', sAddr: 'pn_saddr', sAsset: 'pn_sasset',
+    jurisdiction: 'pn_jurisdiction',
+    w1Name: 'pn_w1_name', w1Rel: 'pn_w1_rel', w1Addr: 'pn_w1_addr', w1Phone: 'pn_w1_phone',
+    w2Name: 'pn_w2_name', w2Rel: 'pn_w2_rel', w2Addr: 'pn_w2_addr', w2Phone: 'pn_w2_phone'
+  };
+  Object.keys(map).forEach(k => {
+    const v = val(map[k]);
+    if (v !== undefined) d[k] = v;
+  });
+  const sl = chk('pn_save_lender'); if (sl !== undefined) d.saveLender = sl;
+  const is = chk('pn_stamp'); if (is !== undefined) d.includeStamp = is;
+  const il = chk('pn_lti'); if (il !== undefined) d.includeLti = il;
+  const ispp = chk('pn_sign_per_page'); if (ispp !== undefined) d.signPerPage = ispp;
+  const iw1 = chk('pn_inc_w1'); if (iw1 !== undefined) d.includeW1 = iw1;
+  const iw2 = chk('pn_inc_w2'); if (iw2 !== undefined) d.includeW2 = iw2;
+  const isa = chk('pn_sur_after_date'); if (isa !== undefined) d.suretyLiableAfterDate = isa;
+  const ism = chk('pn_sync_mem'); if (ism !== undefined) d.syncToMember = ism;
+  return d;
+}
+
+function markPNoteDirtyIfCollector(d) {
+  if (U.role !== 'a' && d && d.id && isPNoteApproved(d)) d._dirty = true;
+}
+
+function updatePNoteLive() {
+  const d = readPNoteFromDom();
+  const wasDirty = Boolean(d._dirty);
+  markPNoteDirtyIfCollector(d);
+  if (U.role !== 'a' && !wasDirty && d._dirty) {
+    const ab = document.getElementById('pn_action_bar');
+    if (ab) ab.innerHTML = renderPNoteActionBar(d);
+    const sb = document.getElementById('pn_status_banner');
+    if (sb) sb.innerHTML = renderPNoteStatusBanner(d);
+  }
+  const wEl = document.getElementById('pn_words');
+  if (wEl) {
+    if (Number(d.amt) > 0) {
+      wEl.textContent = (d.docLang === 'te') ? numberToTeluguWords(d.amt) : numberToIndianWords(d.amt);
+    } else {
+      wEl.textContent = tr('Enter amount to convert into words', 'మొత్తం నమోదు చేస్తే అక్షరాలలో కనిపిస్తుంది');
+    }
+  }
+  const prevEl = document.getElementById('pn_preview_box');
+  if (prevEl) prevEl.innerHTML = buildPromissoryNoteBodyHtml(d, false);
+}
+
+function autoCalcPNoteWeekly() {
+  const d = readPNoteFromDom();
+  markPNoteDirtyIfCollector(d);
+  const a = Number(d.amt) || 0;
+  const w = Math.max(1, Number(d.weeks) || 20);
+  if (!(a > 0)) return toast(tr('Enter Principal amount first', 'ముందుగా అసలు మొత్తం నమోదు చేయండి'));
+  const c = calcLoanMetrics(a, w);
+  d.repay = String(c.repay);
+  d.inst = String(c.weekly);
+  d.weeks = String(c.weeks);
+  draw();
+}
+
+function duplicateSavedPNote(id) {
+  const f = (S.pnotes || []).find(x => x.id === id);
+  if (!f) return;
+  if (U.role !== 'a' && !isPNoteApproved(f)) {
+    return toast(tr('Duplicate & print unlock after Admin approves this form', 'అడ్మిన్ ఆమోదించిన తర్వాత మాత్రమే ఈ ఆప్షన్ అన్‌లాక్ అవుతుంది'));
+  }
+  const copy = Object.assign(buildEmptyPNoteDraft(), f, {
+    id: '',
+    date: ist(),
+    noteNo: f.mid ? ('PN-' + ist().replace(/-/g, '') + '-' + Math.floor(100 + Math.random() * 900)) : '',
+    createdBy: U.role === 'a' ? 'Admin' : 'Collector',
+    status: U.role === 'a' ? 'approved' : 'draft',
+    approvedBy: U.role === 'a' ? 'Admin' : '',
+    approvedAt: U.role === 'a' ? Date.now() : 0,
+    submittedAt: 0,
+    rejectReason: '',
+    _dirty: false
+  });
+  window.pnDraft = copy;
+  draw();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  toast(tr('Loaded as a new copy — update Borrower/Amount and save', 'కొత్త కాపీగా లోడ్ చేయబడింది — వివరాలు మార్చి సేవ్ చేయండి'));
+}
+
+function switchPNoteTermMode(val) {
+  const d = readPNoteFromDom();
+  markPNoteDirtyIfCollector(d);
+  d.termType = val;
+  if (d.termType === 'weekly' && Number(d.amt) > 0 && !Number(d.repay)) {
+    const c = calcLoanMetrics(Number(d.amt), Number(d.weeks) || 20);
+    d.repay = String(c.repay);
+    d.inst = String(c.weekly);
+  } else if (d.termType === 'fixed' && Number(d.amt) > 0 && !Number(d.repay)) {
+    d.repay = String(Number(d.amt));
+  }
+  draw();
+}
+
+function togglePNoteSelectAndRedraw(field, val) {
+  const d = readPNoteFromDom();
+  markPNoteDirtyIfCollector(d);
+  d[field] = val;
+  draw();
+}
+
+function setPNoteActionPreset(val) {
+  const d = readPNoteFromDom();
+  markPNoteDirtyIfCollector(d);
+  d.penaltyActionType = val;
+  const presets = {
+    handover: 'Surety / pledged security handed over to & taken over by Lender without objection',
+    auction_adjust: 'Lender may sell / realize handed-over surety asset and adjust proceeds against full balance',
+    surety_recover: 'Guarantor / Surety becomes directly liable for full principal, interest & penalty recovery',
+    legal_notice: 'Legal notice, civil court recovery & Negotiable Instruments Act action initiated',
+    custom: ''
+  };
+  if (Object.prototype.hasOwnProperty.call(presets, val)) {
+    d.penaltyAction = presets[val];
+  }
+  draw();
+}
+
+function extractPNoteContext(n, forPrint) {
+  const amtNum = Number(n.amt) || 0;
+  const amtDisp = amtNum > 0 ? inr(amtNum) + '/-' : '₹ ______________/-';
+  const amtWords = amtNum > 0 ? numberToIndianWords(amtNum) : '____________________________________ Rupees Only';
+  const amtWordsTe = amtNum > 0 ? numberToTeluguWords(amtNum) : '____________________________________ రూపాయలు మాత్రమే';
+  const bName = (n.bName || '').trim() || '__________________________';
+  const bRel = (n.bRelName || '').trim() ? `${esc(n.bRelType || 'S/o')} ${esc(n.bRelName.trim())}` : `${esc(n.bRelType || 'S/o')} ______________________`;
+  const bAddr = (n.bAddr || '').trim() || '________________________________';
+  const bPhone = (n.bPhone || '').trim() || '________________';
+  const bAge = (n.bAge || '').trim() ? `, Age: ${esc(n.bAge.trim())} yrs` : '';
+  const bId = (n.bIdNo || '').trim() ? `${esc(n.bIdType || 'ID')}: ${esc(n.bIdNo.trim())}` : '';
+  const lName = (n.lName || '').trim() || '__________________________';
+  const lRel = (n.lRelName || '').trim() ? `${esc(n.lRelType || 'S/o')} ${esc(n.lRelName.trim())}` : `${esc(n.lRelType || 'S/o')} ______________________`;
+  const lAddr = (n.lAddr || '').trim() || '________________________________';
+  const lPhone = (n.lPhone || '').trim() || '________________';
+  const placeDisp = (n.place || '').trim() || '________________';
+  const jurDisp = (n.jurisdiction || n.place || '').trim() || 'Local Civil Jurisdiction';
+  const dateDisp = (n.date || ist()).trim();
+  const startDisp = (n.startDate || dateDisp).trim();
+  const modeDisp = esc(n.mode || 'Cash') + ((n.refNo || '').trim() ? ` (Ref: ${esc(n.refNo.trim())})` : '');
+  const purposeDisp = esc((n.purpose || '').trim() || 'Personal / Family Necessity');
+  const dl = n.docLang || 'bi';
+  const showEn = dl === 'en' || dl === 'bi';
+  const showTe = dl === 'te' || dl === 'bi';
+  const lbl = (enTxt, teTxt) => dl === 'te' ? teTxt : (dl === 'en' ? enTxt : `${enTxt} / ${teTxt}`);
+
+  let enRepayClause = '';
+  let teRepayClause = '';
+  if (n.termType === 'weekly') {
+    const rep = Number(n.repay) || amtNum;
+    const wInst = Number(n.inst) || (rep && Number(n.weeks) ? Math.round(rep / Number(n.weeks)) : 0);
+    const wks = Number(n.weeks) || 20;
+    const colDay = n.day || 'Sunday';
+    enRepayClause = `in agreed total repayable sum of <b>${rep ? inr(rep) + '/-' : '₹_______/-'}</b> payable via weekly installments of <b>${wInst ? inr(wInst) + '/-' : '₹______'}</b> every <b>${esc(colDay)}</b> over <b>${wks} weeks</b> (or earlier on demand without prepayment penalty)`;
+    teRepayClause = `మొత్తం చెల్లించాల్సిన <b>${rep ? inr(rep) + '/-' : '₹_______/-'}</b> మొత్తాన్ని వారానికి <b>${wInst ? inr(wInst) + '/-' : '₹______'}</b> చొప్పున ప్రతి <b>${esc(DAYS[colDay] || colDay)}</b>, <b>${wks} వారాలలో</b> (లేదా కోరినప్పుడు ముందుగానైనా) చెల్లించుటకు`;
+  } else if (n.termType === 'fixed') {
+    const rep = Number(n.repay) || amtNum;
+    const ddTxt = (n.dueDate || '').trim() ? ` on or before <b>${esc(n.dueDate.trim())}</b>` : ' on demand';
+    const ddTe = (n.dueDate || '').trim() ? ` <b>${esc(n.dueDate.trim())}</b> తేదీ లోపు లేదా అడిగిన వెంటనే` : ' అడిగిన వెంటనే';
+    enRepayClause = `as a fixed sum of <b>${rep ? inr(rep) + '/-' : '₹_______/-'}</b> without extra compounding charges${ddTxt}`;
+    teRepayClause = `ఎలాంటి అదనపు వడ్డీ ఛార్జీలు లేకుండా నికరంగా <b>${rep ? inr(rep) + '/-' : '₹_______/-'}</b> మొత్తాన్ని${ddTe} తిరిగి చెల్లించుటకు`;
+  } else {
+    const rateVal = String(n.rate ?? '').trim() || '___';
+    const isPer100 = (n.rateUnit || 'per100') === 'per100';
+    enRepayClause = isPer100
+      ? `<b>ON DEMAND</b>, with simple interest at the rate of <b>₹${esc(rateVal)} per ₹100 per month</b> from this date until the date of full realization`
+      : `<b>ON DEMAND</b>, with simple interest at the rate of <b>${esc(rateVal)}% per annum</b> from this date until the date of full realization`;
+    teRepayClause = isPer100
+      ? `<b>కోరిన వెంటనే (ON DEMAND)</b>, ఈ తేదీ నుండి అసలు పూర్తిగా చెల్లించే వరకు నూటికి నెలకు <b>₹${esc(rateVal)}</b> వడ్డీతో సహా చెల్లించుటకు`
+      : `<b>కోరిన వెంటనే (ON DEMAND)</b>, ఈ తేదీ నుండి అసలు పూర్తిగా చెల్లించే వరకు సంవత్సరానికి <b>${esc(rateVal)}%</b> వడ్డీతో సహా చెల్లించుటకు`;
+  }
+
+  let enPenClause = '';
+  let tePenClause = '';
+  const pType = n.penaltyType || 'none';
+  const pVal = (n.penaltyVal || '').trim();
+  const pGrace = (n.penaltyGrace || '').trim();
+  const pTill = (n.penaltyTillDate || '').trim();
+  const pAct = (n.penaltyAction || '').trim();
+  const pNote = (n.penaltyNote || '').trim();
+  const sMode = n.suretyMode || ((n.sName || n.sAsset) ? 'both' : 'none');
+  const hasSuretyData = Boolean(
+    sMode !== 'none' &&
+    ((n.sName || '').trim() || (n.sRel || '').trim() || (n.sPhone || '').trim() || (n.sAddr || '').trim() || (n.sAsset || '').trim())
+  );
+  if ((pType !== 'none' && (pVal || pNote || pAct)) || pTill || (hasSuretyData && pAct && n.suretyLiableAfterDate !== false)) {
+    const graceEn = pGrace ? ` after a grace period of ${esc(pGrace)} days` : '';
+    const graceTe = pGrace ? ` (${esc(pGrace)} రోజుల గ్రేస్ పిరియడ్ తర్వాత)` : '';
+    const tillEn = pTill ? ` up to <b>${esc(pTill)}</b>` : '';
+    const tillTe = pTill ? ` <b>${esc(pTill)}</b> తేదీ వరకు మాత్రమే` : '';
+    if (pType === 'fixed_week' && pVal) {
+      enPenClause = `In case of delay or default in payment${graceEn}, a fixed penalty / late fee of <b>₹${esc(pVal)}</b> per delayed installment/week shall apply${tillEn}`;
+      tePenClause = `చెల్లింపులో ఆలస్యం జరిగినట్లయితే${graceTe}, ప్రతి ఆలస్య వాయిదా/వారానికి <b>₹${esc(pVal)}</b> జరిమానా${tillTe} వర్తిస్తుంది`;
+    } else if (pType === 'daily' && pVal) {
+      enPenClause = `In case of overdue default${graceEn}, a daily late fee of <b>₹${esc(pVal)} per day</b> shall be payable${tillEn}`;
+      tePenClause = `గడువు దాటిన తర్వాత${graceTe}, రోజుకు <b>₹${esc(pVal)}</b> చొప్పున ఆలస్య రుసుము${tillTe} చెల్లించవలెను`;
+    } else if (pType === 'extra_pct' && pVal) {
+      enPenClause = `Any overdue amount remaining unpaid${graceEn} shall carry an additional default interest of <b>${esc(pVal)}% per month</b>${tillEn}`;
+      tePenClause = `గడువు దాటి బకాయి ఉన్న మొత్తంపై${graceTe} నెలవారీ అదనంగా <b>${esc(pVal)}%</b> ఆలస్య వడ్డీ${tillTe} చెల్లించవలెను`;
+    }
+    if (pNote) {
+      enPenClause += (enPenClause ? '. ' : '') + esc(pNote);
+      tePenClause += (tePenClause ? '. ' : '') + esc(pNote);
+    }
+    if (pTill || pAct) {
+      const actEnTxt = pAct ? esc(pAct) : 'Surety / pledged security handed over & recovery action initiated';
+      const actTeTxt = pAct ? esc(pAct) : 'హామీ/పూచీకత్తు ఆస్తి స్వాధీనం & పూర్తి రికవరీ చర్యలు';
+      const afterHdrEn = pTill ? `<b>Manual Action After ${esc(pTill)}:</b> If full settlement is not completed on or before <b>${esc(pTill)}</b>, agreed action will be taken — <b>${actEnTxt}</b>.` : `<b>Manual Action on Default:</b> <b>${actEnTxt}</b>.`;
+      const afterHdrTe = pTill ? `<b>${esc(pTill)} తేదీ తర్వాత మాన్యువల్ చర్యలు:</b> ఈ తేదీ లోపు పూర్తి చెల్లింపు జరగకపోతే తీసుకునే చర్యలు — <b>${actTeTxt}</b>.` : `<b>బకాయి చెల్లించని పక్షంలో చర్యలు:</b> <b>${actTeTxt}</b>.`;
+      enPenClause += (enPenClause ? '<br>' : '') + afterHdrEn;
+      tePenClause += (tePenClause ? '<br>' : '') + afterHdrTe;
+    }
+  }
+
+  const showSuretyPerson = hasSuretyData && (sMode === 'person' || sMode === 'both' || Boolean((n.sName || '').trim()));
+  const showSuretyAsset = hasSuretyData && (sMode === 'property' || sMode === 'both' || Boolean((n.sAsset || '').trim()));
+
+  const penSectionHtml = (enPenClause || tePenClause) ? `
+    <div style="border:1px solid #cccccc;border-left:3px solid #141414;background:#f8f8f8;border-radius:4px;padding:10px 12px;margin-bottom:16px;font-size:12px;line-height:1.6;color:#141414;break-inside:avoid;page-break-inside:avoid">
+      <div style="font-size:10.5px;font-weight:800;text-transform:uppercase;color:#222222;margin-bottom:4px">${lbl('Default, Penalty & Post-Date Action', 'ఆలస్య జరిమానా & గడువు తర్వాత చర్యలు')}</div>
+      ${showEn && enPenClause ? `<div>${enPenClause}</div>` : ''}
+      ${showTe && tePenClause ? `<div style="${showEn && enPenClause ? 'margin-top:4px' : ''}">${tePenClause}</div>` : ''}
+    </div>` : '';
+
+  const suretySectionHtml = hasSuretyData ? `
+    <div style="border:1.5px solid #333333;border-radius:4px;padding:12px 14px;background:#fafafa;margin-bottom:18px;font-size:12px;line-height:1.65;color:#141414;break-inside:avoid;page-break-inside:avoid">
+      <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:#141414;border-bottom:1px solid #cccccc;padding-bottom:4px;margin-bottom:8px">${lbl('Surety & Collateral Security Given', 'హామీ & పూచీకత్తు వివరాలు')}</div>
+      ${showSuretyAsset && (n.sAsset || '').trim() ? `
+        <div style="margin-bottom:8px">
+          <div><b>${lbl('Security / Asset / Document Pledged', 'పూచీకత్తు వివరాలు')}:</b> ${esc(n.sAsset.trim())}</div>
+          ${(n.suretyLiableAfterDate !== false && (pTill || pAct)) ? `
+            ${showEn ? `<div style="font-size:11px;color:#333333;margin-top:4px"><b>Agreed Handover Clause:</b> If unpaid on or before ${pTill ? `<b>${esc(pTill)}</b>` : 'the agreed due date'}, the above surety / pledged security stands unconditionally handed over to and enforceable by the Payee/Lender (${esc(pAct || 'to recover full due balance')}).</div>` : ''}
+            ${showTe ? `<div style="font-size:11px;color:#333333;margin-top:3px"><b>హామీ స్వాధీన నిబంధన:</b> ${pTill ? `<b>${esc(pTill)}</b>` : 'గడువు తేదీ'} లోపు పూర్తి చెల్లింపు జరగని యెడల, పైన పేర్కొన్న పూచీకత్తు ఆస్తి/వస్తువును అప్పు ఇచ్చినవారు పూర్తిగా స్వాధీనపరుచుకొని (Handover) వసూలు చేసుకొనుటకు పూర్తి హక్కు కలిగియుందురు.</div>` : ''}
+          ` : ''}
+        </div>` : ''}
+      ${showSuretyPerson ? `
+        <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:14px">
+          <div style="flex:1;min-width:220px">
+            <div><b>${lbl('Surety / Guarantor Name', 'హామీదారుని పేరు')}:</b> ${(n.sName || '').trim() ? esc(n.sName.trim()) : '____________________'}${(n.sRel || '').trim() ? ` (${esc(n.sRel.trim())})` : ''}</div>
+            <div><b>${lbl('Address & Phone', 'చిరునామా & ఫోన్')}:</b> ${(n.sAddr || '').trim() ? esc(n.sAddr.trim()) : '________________'}${(n.sPhone || '').trim() ? ` · ${esc(n.sPhone.trim())}` : ''}</div>
+            ${showEn ? `<div style="font-size:11px;color:#404040;margin-top:4px">I hereby stand as personal surety and undertake joint & direct responsibility for full repayment of the above debt on demand${(n.suretyLiableAfterDate !== false && pTill) ? `, and acknowledge that if unpaid after <b>${esc(pTill)}</b>, full recovery and legal action shall enforce directly against me as Surety` : ''}.</div>` : ''}
+            ${showTe ? `<div style="font-size:11px;color:#404040;margin-top:3px">పైన పేర్కొన్న అప్పు తిరిగి చెల్లించడంలో నేను వ్యక్తిగత హామీదారుడిగా పూర్తి బాధ్యత వహిస్తున్నాను${(n.suretyLiableAfterDate !== false && pTill) ? ` మరియు <b>${esc(pTill)}</b> తర్వాత చెల్లించని పక్షంలో నాపై పూర్తి రికవరీ చర్యలకు కట్టుబడి ఉంటాను` : ''}.</div>` : ''}
+          </div>
+          <div style="text-align:center;min-width:170px">
+            <div style="height:34px;border-bottom:1px solid #141414;margin-bottom:4px"></div>
+            <div style="font-size:11px;font-weight:700">${lbl('Surety Signature', 'హామీదారుని సంతకం')}</div>
+          </div>
+        </div>` : ''}
+    </div>` : '';
+
+  const wBlocks = [];
+  const wRow = (idx, wName, wRel, wAddr, wPhone) => `
+    <div style="border:1px solid #d4d4d4;border-radius:4px;padding:10px 12px;background:#fafafa;break-inside:avoid;page-break-inside:avoid">
+      <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:#333333;margin-bottom:6px">${idx}. ${lbl('Witness', 'సాక్షి')}</div>
+      <div style="font-size:12px;line-height:1.65;color:#141414">
+        <div><b>${lbl('Name','పేరు')}:</b> ${(wName || '').trim() ? esc(wName.trim()) : '____________________'}</div>
+        <div><b>${lbl('S/o, W/o','తండ్రి / భర్త')}:</b> ${(wRel || '').trim() ? esc(wRel.trim()) : '____________________'}</div>
+        <div><b>${lbl('Address','చిరునామా')}:</b> ${(wAddr || '').trim() ? esc(wAddr.trim()) : '____________________'}</div>
+        <div><b>${lbl('Phone','మొబైల్')}:</b> ${(wPhone || '').trim() ? esc(wPhone.trim()) : '______________'}</div>
+      </div>
+      <div style="margin-top:26px;border-top:1px solid #141414;padding-top:4px;font-size:11px;font-weight:700;color:#222222;text-align:center">${lbl('Signature', 'సంతకం')}</div>
+    </div>`;
+  if (n.includeW1 !== false) wBlocks.push(wRow(1, n.w1Name, n.w1Rel, n.w1Addr, n.w1Phone));
+  if (n.includeW2 !== false) wBlocks.push(wRow(2, n.w2Name, n.w2Rel, n.w2Addr, n.w2Phone));
+  const witnessesHtml = wBlocks.length > 0 ? `
+    <div style="display:grid;grid-template-columns:${wBlocks.length === 1 ? '1fr' : (forPrint ? '1fr 1fr' : 'repeat(auto-fit,minmax(min(100%,250px),1fr))')};gap:12px;margin-bottom:22px;break-inside:avoid;page-break-inside:avoid">
+      ${wBlocks.join('')}
+    </div>` : '';
+
+  return {
+    amtNum, amtDisp, amtWords, amtWordsTe, bName, bRel, bAddr, bPhone, bAge, bId,
+    lName, lRel, lAddr, lPhone, placeDisp, jurDisp, dateDisp, startDisp, modeDisp, purposeDisp,
+    dl, showEn, showTe, lbl, enRepayClause, teRepayClause, enPenClause, tePenClause, pTill, pAct,
+    hasSuretyData, showSuretyPerson, showSuretyAsset, penSectionHtml, suretySectionHtml, witnessesHtml
+  };
+}
+
+function buildManualAgreementBodyHtml(n, forPrint) {
+  const c = extractPNoteContext(n, forPrint);
+  const isFirm = n.agrBrand === 'firm';
+  const repayModeTxt = esc((n.repayMode || 'Cash / Collector / Official UPI').trim());
+  const custLines = String(n.customClauses || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const partyTitleLender = isFirm ? c.lbl('Second Party / Creditor', 'రెండవ పక్షం / రుణదాత') : c.lbl('Second Party / Lender', 'రెండవ పక్షం / అప్పు ఇచ్చినవారు');
+  const lenderHeadingName = isFirm ? ((n.lName || '').trim() ? `Gangaya Finance (${esc(n.lName.trim())})` : 'Gangaya Finance') : esc(c.lName);
+
+  const headerHtml = isFirm ? `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;background:#141414;color:#ffffff;padding:16px 20px;border-radius:6px;border-bottom:3px solid #E50914;margin-bottom:16px">
+      <div>
+        <div style="font-family:'Bebas Neue',sans-serif;font-size:28px;letter-spacing:2px;color:#E50914;line-height:1">GANGAYA FINANCE</div>
+        <div style="font-size:11px;color:#B3B3B3;letter-spacing:0.8px;text-transform:uppercase;margin-top:2px">Private Community Credit · Est. 1992 · Andhra Pradesh</div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:13px;font-weight:800;color:#ffffff;text-transform:uppercase">${c.lbl('DETAILED LOAN AGREEMENT', 'పూర్తి రుణ ఒప్పంద పత్రం')}</div>
+        <div style="font-size:11px;color:#B3B3B3;margin-top:2px">${esc(c.dateDisp)}${(n.mid && (n.noteNo||'').trim()) ? ' · Ref #' + esc(n.noteNo.trim()) : ''}</div>
+      </div>
+    </div>` : `
+    <div style="text-align:center;border-bottom:2px solid #141414;padding-bottom:10px;margin-bottom:14px">
+      ${c.showEn ? `<div style="font-size:20px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase;color:#141414">DETAILED LOAN &amp; SURETY AGREEMENT</div>` : ''}
+      ${c.showTe ? `<div style="font-size:16.5px;font-weight:800;color:#141414;margin-top:2px">పూర్తి వివరాలతో కూడిన రుణ &amp; హామీ ఒప్పంద పత్రం</div>` : ''}
+      <div style="font-size:11px;color:#525252;margin-top:4px">${c.dl === 'te' ? 'సంపూర్ణ నిబంధనలు, గడువు & హామీ షరతులతో వ్రాయించి ఇచ్చిన రుణ ఒప్పందం' : 'Comprehensive Personal Loan, Repayment Schedule, Penalty & Surety Handover Agreement'}</div>
+    </div>`;
+
+  return `
+    <div style="color:#141414;background:#ffffff;${forPrint ? '' : 'border:1.5px solid #222222;border-radius:6px;padding:24px;'}font-family:'Plus Jakarta Sans','Noto Sans Telugu',Georgia,serif">
+      ${headerHtml}
+
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;background:#f5f5f5;border:1px solid #d4d4d4;border-radius:4px;padding:10px 14px;margin-bottom:14px;font-size:12.5px">
+        ${(!isFirm && n.mid && (n.noteNo || '').trim()) ? `<div><b>${c.lbl('Ref No','నంబర్')}:</b> ${esc(n.noteNo.trim())}</div>` : ''}
+        <div><b>${c.lbl('Executed At','స్థలం')}:</b> ${esc(c.placeDisp)}</div>
+        <div><b>${c.lbl('Agreement Date','ఒప్పంద తేదీ')}:</b> ${esc(c.dateDisp)}</div>
+        <div><b>${c.lbl('Schedule Start','వాయిదా ప్రారంభం')}:</b> ${esc(c.startDisp)}</div>
+        <div style="border:1.5px solid #141414;background:#ffffff;padding:4px 12px;font-size:15.5px;font-weight:800">${c.amtDisp}</div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:${forPrint ? '1fr 1fr' : 'repeat(auto-fit,minmax(min(100%,250px),1fr))'};gap:10px;margin-bottom:16px;font-size:12px;break-inside:avoid;page-break-inside:avoid">
+        <div style="border:1px solid #d4d4d4;border-radius:4px;padding:10px 12px;background:#fafafa">
+          <div style="font-size:10.5px;font-weight:800;text-transform:uppercase;color:#404040;border-bottom:1px solid #dddddd;padding-bottom:4px;margin-bottom:6px">${c.lbl('First Party / Borrower','మొదటి పక్షం / రుణగ్రహీత')}</div>
+          <div><b>${c.lbl('Name','పేరు')}:</b> ${esc(c.bName)} ${c.bAge}</div>
+          <div><b>${c.lbl('Relation','సంబంధం')}:</b> ${c.bRel}</div>
+          <div><b>${c.lbl('Address','చిరునామా')}:</b> ${esc(c.bAddr)}</div>
+          <div><b>${c.lbl('Mobile','మొబైల్')}:</b> ${esc(c.bPhone)} ${c.bId ? '· ' + c.bId : ''}</div>
+        </div>
+        <div style="border:1px solid #d4d4d4;border-radius:4px;padding:10px 12px;background:#fafafa">
+          <div style="font-size:10.5px;font-weight:800;text-transform:uppercase;color:#404040;border-bottom:1px solid #dddddd;padding-bottom:4px;margin-bottom:6px">${partyTitleLender}</div>
+          <div><b>${c.lbl('Name / Creditor','పేరు / దాత')}:</b> ${lenderHeadingName}</div>
+          <div><b>${c.lbl('Relation','సంబంధం')}:</b> ${c.lRel}</div>
+          <div><b>${c.lbl('Address','చిరునామా')}:</b> ${esc(c.lAddr)}</div>
+          <div><b>${c.lbl('Mobile','మొబైల్')}:</b> ${esc(c.lPhone)}</div>
+        </div>
+      </div>
+
+      <div style="font-size:12.5px;line-height:1.7;margin-bottom:14px;color:#141414">
+        <h4 style="margin:0 0 8px;font-size:13px;text-transform:uppercase;border-bottom:1px solid #dddddd;padding-bottom:4px">${c.lbl('Specified Articles & Legal Covenants','నిర్దిష్ట ఒప్పంద నిబంధనలు & షరతులు')}</h4>
+        <ol style="margin:0 0 0 18px;padding:0">
+          ${c.showEn ? `<li style="margin-bottom:6px"><b>Principal &amp; Consideration Received:</b> The First Party/Borrower acknowledges having received the principal sum of <b>${c.amtDisp}</b> (<i>${esc(c.amtWords)}</i>) on <b>${esc(c.dateDisp)}</b> at <b>${esc(c.placeDisp)}</b> via <b>${c.modeDisp}</b> for <b>${c.purposeDisp}</b>.</li>` : ''}
+          ${c.showTe ? `<li style="margin-bottom:6px"><b>అసలు మొత్తం స్వీకరణ:</b> మొదటి పక్షం (${esc(c.bName)}) ఈ తేదీన (${esc(c.dateDisp)}, ${esc(c.placeDisp)}) <b>${c.modeDisp}</b> ద్వారా <b>${c.amtDisp}</b> (<i>${esc(c.amtWordsTe)}</i>) సొమ్మును తమ <b>${c.purposeDisp}</b> నిమిత్తం అందుకున్నట్లు ధృవీకరిస్తున్నారు.</li>` : ''}
+          ${c.showEn ? `<li style="margin-bottom:6px"><b>Repayment &amp; Interest Schedule:</b> The Borrower promises to repay ${c.enRepayClause}, commencing from <b>${esc(c.startDisp)}</b> through <b>${repayModeTxt}</b>, with zero pre-closure penalty on early full settlement.</li>` : ''}
+          ${c.showTe ? `<li style="margin-bottom:6px"><b>తిరిగి చెల్లింపు &amp; వడ్డీ షెడ్యూల్:</b> ఈ రుణమును <b>${esc(c.startDisp)}</b> నుండి ప్రారంభమై ${c.teRepayClause}, <b>${repayModeTxt}</b> ద్వారా చెల్లించుటకు అంగీకరిస్తున్నారు (ముందస్తు పూర్తి చెల్లింపుపై అదనపు ఛార్జీ లేదు).</li>` : ''}
+          ${c.showEn ? `<li style="margin-bottom:6px"><b>Identity, Signatures &amp; Xerox Proof:</b> The Borrower affirms that identity details (${c.bId || 'ID Verified'}), Aadhaar copy, physical signed/thumb-stamped copy, and signatures under this agreement are genuine and binding.</li>` : ''}
+          ${c.showTe ? `<li style="margin-bottom:6px"><b>గుర్తింపు &amp; జిరాక్స్ ధృవీకరణ:</b> ఇచ్చిన ఆధార్, చిరునామా, జిరాక్స్ కాపీ పై సంతకం మరియు బొటనవేలి ముద్రలు పూర్తిగా నిజమైనవని రుణగ్రహీత నిర్ధారిస్తున్నారు.</li>` : ''}
+          ${custLines.map((cl, idx) => `<li style="margin-bottom:6px"><b>${c.lbl('Special Term ' + (idx + 1), 'ప్రత్యేక నిబంధన ' + (idx + 1))}:</b> ${esc(cl)}</li>`).join('')}
+        </ol>
+      </div>
+
+      ${c.penSectionHtml}
+      ${c.suretySectionHtml}
+
+      <div style="font-size:11.5px;color:#404040;margin-bottom:16px;border-left:3px solid #141414;padding-left:10px">
+        ${c.showEn ? `<b>Voluntary Execution &amp; Jurisdiction:</b> Both parties execute this agreement willingly after reading and understanding all specified terms. Jurisdiction: ${esc(c.jurDisp)}.` : ''}
+        ${c.showTe ? `<div style="${c.showEn ? 'margin-top:2px' : ''}"><b>స్వచ్ఛంద ఆమోదం &amp; పరిధి:</b> పై నిబంధనలన్నింటినీ పూర్తిగా చదివి అర్థం చేసుకుని ఇరుపక్షాలు సమ్మతించి సంతకం చేస్తున్నాము. న్యాయ పరిధి: ${esc(c.jurDisp)}.</div>` : ''}
+      </div>
+
+      ${c.witnessesHtml}
+
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:8px;padding-top:14px;border-top:1.5px dashed #888888;break-inside:avoid;page-break-inside:avoid">
+        <div style="display:flex;gap:8px;align-items:flex-end;flex-shrink:0">
+          ${n.includeStamp !== false ? `
+            <div style="width:82px;height:72px;border:1.5px dashed #141414;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;font-size:9px;color:#333333;padding:3px">
+              <b>${c.dl === 'te' ? '₹1 రెవెన్యూ' : '₹1 REVENUE'}</b>
+              <b>${c.dl === 'te' ? 'స్టాంప్' : 'STAMP'}</b>
+              <span style="font-size:8px;margin-top:2px">${c.lbl('Sign Across', 'క్రాస్ సంతకం')}</span>
+            </div>` : ''}
+          ${n.includeLti !== false ? `
+            <div style="width:82px;height:72px;border:1px solid #404040;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;text-align:center;font-size:9px;color:#333333;padding:3px">
+              ${c.showEn ? `<span style="font-size:8px">Left Thumb (LTI)</span>` : ''}
+              ${c.showTe ? `<span style="font-size:8px">ఎడమ బొటనవేలు</span>` : ''}
+            </div>` : ''}
+        </div>
+        ${isFirm ? `
+          <div class="seal-box" style="flex-shrink:0">
+            <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#E50914">GANGAYA FINANCE</div>
+            <div style="font-size:12px;font-weight:800;color:#141414;margin:4px 0">EXECUTED &amp; SEALED</div>
+            <div style="font-size:9px;color:#525252">${esc(c.dateDisp)}</div>
+          </div>` : `
+          <div style="flex:1;min-width:0;text-align:center">
+            <div style="height:40px;border-bottom:1.5px solid #141414;margin-bottom:5px"></div>
+            <div style="font-size:10px;line-height:1.25;font-weight:800;color:#141414">${c.lbl('Second Party / Lender Sign', 'అప్పు ఇచ్చినవారి సంతకం')}</div>
+            <div style="font-size:9.5px;color:#404040">${lenderHeadingName}</div>
+          </div>`}
+        <div style="flex:1;min-width:0;text-align:center">
+          <div style="height:40px;border-bottom:1.5px solid #141414;margin-bottom:5px"></div>
+          <div style="font-size:10px;line-height:1.25;font-weight:800;color:#141414">${c.lbl('First Party / Borrower Sign', 'అప్పు తీసుకున్నవారి సంతకం')}</div>
+          <div style="font-size:9.5px;color:#404040">${esc(c.bName)} · ${esc(c.dateDisp)}</div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function buildPromissoryNoteBodyHtml(n, forPrint) {
+  if (n && n.docType === 'agreement') return buildManualAgreementBodyHtml(n, forPrint);
+  const c = extractPNoteContext(n, forPrint);
+  return `
+    <div style="color:#141414;background:#ffffff;${forPrint ? '' : 'border:1.5px solid #222222;border-radius:6px;padding:24px;'}font-family:'Plus Jakarta Sans','Noto Sans Telugu',Georgia,serif">
+      <div style="text-align:center;border-bottom:2px solid #141414;padding-bottom:10px;margin-bottom:14px">
+        ${c.showEn ? `<div style="font-size:21px;font-weight:800;letter-spacing:1.4px;text-transform:uppercase;color:#141414">DEMAND PROMISSORY NOTE</div>` : ''}
+        ${c.showTe ? `<div style="font-size:17px;font-weight:800;color:#141414;margin-top:2px">ప్రామిసరీ నోట్ (అప్పు వ్రాయించి ఇచ్చిన పత్రం)</div>` : ''}
+        <div style="font-size:11px;color:#525252;margin-top:4px">${c.dl === 'te' ? 'అప్పు తీసుకున్న మొత్తమునకు వ్రాయించి ఇచ్చిన న్యూట్రల్ ప్రామిసరీ నోట్ · నిగోషియబుల్ ఇన్‌స్ట్రుమెంట్స్ యాక్ట్ సెక్షన్ 4' : 'Executed for Money Borrowed / Value Received · Sec. 4 Negotiable Instruments Act Reference'}</div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;background:#f5f5f5;border:1px solid #d4d4d4;border-radius:4px;padding:10px 14px;margin-bottom:14px;font-size:12.5px">
+        ${(n.mid && (n.noteNo || '').trim()) ? `<div><b>${c.lbl('Note No','నోట్ నం.')}:</b> ${esc(n.noteNo.trim())}</div>` : ''}
+        <div><b>${c.lbl('Place','స్థలం')}:</b> ${esc(c.placeDisp)}</div>
+        <div><b>${c.lbl('Date','తేదీ')}:</b> ${esc(c.dateDisp)}</div>
+        <div style="border:1.5px solid #141414;background:#ffffff;padding:4px 12px;font-size:16px;font-weight:800">${c.amtDisp}</div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:${forPrint ? '1fr 1fr' : 'repeat(auto-fit,minmax(min(100%,250px),1fr))'};gap:10px;margin-bottom:16px;font-size:12px;break-inside:avoid;page-break-inside:avoid">
+        <div style="border:1px solid #d4d4d4;border-radius:4px;padding:10px 12px;background:#fafafa">
+          <div style="font-size:10.5px;font-weight:800;text-transform:uppercase;color:#404040;border-bottom:1px solid #dddddd;padding-bottom:4px;margin-bottom:6px">${c.lbl('Executant / Borrower','అప్పు తీసుకున్నవారు')}</div>
+          <div><b>${c.lbl('Name','పేరు')}:</b> ${esc(c.bName)} ${c.bAge}</div>
+          <div><b>${c.lbl('Relation','సంబంధం')}:</b> ${c.bRel}</div>
+          <div><b>${c.lbl('Address','చిరునామా')}:</b> ${esc(c.bAddr)}</div>
+          <div><b>${c.lbl('Mobile','మొబైల్')}:</b> ${esc(c.bPhone)} ${c.bId ? '· ' + c.bId : ''}</div>
+        </div>
+        <div style="border:1px solid #d4d4d4;border-radius:4px;padding:10px 12px;background:#fafafa">
+          <div style="font-size:10.5px;font-weight:800;text-transform:uppercase;color:#404040;border-bottom:1px solid #dddddd;padding-bottom:4px;margin-bottom:6px">${c.lbl('Payee / Lender','అప్పు ఇచ్చినవారు')}</div>
+          <div><b>${c.lbl('Name','పేరు')}:</b> ${esc(c.lName)}</div>
+          <div><b>${c.lbl('Relation','సంబంధం')}:</b> ${c.lRel}</div>
+          <div><b>${c.lbl('Address','చిరునామా')}:</b> ${esc(c.lAddr)}</div>
+          <div><b>${c.lbl('Mobile','మొబైల్')}:</b> ${esc(c.lPhone)}</div>
+        </div>
+      </div>
+
+      ${c.showEn ? `
+        <div style="font-size:13px;line-height:1.75;text-align:justify;margin-bottom:12px;color:#141414">
+          On this day of <b>${esc(c.dateDisp)}</b> at <b>${esc(c.placeDisp)}</b>, I, <b>${esc(c.bName)}</b> (${c.bRel}${c.bAge}), residing at <b>${esc(c.bAddr)}</b>${(n.bPhone||'').trim() ? ` (Mobile: ${esc(n.bPhone.trim())})` : ''}${c.bId ? ` [${c.bId}]` : ''}, do hereby unconditionally acknowledge having received today a principal sum of <b>${c.amtDisp}</b> (<i>${esc(c.amtWords)}</i>) by way of <b>${c.modeDisp}</b> towards <b>${c.purposeDisp}</b>, and unconditionally promise to pay <b>${esc(c.lName)}</b> (${c.lRel}), residing at <b>${esc(c.lAddr)}</b>, or order, the said principal sum ${c.enRepayClause}, for value received in cash/transfer today.
+        </div>
+      ` : ''}
+
+      ${c.showTe ? `
+        <div style="font-size:13px;line-height:1.8;text-align:justify;margin-bottom:14px;color:#141414;background:#fafafa;border:1px solid #e5e5e5;border-radius:4px;padding:10px 14px">
+          <b>${esc(c.dateDisp)}</b>వ తేదీన <b>${esc(c.placeDisp)}</b> గ్రామములో వ్రాయించి ఇచ్చిన ప్రామిసరీ నోట్: <b>${esc(c.bAddr)}</b> నివాసి <b>${esc(c.bName)}</b> (${c.bRel}${c.bId ? ', ' + c.bId : ''}) అయిన నేను, నా <b>${c.purposeDisp}</b> నిమిత్తం <b>${esc(c.lAddr)}</b> నివాసి <b>${esc(c.lName)}</b> (${c.lRel}) గారి వద్ద నుండి ఈ రోజు <b>${c.modeDisp}</b> ద్వారా అక్షరాలా <b>${c.amtDisp}</b> (<i>${esc(c.amtWordsTe)}</i>) నగదు/మొత్తమును ముట్టజెప్పబడినట్లు అంగీకరిస్తూ, ఈ సొమ్మును ${c.teRepayClause} ఈ ప్రామిసరీ నోటును స్వచ్ఛందంగా వ్రాయించి ఇచ్చినాడను.
+        </div>
+      ` : ''}
+
+      <div style="font-size:11.5px;color:#404040;margin-bottom:16px;border-left:3px solid #141414;padding-left:10px">
+        ${c.showEn ? `<b>Confirmation &amp; Jurisdiction:</b> Executed voluntarily in full senses without coercion. Subject to ${esc(c.jurDisp)} court jurisdiction.` : ''}
+        ${c.showTe ? `<div style="${c.showEn ? 'margin-top:2px' : ''}"><b>ధృవీకరణ:</b> ఎటువంటి బలవంతం లేకుండా పూర్తి స్పృహతో వ్రాయించి ఇవ్వబడినది. (${esc(c.jurDisp)} పరిధికి లోబడి ఉండును.)</div>` : ''}
+      </div>
+
+      ${c.penSectionHtml}
+      ${c.suretySectionHtml}
+      ${c.witnessesHtml}
+
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:16px;padding-top:14px;border-top:1.5px dashed #888888;break-inside:avoid;page-break-inside:avoid">
+        <div style="display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap">
+          ${n.includeStamp !== false ? `
+            <div style="width:112px;height:86px;border:1.5px dashed #141414;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;font-size:10px;color:#333333;padding:6px">
+              <b>${c.dl === 'te' ? '₹1 రెవెన్యూ' : '₹1 REVENUE'}</b>
+              <b>${c.dl === 'te' ? 'స్టాంప్' : 'STAMP'}</b>
+              <span style="font-size:9px;margin-top:4px">${c.lbl('Sign Across', 'క్రాస్ సంతకం')}</span>
+            </div>
+          ` : ''}
+          ${n.includeLti !== false ? `
+            <div style="width:112px;height:86px;border:1px solid #404040;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;text-align:center;font-size:10px;color:#333333;padding:6px">
+              ${c.showEn ? `<span style="font-size:9px">Left Thumb (LTI)</span>` : ''}
+              ${c.showTe ? `<span style="font-size:9px">ఎడమ బొటనవేలు</span>` : ''}
+            </div>
+          ` : ''}
+        </div>
+        <div style="text-align:center;min-width:220px">
+          <div style="height:44px;border-bottom:1.5px solid #141414;margin-bottom:6px"></div>
+          <div style="font-size:12px;font-weight:800;color:#141414">${c.lbl('Executant / Borrower Signature', 'అప్పు తీసుకున్నవారి సంతకం')}</div>
+          <div style="font-size:11px;color:#404040">${esc(c.bName)} · ${esc(c.dateDisp)}</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function pNoteStatus(n) {
+  if (!n) return 'draft';
+  if (n.status === 'pending_review' || n.status === 'rejected' || n.status === 'approved' || n.status === 'draft') return n.status;
+  return n.id ? 'approved' : 'draft';
+}
+function isPNoteApproved(n) {
+  return Boolean(n && n.id && pNoteStatus(n) === 'approved');
+}
+function canPrintPNote(note) {
+  return U.role === 'a' || Boolean(note && note.id && isPNoteApproved(note) && !note._dirty);
+}
+function pNoteStatusChip(n) {
+  const st = pNoteStatus(n);
+  if (st === 'approved') return `<span class="chip ok" style="font-size:10px">${tr('Approved ✓','ఆమోదించబడింది ✓')}</span>`;
+  if (st === 'pending_review') return `<span class="chip warn" style="font-size:10px">${tr('Pending Admin Review','అడ్మిన్ పరిశీలనలో')}</span>`;
+  if (st === 'rejected') return `<span class="chip bad-t" style="font-size:10px">${tr('Needs Revision','మార్పులు అవసరం')}</span>`;
+  return `<span class="chip" style="font-size:10px">${tr('Draft','డ్రాఫ్ట్')}</span>`;
+}
+function renderPNoteStatusBanner(d) {
+  const st = pNoteStatus(d);
+  const adm = U.role === 'a';
+  if (adm) {
+    if (d.id && st === 'pending_review') {
+      return `<div style="background:rgba(245,158,11,0.1);border:1px solid var(--brass);border-left:4px solid var(--brass);border-radius:6px;padding:10px 14px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div style="font-size:13px"><b>${tr('Submitted by Collector for Review','కలెక్టర్ సమర్పించిన ఫారం పరిశీలనలో ఉంది')}</b> · <span class="mute">${tr('Review terms below, edit if needed, or approve now to unlock Collector print & all options.','వివరాలు చూసి ఆమోదించిన తర్వాత కలెక్టర్‌కు ప్రింట్ & అన్ని ఆప్షన్లు అన్‌లాక్ అవుతాయి.')}</span></div>
+        <div class="row"><button class="gold" onclick="approvePNote('${d.id}',false)">${tr('Approve & Enable All ✓','ఆమోదించి అన్‌లాక్ చేయి ✓')}</button><button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="rejectPNotePrompt('${d.id}')">${tr('Reject / Return','వెనక్కి పంపు')}</button></div>
+      </div>`;
+    }
+    return '';
+  }
+  if (isPNoteApproved(d) && !d._dirty) {
+    return `<div style="background:rgba(70,211,105,0.09);border:1px solid var(--ok-border);border-left:4px solid var(--ok);border-radius:6px;padding:10px 14px;margin-bottom:14px;font-size:13px">
+      <b style="color:var(--ok)">${tr('Approved by Admin — Print & Every Option Enabled ✓','అడ్మిన్ ఆమోదించారు — ప్రింట్ & అన్ని ఆప్షన్లు అన్‌లాక్ అయ్యాయి ✓')}</b>
+      <div class="mute" style="margin-top:2px">${tr('You can Print PDF, Preview, or Duplicate below. If you edit any fields and save, the updated form goes to Admin for re-review.','మీరు PDF ప్రింట్ లేదా డూప్లికేట్ చేయవచ్చు. మార్పులు చేసి సేవ్ చేస్తే మళ్లీ అడ్మిన్ పరిశీలనకు వెళ్తుంది.')}</div>
+    </div>`;
+  }
+  if (isPNoteApproved(d) && d._dirty) {
+    return `<div style="background:rgba(245,158,11,0.1);border:1px solid var(--brass);border-left:4px solid var(--brass);border-radius:6px;padding:10px 14px;margin-bottom:14px;font-size:13px">
+      <b style="color:var(--brass)">${tr('Form Modified — Submit Changes for Admin Re-Review','మార్పులు చేయబడ్డాయి — అడ్మిన్ పరిశీలనకు మళ్లీ పంపండి')}</b>
+      <div class="mute" style="margin-top:2px">${tr('Print is locked while edits are unsaved. Click Save & Submit to Admin below.','మార్పులు ఆమోదించబడే వరకు ప్రింట్ లాక్ చేయబడింది. సేవ్ చేసి అడ్మిన్‌కు పంపండి.')}</div>
+    </div>`;
+  }
+  if (st === 'rejected') {
+    return `<div style="background:rgba(229,9,20,0.08);border:1px solid var(--bad);border-left:4px solid var(--bad);border-radius:6px;padding:10px 14px;margin-bottom:14px;font-size:13px">
+      <b style="color:var(--bad)">${tr('Returned by Admin for Changes','అడ్మిన్ మార్పుల కోసం వెనక్కి పంపారు')}</b>${d.rejectReason ? `: ${esc(d.rejectReason)}` : ''}
+      <div class="mute" style="margin-top:2px">${tr('Update the form below and click Save & Submit to Admin for Review.','వివరాలు సరిచేసి మళ్లీ అడ్మిన్ పరిశీలనకు పంపండి.')}</div>
+    </div>`;
+  }
+  if (st === 'pending_review') {
+    return `<div style="background:rgba(245,158,11,0.09);border:1px solid var(--brass);border-left:4px solid var(--brass);border-radius:6px;padding:10px 14px;margin-bottom:14px;font-size:13px">
+      <b style="color:var(--brass)">${tr('Sent to Admin · Pending Review','అడ్మిన్‌కు పంపబడింది · పరిశీలనలో ఉంది')}</b>
+      <div class="mute" style="margin-top:2px">${tr('Print PDF and all post-approval options will automatically unlock for Collector once Admin approves.','అడ్మిన్ ఆమోదించిన వెంటనే ప్రింట్ & అన్ని ఆప్షన్లు కలెక్టర్‌కు అన్‌లాక్ అవుతాయి.')}</div>
+    </div>`;
+  }
+  return `<div style="background:var(--well);border:1px solid var(--line);border-left:4px solid var(--brass);border-radius:6px;padding:10px 14px;margin-bottom:14px;font-size:13px">
+    <b>${tr('Collector Review Workflow','కలెక్టర్ సమర్పణ విధానం')}</b> · <span class="mute">${tr('Saving or submitting sends this form to Admin for review. Print & all options unlock after Admin approval.','సేవ్ చేసిన లేదా సమర్పించిన ఫారాలు అడ్మిన్ పరిశీలనకు వెళ్తాయి. ఆమోదం తర్వాత ప్రింట్ & అన్ని ఆప్షన్లు వస్తాయి.')}</span>
+  </div>`;
+}
+function renderPNoteActionBar(d) {
+  const adm = U.role === 'a';
+  if (adm) {
+    return `
+      <button class="gold grow" onclick="savePNoteRecord(true)">${d.docType==='agreement' ? tr('Save & Print / Download Agreement PDF','సేవ్ చేసి అగ్రిమెంట్ PDF ప్రింట్ చేయండి') : tr('Save & Print / Download Neutral PDF','సేవ్ చేసి ప్రామిసరీ నోట్ PDF ప్రింట్ చేయండి')}</button>
+      <button class="ghost" onclick="savePNoteRecord(false)">${tr('Save Only','సేవ్ మాత్రమే')}</button>
+      <button class="ghost" onclick="printPromissoryNoteDoc(readPNoteFromDom())">${tr('Print Preview Only','ప్రింట్ ప్రివ్యూ')}</button>
+      ${(d.id && pNoteStatus(d) === 'pending_review') ? `<button class="gold" onclick="approvePNote('${d.id}', true)">${tr('Approve & Print ✓','ఆమోదించి ప్రింట్ ✓')}</button>` : ''}
+    `;
+  }
+  const unlocked = isPNoteApproved(d) && !d._dirty;
+  if (unlocked) {
+    return `
+      <button class="gold grow" onclick="printPromissoryNoteById('${d.id}')">${d.docType==='agreement' ? tr('Print / Download Approved Agreement PDF','ఆమోదించబడిన అగ్రిమెంట్ PDF ప్రింట్') : tr('Print / Download Approved Note PDF','ఆమోదించబడిన ప్రామిసరీ నోట్ PDF ప్రింట్')}</button>
+      <button class="ghost" onclick="duplicateSavedPNote('${d.id}')">${tr('Duplicate','కాపీ చేయి')}</button>
+      <button class="ghost" onclick="savePNoteRecord(false)">${tr('Edit & Resubmit to Admin','మార్చి అడ్మిన్‌కు మళ్లీ పంపు')}</button>
+    `;
+  }
+  return `
+    <button class="gold grow" onclick="savePNoteRecord(false)">${tr('Save & Submit to Admin for Review','సేవ్ చేసి అడ్మిన్ పరిశీలనకు పంపు')}</button>
+    <button class="ghost" disabled style="opacity:0.45;cursor:not-allowed" title="${tr('Unlocks after Admin approves','అడ్మిన్ ఆమోదించిన తర్వాత అన్‌లాక్ అవుతుంది')}">${tr('Print PDF (Locked)','ప్రింట్ PDF (లాక్)')}</button>
+    <button class="ghost" disabled style="opacity:0.45;cursor:not-allowed" title="${tr('Unlocks after Admin approves','అడ్మిన్ ఆమోదించిన తర్వాత అన్‌లాక్ అవుతుంది')}">${tr('Duplicate (Locked)','కాపీ (లాక్)')}</button>
+  `;
+}
+function approvePNote(id, alsoPrint) {
+  if (U.role !== 'a') return;
+  S.pnotes = S.pnotes || [];
+  const n = S.pnotes.find(x => x.id === id);
+  if (!n) return;
+  n.status = 'approved';
+  n.approvedBy = 'Admin';
+  n.approvedAt = Date.now();
+  n.rejectReason = '';
+  delete n._dirty;
+  if (n.docType === 'agreement' && n.mid && n.syncToMember) {
+    note(n.mid, 'Your detailed Loan Agreement has been approved by Admin. Open Agreement tab to review or print.', 'మీ పూర్తి రుణ ఒప్పంద పత్రం అడ్మిన్ ఆమోదించారు. అగ్రిమెంట్ ట్యాబ్‌లో చూడండి.');
+  }
+  if (window.pnDraft && window.pnDraft.id === n.id) {
+    window.pnDraft = Object.assign({}, n);
+  }
+  save();
+  toast(tr('Approved! Collector Print & all options are now enabled.', 'ఆమోదించబడింది! కలెక్టర్‌కు ప్రింట్ & అన్ని ఆప్షన్లు అన్‌లాక్ అయ్యాయి.'));
+  draw();
+  if (alsoPrint) printPromissoryNoteDoc(n);
+}
+function rejectPNotePrompt(id) {
+  if (U.role !== 'a') return;
+  const n = (S.pnotes || []).find(x => x.id === id);
+  if (!n) return;
+  openM(`<h3>${tr('Return / Reject Form to Collector','ఫారం వెనక్కి పంపండి')}</h3>
+    <p class="mute">${esc(n.bName || '')} · ${inr(n.amt || 0)}</p>
+    <label for="pn_rej_r">${tr('Reason / Required Corrections','కారణం / అవసరమైన మార్పులు')}</label>
+    <input id="pn_rej_r" data-live="1" placeholder="${tr('e.g. Verify witness details or surety amount','ఉదా: సాక్షి వివరాలు లేదా హామీ మొత్తం సరిచేయండి')}" value="${esc(n.rejectReason || '')}">
+    <div class="err" id="pn_rej_e"></div>
+    <div class="row" style="margin-top:12px">
+      <button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button class="bad" onclick="rejectPNoteConfirm('${id}')">${tr('Send Back to Collector','వెనక్కి పంపు')}</button>
+    </div>`);
+}
+function rejectPNoteConfirm(id) {
+  if (U.role !== 'a') return;
+  const reason = (document.getElementById('pn_rej_r')?.value || '').trim();
+  if (!reason) {
+    const e = document.getElementById('pn_rej_e');
+    if (e) e.textContent = tr('Enter correction notes for the Collector', 'కలెక్టర్ కోసం కారణం నమోదు చేయండి');
+    return;
+  }
+  const n = (S.pnotes || []).find(x => x.id === id);
+  if (!n) return;
+  n.status = 'rejected';
+  n.rejectReason = reason;
+  n.reviewedAt = Date.now();
+  if (window.pnDraft && window.pnDraft.id === n.id) {
+    window.pnDraft = Object.assign({}, n);
+  }
+  save();
+  closeM();
+  toast(tr('Returned to Collector for revision', 'మార్పుల కోసం కలెక్టర్‌కు తిరిగి పంపబడింది'));
+  draw();
+}
+
+function printPromissoryNoteDoc(note) {
+  if (!note) return;
+  if (!canPrintPNote(note)) {
+    return toast(tr('Print is locked until Admin approves this form.', 'అడ్మిన్ ఆమోదించే వరకు ప్రింట్ లాక్ చేయబడింది.'));
+  }
+  const cleanTag = String(note.bName || note.noteNo || 'Document').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32);
+  const isAgr = note.docType === 'agreement';
+  const isFirmAgr = Boolean(isAgr && note.agrBrand === 'firm');
+  const docTitle = (isAgr ? 'Loan_Agreement_' : 'Promissory_Note_') + cleanTag;
+  const signOpt = note.signPerPage !== false ? {
+    signerName: (note.bName || '').trim() || '________________________',
+    dateStr: note.date || ist(),
+    lang: note.docLang || 'bi',
+    includeLti: note.includeLti !== false,
+    refText: (note.mid && (note.noteNo || '').trim()) ? ('Ref: ' + note.noteNo.trim()) : ''
+  } : null;
+  printIsolatedDoc(docTitle, buildPromissoryNoteBodyHtml(note, true), { neutral: !isFirmAgr, signPerPage: signOpt });
+}
+
+function savePNoteRecord(alsoPrint) {
+  const d = readPNoteFromDom();
+  const errEl = document.getElementById('pne');
+  if (errEl) errEl.textContent = '';
+  if (!(d.bName || '').trim()) {
+    if (errEl) errEl.textContent = tr('Enter Borrower / Executant full name', 'అప్పు తీసుకున్నవారి పూర్తి పేరు నమోదు చేయండి');
+    return;
+  }
+  if (!(Number(d.amt) > 0)) {
+    if (errEl) errEl.textContent = tr('Enter a valid Principal amount above 0', '0 కంటే ఎక్కువ అసలు మొత్తం నమోదు చేయండి');
+    return;
+  }
+  if (d.penaltyTillDate && d.date && d.penaltyTillDate < d.date) {
+    if (errEl) errEl.textContent = tr('Penalty Till Date cannot be earlier than Execution Date', 'జరిమానా తేదీ వ్రాయించు తేదీ కంటే ముందుగా ఉండకూడదు');
+    return;
+  }
+  const chkPhone = (p, lbl) => {
+    const t = (p || '').trim();
+    if (t && !/^\d{10}$/.test(t)) {
+      if (errEl) errEl.textContent = tr(`${lbl} must be 10 digits or left blank`, `${lbl} 10 అంకెలు ఉండాలి లేదా ఖాళీగా ఉంచండి`);
+      return false;
+    }
+    return true;
+  };
+  if (!chkPhone(d.bPhone, 'Borrower mobile') || !chkPhone(d.lPhone, 'Lender mobile') || !chkPhone(d.sPhone, 'Surety mobile')) return;
+  S.pnotes = S.pnotes || [];
+  if (d.saveLender) {
+    S.settings = S.settings || {};
+    S.settings.lender = {
+      name: (d.lName || '').trim(),
+      relType: d.lRelType || 'S/o',
+      relName: (d.lRelName || '').trim(),
+      phone: (d.lPhone || '').trim(),
+      address: (d.lAddr || '').trim()
+    };
+  }
+  const adm = U.role === 'a';
+  const savedItem = Object.assign({}, d, {
+    id: d.id || uid(),
+    ts: d.ts || Date.now(),
+    updatedAt: Date.now(),
+    createdBy: d.createdBy || (adm ? 'Admin' : 'Collector'),
+    status: adm ? 'approved' : 'pending_review',
+    approvedBy: adm ? 'Admin' : '',
+    approvedAt: adm ? Date.now() : 0,
+    submittedAt: adm ? (d.submittedAt || Date.now()) : Date.now(),
+    rejectReason: ''
+  });
+  delete savedItem._dirty;
+  const idx = S.pnotes.findIndex(x => x.id === savedItem.id);
+  if (idx >= 0) S.pnotes[idx] = savedItem;
+  else S.pnotes.push(savedItem);
+  if (adm && savedItem.docType === 'agreement' && savedItem.mid && savedItem.syncToMember) {
+    note(savedItem.mid, 'Your detailed Loan Agreement terms have been updated. Open Agreement tab to review or print.', 'మీ పూర్తి రుణ ఒప్పంద పత్రం వివరాలు అప్‌డేట్ చేయబడ్డాయి. అగ్రిమెంట్ ట్యాబ్‌లో చూడండి.');
+  }
+  window.pnDraft = Object.assign({}, savedItem);
+  if (!adm) {
+    syncAndNotifyAdmin('pnote_submit', savedItem);
+    toast(tr('Saved & sent to Admin for review! Print unlocks once approved.', 'సేవ్ అయి అడ్మిన్ పరిశీలనకు పంపబడింది! ఆమోదం తర్వాత ప్రింట్ అన్‌లాక్ అవుతుంది.'));
+  } else {
+    save();
+    toast(savedItem.docType === 'agreement' ? tr('Manual Agreement saved', 'మాన్యువల్ ఒప్పందం భద్రపరచబడింది') : tr('Promissory Note saved', 'ప్రామిసరీ నోట్ భద్రపరచబడింది'));
+  }
+  draw();
+  if (adm && alsoPrint) printPromissoryNoteDoc(savedItem);
+}
+
+function loadSavedPNote(id) {
+  const f = (S.pnotes || []).find(x => x.id === id);
+  if (!f) return;
+  window.pnDraft = Object.assign(buildEmptyPNoteDraft(), f, { _dirty: false });
+  draw();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function deleteSavedPNote(id) {
+  const target = (S.pnotes || []).find(x => x.id === id);
+  if (U.role !== 'a' && (!target || target.createdBy !== 'Collector')) {
+    return toast(tr('Only Admin can delete Admin-created records', 'అడ్మిన్ తయారు చేసిన రికార్డులను అడ్మిన్ మాత్రమే తొలగించగలరు'));
+  }
+  if (!confirm(tr('Delete this saved Promissory Note record?', 'ఈ ప్రామిసరీ నోట్ రికార్డును తొలగించాలా?'))) return;
+  S.pnotes = (S.pnotes || []).filter(x => x.id !== id);
+  if (window.pnDraft && window.pnDraft.id === id) window.pnDraft.id = '';
+  save();
+  toast(tr('Promissory Note deleted', 'తొలగించబడింది'));
+  draw();
+}
+
+function resetPNoteForm() {
+  window.pnDraft = buildEmptyPNoteDraft();
+  draw();
+}
+
+function vPn() {
+  const d = getPNoteDraft();
+  const adm = U.role === 'a';
+  const hq = (window.pnHistQ || '').trim().toLowerCase();
+  const hs = window.pnHistStatus || 'all';
+  const allSaved = (S.pnotes || []).slice().reverse();
+  const pendingReviewList = allSaved.filter(n => pNoteStatus(n) === 'pending_review');
+  const statusFiltered = hs === 'all' ? allSaved : allSaved.filter(n => pNoteStatus(n) === hs);
+  const saved = hq ? statusFiltered.filter(n => ((n.bName||'')+(n.lName||'')+(n.place||'')+(n.amt||'')+(n.penaltyAction||'')).toLowerCase().includes(hq)) : statusFiltered;
+  const ms = active();
+  const amtWords = Number(d.amt) > 0 ? (d.docLang === 'te' ? numberToTeluguWords(d.amt) : numberToIndianWords(d.amt)) : tr('Enter amount to convert into words', 'మొత్తం నమోదు చేస్తే అక్షరాలలో కనిపిస్తుంది');
+
+  const reviewQueueCard = (adm && pendingReviewList.length) ? `
+    <div class="card" style="border:1.5px solid var(--brass);border-left:5px solid var(--brass);background:rgba(245,158,11,0.05)">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+        <div>
+          <span class="chip warn">${pendingReviewList.length} ${tr('Pending Admin Review','అడ్మిన్ పరిశీలన కోసం')}</span>
+          <h3 style="margin:6px 0 0">${tr('Collector Submitted Notes & Agreements for Review','కలెక్టర్ సమర్పించిన నోట్లు & ఒప్పందాల పరిశీలన')}</h3>
+        </div>
+        <span class="mute" style="font-size:12px">${tr('Approve to unlock Collector Print & all options','ఆమోదిస్తే కలెక్టర్‌కు ప్రింట్ & అన్ని ఆప్షన్లు వస్తాయి')}</span>
+      </div>
+      ${pendingReviewList.map(n => `
+        <div class="item" style="background:var(--card);border:1px solid var(--line);border-radius:6px;padding:12px;margin-bottom:8px;flex-wrap:wrap;gap:10px">
+          <div>
+            <b>${esc(n.bName)}</b> <span class="mute">· ${inr(n.amt)} · ${esc(n.date || '')}</span>
+            <span class="chip ${n.docType==='agreement'?'ok':''}" style="font-size:10px;margin-left:4px">${n.docType==='agreement'?tr('Agreement','ఒప్పందం'):tr('Promissory Note','ప్రామిసరీ నోట్')}</span>
+            <div class="mute" style="font-size:12px;margin-top:2px">${esc(n.place || '-')} · ${tr('Submitted','సమర్పణ')}: ${n.submittedAt ? timeAgo(n.submittedAt) : (n.ts ? timeAgo(n.ts) : '-')}</div>
+          </div>
+          <div class="row">
+            <button class="ghost" onclick="printPromissoryNoteById('${n.id}')">${tr('Inspect PDF','PDF చూడు')}</button>
+            <button class="ghost" onclick="loadSavedPNote('${n.id}')">${tr('Load & Edit','లోడ్ / సవరించు')}</button>
+            <button class="gold" onclick="approvePNote('${n.id}',false)">${tr('Approve ✓','ఆమోదించు ✓')}</button>
+            <button class="gold" onclick="approvePNote('${n.id}',true)">${tr('Approve & Print','ఆమోదించి ప్రింట్')}</button>
+            <button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="rejectPNotePrompt('${n.id}')">${tr('Reject','వెనక్కి పంపు')}</button>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  ` : '';
+
+  return `
+    ${reviewQueueCard}
+    <div class="card" style="border-top:4px solid var(--brass)">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+        <div>
+          <h3 style="margin:0">${d.docType==='agreement' ? tr('Manual Loan Agreement Preparation (Full Specified Terms)','పూర్తి వివరాలతో మాన్యువల్ రుణ ఒప్పంద పత్రం తయారీ') : tr('Promissory Note Preparation (Neutral Legal Form)','ప్రామిసరీ నోట్ తయారీ (న్యూట్రల్ లీగల్ ఫారం)')}</h3>
+          <p class="mute" style="margin:4px 0 0;font-size:13px">${d.docType==='agreement' ? tr('Create a comprehensive Loan & Surety Agreement with all specified terms, neutral or Gangaya-branded, optionally synced to the borrower app.','అన్ని షరతులతో పూర్తి రుణ ఒప్పందాన్ని (సంస్థ పేరు లేకుండా లేదా గంగయ్య హెడర్‌తో) తయారు చేయండి.') : tr('Prepares a clean standalone Promissory Note for borrowed money with zero firm/business name on the PDF.','ఎలాంటి సంస్థ పేరు లేకుండా నేరుగా అప్పు పత్రం / ప్రామిసరీ నోట్ PDF తయారు చేయండి.')}</p>
+        </div>
+        <div class="row">
+          <button class="ghost" onclick="resetPNoteForm()">${tr('+ New Blank Form','+ కొత్త ఫారం')}</button>
+        </div>
+      </div>
+      <div id="pn_status_banner">${renderPNoteStatusBanner(d)}</div>
+
+      <div class="nf-pn-meta">
+        <div class="nf-pn-field">
+          <label for="pn_doc_type">${tr('Document Type','పత్రం రకం')}</label>
+          <select id="pn_doc_type" onchange="togglePNoteSelectAndRedraw('docType', this.value)">
+            <option value="pnote" ${(d.docType||'pnote')==='pnote'?'selected':''}>${tr('Demand Promissory Note','ప్రామిసరీ నోట్')}</option>
+            <option value="agreement" ${d.docType==='agreement'?'selected':''}>${tr('Full Manual Loan Agreement','పూర్తి మాన్యువల్ రుణ ఒప్పందం')}</option>
+          </select>
+        </div>
+        ${d.docType === 'agreement' ? `
+          <div class="nf-pn-field">
+            <label for="pn_agr_brand">${tr('Agreement Branding','హెడర్ శైలి')}</label>
+            <select id="pn_agr_brand" onchange="togglePNoteSelectAndRedraw('agrBrand', this.value)">
+              <option value="neutral" ${(d.agrBrand||'neutral')==='neutral'?'selected':''}>${tr('Neutral (No Company Name)','సంస్థ పేరు లేకుండా (న్యూట్రల్)')}</option>
+              <option value="firm" ${d.agrBrand==='firm'?'selected':''}>${tr('With Gangaya Finance Header','గంగయ్య ఫైనాన్స్ హెడర్‌తో')}</option>
+            </select>
+          </div>
+        ` : ''}
+        <div class="nf-pn-field">
+          <label for="pn_pick_mem">${tr('Auto-Fill Borrower','సభ్యుని నుండి నింపండి')}</label>
+          <select id="pn_pick_mem" onchange="openPNoteForMember(this.value)">
+            <option value="">${tr('-- Manual / Custom Entry --','-- స్వయంగా నమోదు చేయండి --')}</option>
+            ${ms.map(m => `<option value="${m.id}" ${d.mid===m.id?'selected':''}>${esc(nm(m))} (${esc(m.phone)})</option>`).join('')}
+          </select>
+        </div>
+        <div class="nf-pn-field">
+          <label for="pn_lang">${tr('Document Language','పత్రం భాష')}</label>
+          <select id="pn_lang" onchange="updatePNoteLive()">
+            <option value="bi" ${d.docLang==='bi'?'selected':''}>${tr('Bilingual (English + Telugu)','ద్విభాషా (English + తెలుగు)')}</option>
+            <option value="en" ${d.docLang==='en'?'selected':''}>${tr('English Only','ఇంగ్లీష్ మాత్రమే')}</option>
+            <option value="te" ${d.docLang==='te'?'selected':''}>${tr('Telugu Only','తెలుగు మాత్రమే')}</option>
+          </select>
+        </div>
+        ${d.mid ? `<div class="nf-pn-field">
+          <label for="pn_no">${tr('Ref / Serial No.','నంబర్')}</label>
+          <input id="pn_no" data-live="1" value="${esc(d.noteNo)}" placeholder="${tr('Optional','ఐచ్ఛికం')}" oninput="updatePNoteLive()">
+        </div>` : ''}
+        <div class="nf-pn-field">
+          <label for="pn_date">${tr('Date of Execution','వ్రాయించు తేదీ')}</label>
+          <input id="pn_date" type="date" value="${esc(d.date)}" oninput="updatePNoteLive()">
+        </div>
+        <div class="nf-pn-field">
+          <label for="pn_place">${tr('Place / Village','స్థలం / గ్రామం')}</label>
+          <input id="pn_place" data-live="1" value="${esc(d.place)}" placeholder="e.g. Guntur" oninput="updatePNoteLive()">
+        </div>
+      </div>
+
+      <div class="nf-pn-2col">
+        <!-- Borrower / Executant -->
+        <div class="nf-pn-card" style="border-left:4px solid var(--brass)">
+          <h4>${tr('1. Borrower / Executant (Money Taken By)','1. అప్పు తీసుకున్నవారు (Borrower)')}</h4>
+          <div class="nf-pn-stack">
+            <div class="nf-pn-field">
+              <label for="pn_bname">${tr('Full Legal Name *','పూర్తి పేరు *')}</label>
+              <input id="pn_bname" data-live="1" value="${esc(d.bName)}" placeholder="Full Legal Name" oninput="updatePNoteLive()">
+            </div>
+            <div class="nf-pn-split3">
+              <div class="nf-pn-field">
+                <label for="pn_brel_type">${tr('Relation','సంబంధం')}</label>
+                <select id="pn_brel_type" onchange="updatePNoteLive()">
+                  ${['S/o','W/o','D/o','C/o'].map(r => `<option value="${r}" ${d.bRelType===r?'selected':''}>${r}</option>`).join('')}
+                </select>
+              </div>
+              <div class="nf-pn-field">
+                <label for="pn_brel_name">${tr('Father / Husband Name','తండ్రి / భర్త పేరు')}</label>
+                <input id="pn_brel_name" data-live="1" value="${esc(d.bRelName)}" placeholder="Father / Husband Name" oninput="updatePNoteLive()">
+              </div>
+              <div class="nf-pn-field">
+                <label for="pn_bage">${tr('Age','వయసు')}</label>
+                <input id="pn_bage" type="number" min="18" max="100" value="${esc(d.bAge)}" placeholder="35" oninput="updatePNoteLive()">
+              </div>
+            </div>
+            <div class="nf-pn-split3id">
+              <div class="nf-pn-field">
+                <label for="pn_bphone">${tr('Mobile Number','మొబైల్ నంబర్')}</label>
+                <input id="pn_bphone" maxlength="10" inputmode="numeric" data-live="1" value="${esc(d.bPhone)}" placeholder="10-digit mobile" oninput="updatePNoteLive()">
+              </div>
+              <div class="nf-pn-field">
+                <label for="pn_bid_type">${tr('ID Type','గుర్తింపు')}</label>
+                <select id="pn_bid_type" onchange="updatePNoteLive()">
+                  ${['Aadhaar','Voter ID','PAN','Ration Card'].map(x => `<option value="${x}" ${d.bIdType===x?'selected':''}>${x}</option>`).join('')}
+                </select>
+              </div>
+              <div class="nf-pn-field">
+                <label for="pn_bid_no">${tr('ID Number','కార్డు నంబర్')}</label>
+                <input id="pn_bid_no" data-live="1" value="${esc(d.bIdNo)}" placeholder="Optional ID / Last 4" oninput="updatePNoteLive()">
+              </div>
+            </div>
+            <div class="nf-pn-field">
+              <label for="pn_baddr">${tr('Full Residential Address / Village','పూర్తి చిరునామా / గ్రామం')}</label>
+              <input id="pn_baddr" data-live="1" value="${esc(d.bAddr)}" placeholder="House No, Street, Village, District" oninput="updatePNoteLive()">
+            </div>
+          </div>
+        </div>
+
+        <!-- Lender / Payee -->
+        <div class="nf-pn-card" style="border-left:4px solid var(--ok)">
+          <h4>${tr('2. Lender / Payee (No Finance Brand Name)','2. అప్పు ఇచ్చినవారు (సంస్థ పేరు లేకుండా)')}</h4>
+          <div class="nf-pn-stack">
+            <div class="nf-pn-field">
+              <label for="pn_lname">${tr('Lender Full Name','అప్పు ఇచ్చినవారి పేరు')}</label>
+              <input id="pn_lname" data-live="1" value="${esc(d.lName)}" placeholder="Personal Name (leave blank for underline)" oninput="updatePNoteLive()">
+            </div>
+            <div class="nf-pn-split2rel">
+              <div class="nf-pn-field">
+                <label for="pn_lrel_type">${tr('Relation','సంబంధం')}</label>
+                <select id="pn_lrel_type" onchange="updatePNoteLive()">
+                  ${['S/o','W/o','D/o','C/o'].map(r => `<option value="${r}" ${d.lRelType===r?'selected':''}>${r}</option>`).join('')}
+                </select>
+              </div>
+              <div class="nf-pn-field">
+                <label for="pn_lrel_name">${tr('Father / Husband Name','తండ్రి / భర్త పేరు')}</label>
+                <input id="pn_lrel_name" data-live="1" value="${esc(d.lRelName)}" placeholder="Father / Husband Name" oninput="updatePNoteLive()">
+              </div>
+            </div>
+            <div class="nf-pn-field">
+              <label for="pn_lphone">${tr('Lender Phone Number','ఫోన్ నంబర్')}</label>
+              <input id="pn_lphone" maxlength="10" inputmode="numeric" data-live="1" value="${esc(d.lPhone)}" placeholder="10-digit mobile (optional)" oninput="updatePNoteLive()">
+            </div>
+            <div class="nf-pn-field">
+              <label for="pn_laddr">${tr('Lender Residential Address / Village','నివాస చిరునామా / గ్రామం')}</label>
+              <input id="pn_laddr" data-live="1" value="${esc(d.lAddr)}" placeholder="Village, Mandal, District" oninput="updatePNoteLive()">
+            </div>
+            <label style="display:flex;align-items:center;gap:8px;margin:2px 0 0;text-transform:none;font-size:12.5px;color:var(--ink)">
+              <input type="checkbox" id="pn_save_lender" ${d.saveLender?'checked':''} style="width:auto !important;display:inline-block !important;margin:0" onchange="updatePNoteLive()">
+              ${tr('Remember Lender details for future notes','భవిష్యత్తు నోట్ల కోసం ఈ వివరాలు గుర్తుంచుకోండి')}
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Loan Principal & Terms -->
+      <div class="nf-pn-card" style="margin-bottom:16px">
+        <h4>${tr('3. Principal Amount, Interest & Repayment Promise','3. అసలు మొత్తం, వడ్డీ & చెల్లింపు షరతులు')}</h4>
+        <div class="nf-pn-grid4">
+          <div class="nf-pn-field">
+            <label for="pn_amt">${tr('Principal Taken (₹) *','తీసుకున్న అసలు మొత్తం (₹) *')}</label>
+            <input id="pn_amt" type="number" min="1" data-live="1" value="${esc(d.amt)}" placeholder="e.g. 10000" oninput="updatePNoteLive()">
+            <small id="pn_words" class="mute" style="display:block;margin-top:4px;color:var(--ok) !important;font-weight:700">${esc(amtWords)}</small>
+          </div>
+          <div class="nf-pn-field">
+            <label for="pn_mode">${tr('Receipt Mode','అందుకున్న విధానం')}</label>
+            <select id="pn_mode" onchange="updatePNoteLive()">
+              ${['Cash','UPI','Bank Transfer / NEFT','Cheque'].map(m => `<option value="${m}" ${d.mode===m?'selected':''}>${m}</option>`).join('')}
+            </select>
+          </div>
+          <div class="nf-pn-field">
+            <label for="pn_refno">${tr('UTR / Cheque No. (Optional)','UTR / చెక్ నంబర్ (ఐచ్ఛికం)')}</label>
+            <input id="pn_refno" data-live="1" value="${esc(d.refNo)}" placeholder="Optional transaction ref" oninput="updatePNoteLive()">
+          </div>
+          <div class="nf-pn-field">
+            <label for="pn_purpose">${tr('Purpose of Borrowing','అప్పు కారణం / అవసరము')}</label>
+            <input id="pn_purpose" data-live="1" value="${esc(d.purpose)}" placeholder="Family / Agriculture / Business" oninput="updatePNoteLive()">
+          </div>
+        </div>
+
+        <div class="nf-pn-grid4" style="margin-top:12px">
+          <div class="nf-pn-field">
+            <label for="pn_term_type">${tr('Interest / Repayment Format','వడ్డీ / చెల్లింపు విధానం')}</label>
+            <select id="pn_term_type" onchange="switchPNoteTermMode(this.value)">
+              <option value="demand" ${d.termType==='demand'?'selected':''}>${tr('Demand Note + Interest Rate','ఆన్ డిమాండ్ + నెలవారీ/వార్షిక వడ్డీ')}</option>
+              <option value="weekly" ${d.termType==='weekly'?'selected':''}>${tr('Weekly Installment Schedule','వారపు వాయిదాల చెల్లింపు')}</option>
+              <option value="fixed" ${d.termType==='fixed'?'selected':''}>${tr('Fixed Sum / Interest-Free','వడ్డీ లేకుండా స్థిర మొత్తం')}</option>
+            </select>
+          </div>
+          ${d.termType === 'demand' ? `
+            <div class="nf-pn-field">
+              <label for="pn_rate">${tr('Interest Rate','వడ్డీ రేటు')}</label>
+              <input id="pn_rate" data-live="1" value="${esc(d.rate)}" placeholder="e.g. 2" oninput="updatePNoteLive()">
+            </div>
+            <div class="nf-pn-field">
+              <label for="pn_rate_unit">${tr('Rate Unit','వడ్డీ లెక్క')}</label>
+              <select id="pn_rate_unit" onchange="updatePNoteLive()">
+                <option value="per100" ${d.rateUnit==='per100'?'selected':''}>${tr('₹ per ₹100 / month','నూటికి నెలకు ₹')}</option>
+                <option value="pa" ${d.rateUnit==='pa'?'selected':''}>${tr('% per annum (Yearly)','సంవత్సరానికి %')}</option>
+              </select>
+            </div>
+          ` : d.termType === 'weekly' ? `
+            <div class="nf-pn-field">
+              <label for="pn_repay">${tr('Total Repayable (₹)','మొత్తం చెల్లించాల్సినది (₹)')}</label>
+              <input id="pn_repay" type="number" data-live="1" value="${esc(d.repay)}" oninput="updatePNoteLive()">
+            </div>
+            <div class="nf-pn-field">
+              <label for="pn_inst">${tr('Weekly Installment (₹)','వారపు వాయిదా (₹)')}</label>
+              <input id="pn_inst" type="number" data-live="1" value="${esc(d.inst)}" oninput="updatePNoteLive()">
+            </div>
+            <div class="nf-pn-field">
+              <label for="pn_weeks">${tr('Weeks, Day & Auto-Calc','వారాలు, రోజు & లెక్క')}</label>
+              <div class="nf-pn-split2rel" style="margin-top:0">
+                <input id="pn_weeks" type="number" value="${esc(d.weeks)}" oninput="updatePNoteLive()">
+                <select id="pn_day" onchange="updatePNoteLive()">
+                  ${Object.keys(DAYS).map(dy => `<option value="${dy}" ${d.day===dy?'selected':''}>${day(dy)}</option>`).join('')}
+                </select>
+              </div>
+              <button type="button" class="ghost" style="margin-top:6px;padding:4px 8px;font-size:11px" onclick="autoCalcPNoteWeekly()">${tr('Auto-Calc 20% Weekly','20% వారపు లెక్క')}</button>
+            </div>
+          ` : `
+            <div class="nf-pn-field">
+              <label for="pn_repay">${tr('Exact Sum Repayable (₹)','తిరిగి చెల్లించాల్సిన మొత్తం (₹)')}</label>
+              <input id="pn_repay" type="number" data-live="1" value="${esc(d.repay)}" placeholder="${esc(d.amt)}" oninput="updatePNoteLive()">
+            </div>
+            <div class="nf-pn-field">
+              <label for="pn_due_date">${tr('Target Due Date (Optional)','గడువు తేదీ (ఐచ్ఛికం)')}</label>
+              <input id="pn_due_date" type="date" value="${esc(d.dueDate)}" oninput="updatePNoteLive()">
+            </div>
+          `}
+          <div class="nf-pn-field">
+            <label for="pn_jurisdiction">${tr('Court / Village Jurisdiction','న్యాయస్థానం / ప్రాంతం')}</label>
+            <input id="pn_jurisdiction" data-live="1" value="${esc(d.jurisdiction)}" placeholder="e.g. Guntur Civil Courts" oninput="updatePNoteLive()">
+          </div>
+        </div>
+
+        <!-- Penalty Till Date & Manual Actions After Penalty Date -->
+        <div class="nf-pn-grid4" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--line-strong)">
+          <div class="nf-pn-field">
+            <label for="pn_pen_type">${tr('Penalty / Late Fee (Optional)','ఆలస్య జరిమానా (ఐచ్ఛికం)')}</label>
+            <select id="pn_pen_type" onchange="togglePNoteSelectAndRedraw('penaltyType', this.value)">
+              <option value="none" ${(d.penaltyType||'none')==='none'?'selected':''}>${tr('No Penalty Clause','జరిమానా లేదు')}</option>
+              <option value="fixed_week" ${d.penaltyType==='fixed_week'?'selected':''}>${tr('Fixed ₹ / Missed Week','వారపు ఆలస్య రుసుము (₹)')}</option>
+              <option value="daily" ${d.penaltyType==='daily'?'selected':''}>${tr('Daily Fine (₹ / Day)','రోజువారీ జరిమానా (₹/రోజు)')}</option>
+              <option value="extra_pct" ${d.penaltyType==='extra_pct'?'selected':''}>${tr('Extra Default Interest (%/mo)','అదనపు వడ్డీ (%/నెల)')}</option>
+              <option value="custom" ${d.penaltyType==='custom'?'selected':''}>${tr('Custom Penalty Clause','కస్టమ్ జరిమానా షరతు')}</option>
+            </select>
+          </div>
+          <div class="nf-pn-field">
+            <label for="pn_pen_till">${tr('Penalty Till Date','జరిమానా వర్తించు తేదీ వరకు')}</label>
+            <input id="pn_pen_till" type="date" value="${esc(d.penaltyTillDate)}" oninput="updatePNoteLive()">
+          </div>
+          <div class="nf-pn-field">
+            <label for="pn_pen_act_type">${tr('Post-Date Action Preset','గడువు తర్వాత చర్య ఎంపిక')}</label>
+            <select id="pn_pen_act_type" onchange="setPNoteActionPreset(this.value)">
+              <option value="handover" ${(d.penaltyActionType||'handover')==='handover'?'selected':''}>${tr('Surety Handed Over to Lender','హామీ / ఆస్తి స్వాధీనం (Handover)')}</option>
+              <option value="auction_adjust" ${d.penaltyActionType==='auction_adjust'?'selected':''}>${tr('Sell / Realize Surety Asset','ఆస్తి విక్రయించి బకాయి సర్దుబాటు')}</option>
+              <option value="surety_recover" ${d.penaltyActionType==='surety_recover'?'selected':''}>${tr('Surety Direct Liability & Recovery','హామీదారునిపై పూర్తి వసూలు చర్యలు')}</option>
+              <option value="legal_notice" ${d.penaltyActionType==='legal_notice'?'selected':''}>${tr('Legal Notice & Court Action','లీగల్ నోటీసు & కోర్టు చర్యలు')}</option>
+              <option value="custom" ${d.penaltyActionType==='custom'?'selected':''}>${tr('Custom Manual Action','కస్టమ్ మాన్యువల్ చర్య')}</option>
+            </select>
+          </div>
+          <div class="nf-pn-field">
+            <label for="pn_pen_action">${tr('Manual Actions (Exact Terms Written on Note)','మాన్యువల్ చర్యలు (నోట్‌పై వ్రాయవలసిన పూర్తి వివరాలు)')}</label>
+            <input id="pn_pen_action" data-live="1" value="${esc(d.penaltyAction)}" placeholder="${tr('Type exact manual action or surety handover rule','తీసుకోబోయే చర్య లేదా హామీ అప్పగింత వివరాలు వ్రాయండి')}" oninput="updatePNoteLive()">
+          </div>
+          ${(d.penaltyType && d.penaltyType !== 'none') ? `
+            ${d.penaltyType !== 'custom' ? `
+              <div class="nf-pn-field">
+                <label for="pn_pen_val">${d.penaltyType==='extra_pct' ? tr('Extra Rate (%)','అదనపు %') : tr('Penalty Fee (₹)','జరిమానా మొత్తం (₹)')}</label>
+                <input id="pn_pen_val" type="number" min="0" data-live="1" value="${esc(d.penaltyVal)}" placeholder="${d.penaltyType==='extra_pct'?'1':'100'}" oninput="updatePNoteLive()">
+              </div>
+              <div class="nf-pn-field">
+                <label for="pn_pen_grace">${tr('Grace Days','మినహాయింపు రోజులు')}</label>
+                <input id="pn_pen_grace" type="number" min="0" value="${esc(d.penaltyGrace)}" placeholder="e.g. 3" oninput="updatePNoteLive()">
+              </div>
+            ` : ''}
+            <div class="nf-pn-field">
+              <label for="pn_pen_note">${tr('Penalty / Default Note','జరిమానా / బౌన్స్ వివరణ')}</label>
+              <input id="pn_pen_note" data-live="1" value="${esc(d.penaltyNote)}" placeholder="${tr('e.g. Cheque bounce / delay recovery note','ఆలస్య లేదా చెక్ బౌన్స్ నిబంధన')}" oninput="updatePNoteLive()">
+            </div>
+          ` : ''}
+        </div>
+        ${d.docType === 'agreement' ? `
+          <div style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--line-strong)">
+            <div class="nf-pn-grid4">
+              <div class="nf-pn-field">
+                <label for="pn_start_date">${tr('Schedule Start Date','వాయిదా ప్రారంభ తేదీ')}</label>
+                <input id="pn_start_date" type="date" value="${esc(d.startDate || d.date)}" oninput="updatePNoteLive()">
+              </div>
+              <div class="nf-pn-field">
+                <label for="pn_repay_mode">${tr('Accepted Repayment Modes','చెల్లింపు విధానాలు')}</label>
+                <input id="pn_repay_mode" data-live="1" value="${esc(d.repayMode || 'Cash / Collector / Official UPI')}" oninput="updatePNoteLive()">
+              </div>
+            </div>
+            <div class="nf-pn-field" style="margin-top:10px">
+              <label for="pn_custom_clauses">${tr('Extra Special Covenants / Agreement Conditions (One per line, Optional)','అదనపు ప్రత్యేక ఒప్పంద నిబంధనలు (ఒక్కో లైన్ ఒక్కో షరతు)')}</label>
+              <textarea id="pn_custom_clauses" rows="3" style="width:100%" placeholder="${tr('e.g. Original documents released immediately upon full payment clearance.\nBorrower shall inform prior in case of travel.','ఉదా: పూర్తి బకాయి చెల్లించిన వెంటనే పత్రాలు తిరిగి ఇవ్వబడును.')}" oninput="updatePNoteLive()">${esc(d.customClauses || '')}</textarea>
+            </div>
+          </div>
+        ` : ''}
+      </div>
+
+      <!-- Surety / Collateral Security Given (Manual Case Ready · Printed Only If Entered) -->
+      <div class="nf-pn-card" style="margin-bottom:16px;border-left:4px solid var(--warn)">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
+          <h4 style="margin:0">${tr('4. Surety / Security Given (Manual Case Ready · Printed If Entered)','4. హామీ / పూచీకత్తు వివరాలు (మాన్యువల్ కేసుకు సిద్ధం · నమోదు చేస్తేనే PDFలో వస్తుంది)')}</h4>
+          <div style="min-width:220px">
+            <select id="pn_sur_mode" onchange="togglePNoteSelectAndRedraw('suretyMode', this.value)">
+              <option value="both" ${(d.suretyMode||'both')==='both'?'selected':''}>${tr('Both Guarantor & Security Asset','హామీదారుడు & ఆస్తి పత్రం రెండూ')}</option>
+              <option value="person" ${d.suretyMode==='person'?'selected':''}>${tr('Personal Guarantor / Surety','వ్యక్తిగత హామీదారుడు (Surety)')}</option>
+              <option value="property" ${d.suretyMode==='property'?'selected':''}>${tr('Document / Asset / Cheque Pledge','పత్రం / బంగారం / చెక్ పూచీకత్తు')}</option>
+              <option value="none" ${d.suretyMode==='none'?'selected':''}>${tr('No Surety / Unsecured','హామీ / పూచీకత్తు లేదు')}</option>
+            </select>
+          </div>
+        </div>
+        ${(d.suretyMode && d.suretyMode !== 'none') ? `
+          <div class="nf-pn-stack">
+            ${(d.suretyMode === 'property' || d.suretyMode === 'both') ? `
+              <div class="nf-pn-field">
+                <label for="pn_sasset">${tr('Security / Document / Item Given','పూచీకత్తుగా ఇచ్చిన పత్రం / వస్తువు / చెక్ వివరాలు')}</label>
+                <input id="pn_sasset" data-live="1" value="${esc(d.sAsset)}" placeholder="${tr('e.g. Original Land Document No. 452, Post-dated Cheque #112004, Gold ring 8g','ఉదా: భూమి పట్టా, పోస్ట్ డేటెడ్ చెక్ నం., బంగారం వివరాలు')}" oninput="updatePNoteLive()">
+              </div>
+            ` : ''}
+            ${(d.suretyMode === 'person' || d.suretyMode === 'both') ? `
+              <div class="nf-pn-grid4">
+                <div class="nf-pn-field">
+                  <label for="pn_sname">${tr('Guarantor / Surety Name','హామీదారుని పూర్తి పేరు')}</label>
+                  <input id="pn_sname" data-live="1" value="${esc(d.sName)}" placeholder="${tr('Surety Full Name','హామీదారుని పేరు')}" oninput="updatePNoteLive()">
+                </div>
+                <div class="nf-pn-field">
+                  <label for="pn_srel">${tr('S/o or W/o','తండ్రి / భర్త పేరు')}</label>
+                  <input id="pn_srel" data-live="1" value="${esc(d.sRel)}" placeholder="${tr('S/o, W/o ...','తండ్రి / భర్త పేరు')}" oninput="updatePNoteLive()">
+                </div>
+                <div class="nf-pn-field">
+                  <label for="pn_sphone">${tr('Surety Phone','మొబైల్ నంబర్')}</label>
+                  <input id="pn_sphone" maxlength="10" inputmode="numeric" value="${esc(d.sPhone)}" placeholder="${tr('10-digit mobile','10 అంకెల నంబర్')}" oninput="updatePNoteLive()">
+                </div>
+                <div class="nf-pn-field">
+                  <label for="pn_saddr">${tr('Surety Village / Address','గ్రామం / చిరునామా')}</label>
+                  <input id="pn_saddr" data-live="1" value="${esc(d.sAddr)}" placeholder="${tr('Village, Mandal','గ్రామం, మండలం')}" oninput="updatePNoteLive()">
+                </div>
+              </div>
+            ` : ''}
+            <label style="display:flex;align-items:center;gap:8px;margin:2px 0 0;text-transform:none;font-size:12.5px;color:var(--ink)">
+              <input type="checkbox" id="pn_sur_after_date" ${d.suretyLiableAfterDate!==false?'checked':''} style="width:auto !important;display:inline-block !important;margin:0" onchange="updatePNoteLive()">
+              ${tr('After Penalty Till Date, surety / security stands handed over to Lender & manual recovery action applies','జరిమానా తేదీ తర్వాత బకాయి ఉంటే హామీ / పూచీకత్తు ఆస్తి అప్పు ఇచ్చినవారికి అప్పగించబడి రికవరీ చర్యలు వర్తిస్తాయి')}
+            </label>
+          </div>
+        ` : ''}
+      </div>
+
+      <!-- Optional Two Witnesses & Legal Checkboxes -->
+      <div class="nf-pn-2col">
+        <div class="nf-pn-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+            <h4 style="margin:0">${tr('5. First Witness (Optional)','5. మొదటి సాక్షి (ఐచ్ఛికం)')}</h4>
+            <label style="display:flex;align-items:center;gap:6px;margin:0;text-transform:none;font-size:12px;color:var(--ink)">
+              <input type="checkbox" id="pn_inc_w1" ${d.includeW1!==false?'checked':''} style="width:auto !important;display:inline-block !important;margin:0" onchange="updatePNoteLive()">
+              ${tr('Include on PDF','PDF లో చూపు')}
+            </label>
+          </div>
+          <div class="nf-pn-stack">
+            <input id="pn_w1_name" data-live="1" value="${esc(d.w1Name)}" placeholder="${tr('Witness 1 Full Name (Optional)','సాక్షి 1 పేరు (ఐచ్ఛికం)')}" oninput="updatePNoteLive()">
+            <input id="pn_w1_rel" data-live="1" value="${esc(d.w1Rel)}" placeholder="${tr('S/o or W/o','తండ్రి / భర్త పేరు')}" oninput="updatePNoteLive()">
+            <div class="nf-pn-split2wit">
+              <input id="pn_w1_addr" data-live="1" value="${esc(d.w1Addr)}" placeholder="${tr('Village / Address','గ్రామం / చిరునామా')}" oninput="updatePNoteLive()">
+              <input id="pn_w1_phone" maxlength="10" inputmode="numeric" value="${esc(d.w1Phone)}" placeholder="${tr('Mobile','మొబైల్')}" oninput="updatePNoteLive()">
+            </div>
+          </div>
+        </div>
+        <div class="nf-pn-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+            <h4 style="margin:0">${tr('6. Second Witness (Optional)','6. రెండవ సాక్షి (ఐచ్ఛికం)')}</h4>
+            <label style="display:flex;align-items:center;gap:6px;margin:0;text-transform:none;font-size:12px;color:var(--ink)">
+              <input type="checkbox" id="pn_inc_w2" ${d.includeW2!==false?'checked':''} style="width:auto !important;display:inline-block !important;margin:0" onchange="updatePNoteLive()">
+              ${tr('Include on PDF','PDF లో చూపు')}
+            </label>
+          </div>
+          <div class="nf-pn-stack">
+            <input id="pn_w2_name" data-live="1" value="${esc(d.w2Name)}" placeholder="${tr('Witness 2 Full Name (Optional)','సాక్షి 2 పేరు (ఐచ్ఛికం)')}" oninput="updatePNoteLive()">
+            <input id="pn_w2_rel" data-live="1" value="${esc(d.w2Rel)}" placeholder="${tr('S/o or W/o','తండ్రి / భర్త పేరు')}" oninput="updatePNoteLive()">
+            <div class="nf-pn-split2wit">
+              <input id="pn_w2_addr" data-live="1" value="${esc(d.w2Addr)}" placeholder="${tr('Village / Address','గ్రామం / చిరునామా')}" oninput="updatePNoteLive()">
+              <input id="pn_w2_phone" maxlength="10" inputmode="numeric" value="${esc(d.w2Phone)}" placeholder="${tr('Mobile','మొబైల్')}" oninput="updatePNoteLive()">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="row" style="margin-bottom:14px">
+        <label style="display:flex;align-items:center;gap:8px;margin:0;text-transform:none;font-size:13px;color:var(--ink)">
+          <input type="checkbox" id="pn_stamp" ${d.includeStamp!==false?'checked':''} style="width:auto;margin:0" onchange="updatePNoteLive()">
+          ${tr('Include ₹1 Revenue Stamp Box','₹1 రెవెన్యూ స్టాంప్ బాక్స్ చేర్చండి')}
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;margin:0;text-transform:none;font-size:13px;color:var(--ink)">
+          <input type="checkbox" id="pn_lti" ${d.includeLti!==false?'checked':''} style="width:auto;margin:0" onchange="updatePNoteLive()">
+          ${tr('Include Left Thumb Impression (LTI) Box','ఎడమ బొటనవేలి ముద్ర (LTI) బాక్స్ చేర్చండి')}
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;margin:0;text-transform:none;font-size:13px;color:var(--ink)">
+          <input type="checkbox" id="pn_sign_per_page" ${d.signPerPage!==false?'checked':''} style="width:auto;margin:0" onchange="updatePNoteLive()">
+          ${tr('Sign on Every Printed Page (Anti-Tamper Footer)','ప్రింట్ చేసే ప్రతి పేజీ క్రింద సంతకం బాక్స్')}
+        </label>
+        ${(d.docType === 'agreement' && d.mid) ? `
+          <label style="display:flex;align-items:center;gap:8px;margin:0;text-transform:none;font-size:13px;color:var(--ok);font-weight:700">
+            <input type="checkbox" id="pn_sync_mem" ${d.syncToMember!==false?'checked':''} style="width:auto;margin:0" onchange="updatePNoteLive()">
+            ${tr('Sync Agreement to Borrower App Agreement Tab','ఈ ఒప్పందాన్ని సభ్యుని యాప్ అగ్రిమెంట్ ట్యాబ్‌లో చూపించు')}
+          </label>
+        ` : ''}
+      </div>
+
+      <div class="err" id="pne"></div>
+      <div class="row" id="pn_action_bar" style="margin-top:12px">${renderPNoteActionBar(d)}</div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+        <h3 style="margin:0">${tr('Live Document Preview','లైవ్ పత్రం ప్రివ్యూ')}</h3>
+        <span class="chip ${(d.docType==='agreement' && d.agrBrand==='firm')?'':'ok'}">${!canPrintPNote(d) ? tr('Draft Preview · Print Unlocks After Admin Approval','ప్రివ్యూ · అడ్మిన్ ఆమోదం తర్వాత ప్రింట్ అన్‌లాక్') : ((d.docType==='agreement' && d.agrBrand==='firm') ? tr('Official Gangaya Header · Ready for A4 Print','గంగయ్య హెడర్‌తో') : tr('Zero Firm Branding · Ready for A4 Print','సంస్థ పేరు లేని స్వచ్ఛమైన పత్రం'))}</span>
+      </div>
+      <div id="pn_preview_box" style="overflow-x:auto">${buildPromissoryNoteBodyHtml(d, false)}</div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+        <h3 style="margin:0">${tr('Prepared Notes & Agreements History','తయారు చేసిన ప్రామిసరీ నోట్లు & ఒప్పందాల రికార్డులు')}</h3>
+        <div class="row">
+          <input id="pn_hist_q" data-live="1" style="padding:6px 10px;font-size:13px" placeholder="${tr('Search saved records...','రికార్డులను వెతకండి...')}" value="${esc(window.pnHistQ||'')}" oninput="window.pnHistQ=this.value;clearTimeout(window.pnHt);window.pnHt=setTimeout(()=>{draw();const hi=document.getElementById('pn_hist_q');if(hi){hi.focus();hi.setSelectionRange(window.pnHistQ.length,window.pnHistQ.length)}},220)">
+          <span class="chip">${allSaved.length} ${tr('Saved','భద్రపరచినవి')}</span>
+        </div>
+      </div>
+      <div class="pills" style="margin-bottom:10px">
+        ${['all','pending_review','approved','rejected'].map(k => {
+          const cnt = k === 'all' ? allSaved.length : allSaved.filter(x => pNoteStatus(x) === k).length;
+          const lbl = { all: tr('All','అన్నీ'), pending_review: tr('Pending Review','పరిశీలనలో'), approved: tr('Approved','ఆమోదించినవి'), rejected: tr('Needs Revision','మార్పులు') }[k];
+          return `<button class="pill ${hs===k?'on':''}" onclick="window.pnHistStatus='${k}';draw()">${lbl} (${cnt})</button>`;
+        }).join('')}
+      </div>
+      ${saved.map(n => {
+        const st = pNoteStatus(n);
+        const stOk = st === 'approved';
+        const showPrint = adm || stOk;
+        return `
+        <div class="item">
+          <div>
+            <b>${esc(n.bName)}</b> <span class="mute">· ${inr(n.amt)} · ${esc(n.date || '')}</span>
+            ${pNoteStatusChip(n)}
+            <span class="chip ${n.docType==='agreement'?'ok':''}" style="font-size:10px;margin-left:4px">${n.docType==='agreement'?tr('Agreement','ఒప్పందం'):tr('Promissory Note','ప్రామిసరీ నోట్')}</span>
+            ${(n.docType==='agreement' && n.agrBrand==='firm') ? `<span class="chip warn" style="font-size:10px;margin-left:4px">Gangaya</span>` : ''}
+            ${(n.docType==='agreement' && n.mid && n.syncToMember && stOk) ? `<span class="chip ok" style="font-size:10px;margin-left:4px">${tr('Synced ✓','లింక్ ✓')}</span>` : (n.docType==='agreement' && n.mid && n.syncToMember) ? `<span class="chip warn" style="font-size:10px;margin-left:4px">${tr('Sync On Approval','ఆమోదం తర్వాత లింక్')}</span>` : ''}
+            <span class="chip" style="font-size:10px;margin-left:4px">${n.docLang==='te'?'Telugu':n.docLang==='en'?'English':'EN+TE'}</span>
+            ${((n.penaltyType && n.penaltyType!=='none') || n.penaltyTillDate) ? `<span class="chip warn" style="font-size:10px;margin-left:4px">${n.penaltyTillDate ? tr('Till ','వరకు ') + esc(n.penaltyTillDate) : tr('Penalty','జరిమానా')}</span>` : ''}
+            ${(n.suretyMode && n.suretyMode!=='none' && ((n.sName||'').trim() || (n.sAsset||'').trim() || (n.sPhone||'').trim() || (n.sAddr||'').trim())) ? `<span class="chip" style="font-size:10px;margin-left:4px">${tr('Surety','హామీ')}</span>` : ''}
+            <div class="mute" style="font-size:12px">${(n.mid && n.noteNo) ? `<code>${esc(n.noteNo)}</code> · ` : ''}${esc(n.termType === 'weekly' ? 'Weekly' : n.termType === 'fixed' ? 'Fixed' : 'On Demand')} · ${esc(n.place || '-')}${n.createdBy ? ' · ' + tr('By ','తయారీ: ') + esc(n.createdBy) : ''}${st==='rejected'&&n.rejectReason ? ` · <span style="color:var(--bad)">${tr('Note: ','కారణం: ')}${esc(n.rejectReason)}</span>` : ''}</div>
+          </div>
+          <div class="row">
+            ${(adm && st !== 'approved') ? `<button class="gold" onclick="approvePNote('${n.id}',false)">${tr('Approve ✓','ఆమోదించు ✓')}</button>` : ''}
+            ${(adm && st === 'pending_review') ? `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="rejectPNotePrompt('${n.id}')">${tr('Reject','వెనక్కి పంపు')}</button>` : ''}
+            ${showPrint
+              ? `<button class="gold" onclick="printPromissoryNoteById('${n.id}')">${tr('Print PDF','ప్రింట్ PDF')}</button>`
+              : `<button class="ghost" disabled style="opacity:0.45;cursor:not-allowed" title="${tr('Print unlocks after Admin approves','అడ్మిన్ ఆమోదం తర్వాత అన్‌లాక్')}">${tr('Print Locked','ప్రింట్ లాక్')}</button>`}
+            <button class="ghost" onclick="loadSavedPNote('${n.id}')">${(!adm && st==='rejected') ? tr('Fix & Resubmit','సరిచేసి పంపు') : tr('Edit','సవరించు')}</button>
+            ${showPrint
+              ? `<button class="ghost" onclick="duplicateSavedPNote('${n.id}')">${tr('Duplicate','కాపీ')}</button>`
+              : `<button class="ghost" disabled style="opacity:0.45;cursor:not-allowed" title="${tr('Duplicate unlocks after Admin approves','అడ్మిన్ ఆమోదం తర్వాత అన్‌లాక్')}">${tr('Duplicate','కాపీ')}</button>`}
+            ${(adm || n.createdBy === 'Collector') ? `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="deleteSavedPNote('${n.id}')">${tr('Delete','తొలగించు')}</button>` : ''}
+          </div>
+        </div>
+      `;
+      }).join('') || emptyStateHtml({
+        compact: true,
+        tag: (hq || window.pnStatusFilter !== 'all') ? tr('NO MATCHING DOCUMENTS', 'సరిపోయే పత్రాలు లేవు') : tr('NO SAVED NOTES', 'భద్రపరిచిన నోట్లు లేవు'),
+        title: (hq || window.pnStatusFilter !== 'all') ? tr('No matching Promissory Notes or Agreements found', 'మీ ఫిల్టర్‌కు సరిపోయే నోట్లు లేదా ఒప్పందాలు లేవు') : tr('No saved Promissory Notes or Agreements yet', 'ఇంకా ఎటువంటి ప్రామిసరీ నోట్లు భద్రపరచబడలేదు'),
+        desc: (hq || window.pnStatusFilter !== 'all') ? tr('Clear the search query or switch the status filter back to All.', 'సెర్చ్ క్లియర్ చేసి లేదా అన్ని ఫిల్టర్లను ఎంచుకుని చూడండి.') : tr('Fill out the bilingual form above and save or submit for Admin approval.', 'పైన ఉన్న ఫారమ్‌ను నింపి సేవ్ చేయండి లేదా అడ్మిన్ ఆమోదానికి పంపండి.'),
+        actionsHtml: (hq || window.pnStatusFilter !== 'all') ? `<button class="gold" onclick="window.pnSearch='';window.pnStatusFilter='all';draw()">${tr('Show All Documents','అన్నీ చూడు')}</button>` : ''
+      })}
+    </div>
+  `;
+}
+
+function showR(id){const r=S.rcpts.find(x=>x.id===id);if(!r)return;openM(`${rcptBody(r)}<div class="row no-print" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button><button class="ghost" onclick="shareR('${id}')">${tr('Share WhatsApp','వాట్సాప్ షేర్')}</button><button class="gold grow" onclick="printReceiptDoc(S.rcpts.find(x=>x.id==='${id}'))">${tr('Download / Print PDF','PDF డౌన్‌లోడ్ / ప్రింట్')}</button></div>`);
+setTimeout(()=>renderQrBox('#rqr',location.origin+location.pathname+'#vr-'+id,116),0)}
+function shareR(id){const r=S.rcpts.find(x=>x.id===id),m=mem(r.mid);const u=location.origin+location.pathname+'#vr-'+id;
+const txt=`గంగయ్య ఫైనాన్స్ అధికారిక రసీదు: ${m.name} గారు చెల్లించిన మొత్తం ${inr(r.amt)}, తేదీ ${r.d}. రసీదు లింక్: ${u}`;
+window.open(`https://wa.me/?text=${encodeURIComponent(txt)}`,'_blank')}
+function vRc(){const R=S.rcpts.slice().reverse();
+const totalAmt=R.reduce((a,r)=>a+(r.amt||0),0);
+return `<div class="kpis" style="margin-bottom:14px">
+  <div class="kpi"><span>${tr('Total Receipts Issued','మొత్తం జారీ చేసిన రసీదులు')}</span><b class="amt">${R.length}</b></div>
+  <div class="kpi"><span>${tr('Total Collections Verified','మొత్తం ధృవీకరించిన వసూళ్లు')}</span><b class="amt" style="color:var(--ok) !important">${inr(totalAmt)}</b></div>
+</div>
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+    <h3 style="margin:0">${tr('Official Issued Receipts','అధికారికంగా జారీ చేసిన రసీదులు')}</h3>
+    <span class="chip ok">✓ ${tr('Immutable Ledger','లెడ్జర్ రికార్డు')}</span>
+  </div>
+  ${R.map(r=>{const m=mem(r.mid),v=m?vil(m.vid):null;return `<div class="item">
+    <div>
+      <b>${esc(nm(m))}</b> <span class="mute">· ${esc(vl(v))} · ${esc(m?m.phone:'')}</span>
+      <div class="mute" style="margin-top:2px">${r.d} · <code style="color:var(--brass);font-weight:700">#RCPT-${r.id}</code> · ${r.mode==='upi'?'UPI ('+esc(r.utr||'-')+')':tr('Cash','నగదు')}</div>
+    </div>
+    <div class="row">
+      <b class="amt" style="color:var(--ok);font-size:18px">+${inr(r.amt)}</b>
+      <button class="ghost" onclick="showR('${r.id}')">${tr('View Receipt','రసీదు చూడు')}</button>
+    </div>
+  </div>`}).join('')||emptyStateHtml({
+    compact: true,
+    tag: tr('NO RECEIPTS YET', 'రసీదులు లేవు'),
+    title: tr('No official receipts issued yet', 'ఇంకా రసీదులు జారీ కాలేదు'),
+    desc: tr('Official numbered QR receipts are created automatically whenever Cash or UPI payments are recorded.', 'నగదు లేదా UPI చెల్లింపులు నమోదు చేసినప్పుడు ఆటోమేటిక్‌గా QR రసీదులు జారీ అవుతాయి.'),
+    actionsHtml: `<button class="gold" onclick="go('fa')">${tr('Go to Collections','వసూళ్లకు వెళ్లు')}</button>`
+  })}
+</div>`}
+function verifyView(id){
+  const r = S.rcpts.find(x => x.id === id);
+  const vr = !r && (typeof window !== 'undefined' && window.__verifiedRcpts && window.__verifiedRcpts[id]);
+  if (!r && !vr && id && typeof safeFetch === 'function') {
+    window.__verifiedRcpts = window.__verifiedRcpts || {};
+    if (window.__verifyingRcptId !== id) {
+      window.__verifyingRcptId = id;
+      safeFetch('/api/db?verifyReceipt=' + encodeURIComponent(id), { cache: 'no-store', credentials: 'same-origin' })
+        .then(res => safeJson(res))
+        .then(out => {
+          window.__verifyingRcptId = '';
+          window.__verifiedRcpts[id] = (out && out.ok) ? out : { ok: false };
+          draw();
+        }).catch(() => { window.__verifyingRcptId = ''; });
+    }
+  }
+  if (r) setTimeout(() => renderQrBox('#rqr', location.origin + location.pathname + '#vr-' + id, 116), 0);
+  const okFound = Boolean(r || (vr && vr.ok));
+  return head(tr('Receipt Verification','రసీదు ధృవీకరణ'), '') + `<main><div class="card" style="max-width:480px;margin:20px auto;border-top:4px solid ${okFound ? 'var(--ok)' : 'var(--bad)'}">
+    ${r ? `
+      <div class="chip ok" style="margin-bottom:12px">${tr('Verified official receipt','ధృవీకరించబడిన అధికారిక రసీదు')} ✓</div>
+      ${rcptBody(r)}
+    ` : (vr && vr.ok ? `
+      <div class="chip ok" style="margin-bottom:12px">${tr('Verified official receipt','ధృవీకరించబడిన అధికారిక రసీదు')} ✓</div>
+      <div style="text-align:center;padding:10px 0"><small style="letter-spacing:1px;color:var(--mute)">GANGAYA FINANCE</small><h2 style="margin:4px 0">${tr('Official Receipt','అధికారిక రసీదు')}</h2><b class="amt" style="font-size:32px">${inr(vr.amt)}</b><div class="mute">${esc(vr.d)} · ${vr.mode==='upi'?'UPI':'Cash'}</div></div>
+      <div class="item"><span>${tr('Receipt Code','రసీదు కోడ్')}</span><code>${esc(vr.id)}</code></div>
+      <div class="item"><span>${tr('Borrower (Masked)','సభ్యుడు')}</span><b>${esc(vr.maskedName)}</b></div>
+    ` : (!r && !vr && typeof fetch === 'function' ? `<div class="mute" style="padding:12px 0">${tr('Verifying official receipt...','రసీదు తనిఖీ చేస్తోంది...')}</div>` : `
+      <div class="chip bad-t" style="margin-bottom:10px">${tr('404 · RECEIPT NOT FOUND','404 · రసీదు కనబడలేదు')} ✕</div>
+      <h2 style="font-size:22px;margin:4px 0 8px">${tr('Invalid or Unknown Receipt ID','చెల్లని లేదా కనబడని రసీదు ID')}</h2>
+      <p class="mute">${tr('Receipt ID','రసీదు ID')} <code>${esc(id || '-')}</code> ${tr('was not found in the Gangaya Finance official ledger. Verify the code on the printed receipt.','గంగయ్య ఫైనాన్స్ అధికారిక లెడ్జర్‌లో కనబడలేదు.')}</p>
+    `))}
+    <div class="row no-print" style="margin-top:14px"><button class="gold grow" onclick="goHomeClean(false)">${tr('Back to home','హోమ్‌కు తిరిగి వెళ్లు')}</button></div>
+  </div></main>`;
+}
+const rcptUI=m=>{const R=S.rcpts.filter(r=>r.mid===m.id).reverse();return `<div class="card"><h3>${tr('Official receipts','అధికారిక రసీదులు')}</h3>${R.map(r=>`<div class="item"><div><b>${inr(r.amt)}</b> · ${r.d}<div class="mute"><code>${r.id}</code></div></div><button class="ghost" onclick="showR('${r.id}')">${tr('View','చూడు')}</button><button class="gold" onclick="printReceiptDoc(S.rcpts.find(x=>x.id==='${r.id}'))">${tr('PDF','PDF')}</button></div>`).join('')||emptyStateHtml({compact:true,tag:tr('NO RECEIPTS','రసీదులు లేవు'),title:tr('No official receipts yet','ఇంకా రసీదులు లేవు'),desc:tr('Verified installment payments will appear here with instant PDF download & QR verification.','మీరు చెల్లించిన వాయిదాలకు తక్షణ PDF & QR రసీదులు ఇక్కడ వస్తాయి.')})}</div>`};
+
+/* KYC, Aadhaar Photo, Signed & Thumb Xerox + Digital Signature Flow */
+const kycUI = m => {
+  const k = S.kyc[m.id];
+  const isVerifiedLocked = Boolean(k && k.status === 'verified' && !k.redo);
+  const isSubmittedLocked = Boolean(k && k.status === 'submitted' && !k.redo);
+  const aImg = k ? safeMediaUrl(k.aadharPhoto || k.photo || '') : '';
+  const xImg = k ? safeMediaUrl(k.xeroxPhoto || '') : '';
+  const sImg = k ? safeMediaUrl(k.digSign || '') : '';
+  const canSubmit = !k || Boolean(k.redo || k.signRequested || k.status === 'requested');
+
+  if (!k || (!aImg && !xImg && !k.addr && canSubmit)) {
+    const reqMsg = (k && (k.signNote || k.redoReason)) || tr('Submit your address, Aadhaar photo, signed & thumb-stamped loan xerox photo, and app signature.', 'మీ చిరునామా, ఆధార్ ఫోటో, సంతకం మరియు బొటనవేలి ముద్రతో కూడిన జిరాక్స్ ఫోటో మరియు యాప్ సంతకం సమర్పించండి.');
+    return `
+      <div class="card" style="border-left:4px solid var(--brass)">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <div>
+            <h3 style="margin:0">${(k && k.signRequested) ? tr('Action Required: Sign & Upload Loan Docs', 'అడ్మిన్ కోరిక: సంతకం & డాక్స్ అప్‌లోడ్ చేయండి') : tr('Digital KYC, Aadhaar & Signed Xerox', 'డిజిటల్ KYC, ఆధార్ & సంతకం జిరాక్స్')}</h3>
+            <p class="mute" style="margin:4px 0">${esc(reqMsg)}</p>
+          </div>
+          <span class="chip ${(k && k.signRequested) ? 'bad-t' : 'warn'}">${(k && k.signRequested) ? tr('Requested by Admin', 'అడ్మిన్ కోరారు') : tr('Pending Submission', 'సమర్పణ పెండింగ్')}</span>
+        </div>
+        <div class="row" style="margin-top:14px">
+          <button class="ghost" onclick="printAgreementDoc(mem('${m.id}'))">${tr('Print Agreement Xerox to Sign','సంతకం కోసం జిరాక్స్ ప్రింట్ చేయండి')}</button>
+          <button class="gold grow" onclick="kycM_client('${m.id}')">${tr('Sign & Upload Aadhaar + Xerox', 'సంతకం చేసి ఆధార్ & జిరాక్స్ అప్‌లోడ్ చేయండి')}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="card" style="border-left:4px solid ${isVerifiedLocked ? 'var(--ok)' : canSubmit ? 'var(--bad)' : 'var(--warn)'}">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px">
+        <div>
+          <h3 style="margin:0">${tr('KYC, Aadhaar & Signed Xerox Verification', 'KYC, ఆధార్ & సంతకం జిరాక్స్ ధృవీకరణ')}</h3>
+          <p class="mute" style="margin:4px 0">${tr('Borrower identity, Aadhaar photo, physical signed + thumb-stamped xerox, and app signature.', 'రుణగ్రహీత ఆధార్ ఫోటో, సంతకం + బొటనవేలి ముద్రతో జిరాక్స్ మరియు యాప్ సంతకం.')}</p>
+        </div>
+        <div>
+          ${isVerifiedLocked
+            ? `<span class="chip ok">${tr('Verified & Permanently Locked', 'ధృవీకరించబడింది & లాక్ చేయబడింది')} ✓</span>`
+            : canSubmit
+              ? `<span class="chip bad-t">${tr('Action Required: Sign / Upload Docs', 'సంతకం & డాక్స్ అప్‌లోడ్ అవసరం')} !</span>`
+              : `<span class="chip warn">${tr('Submitted · Locked Under Admin Review', 'సమర్పించబడింది · అడ్మిన్ పరిశీలనలో లాక్')}</span>`
+          }
+        </div>
+      </div>
+
+      ${canSubmit ? `
+        <div style="background:rgba(229,9,20,0.12);border:1.5px solid var(--bad);border-radius:6px;padding:14px;margin:14px 0">
+          <b style="color:var(--bad);display:block;font-size:14px">${tr('Action Required by Admin: Please complete signature & upload required xerox/Aadhaar.', 'గమనిక: అడ్మిన్ కోరిక మేరకు సంతకం, ఆధార్ & వేలిముద్ర జిరాక్స్ అప్‌లోడ్ చేయండి.')}</b>
+          <div class="mute" style="margin-top:4px">${esc(k.redoReason || k.signNote || tr('Print the agreement xerox, put your signature & thumb impression physically, then upload clear photos of Aadhaar and Signed Xerox along with digital signature below.', 'జిరాక్స్ ప్రింట్ తీసుకుని సంతకం మరియు బొటనవేలి ముద్ర వేసి ఫోటో అప్‌లోడ్ చేయండి.'))}</div>
+        </div>
+      ` : ''}
+
+      <div style="background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:14px;margin:14px 0;font-size:13px">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:10px;margin-bottom:12px">
+          <div><b>${tr('Residential Address', 'నివాస చిరునామా')}:</b> ${esc(k.addr || '-')}</div>
+          <div><b>${tr('Aadhaar Number', 'ఆధార్')}:</b> XXXX-XXXX-${esc(k.aadhaar || 'XXXX')}</div>
+          <div><b>${tr('Submitted Date', 'సమర్పించిన తేదీ')}:</b> ${k.consent ? new Date(k.consent).toLocaleDateString('en-IN') : '-'}</div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:10px">
+          <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px;text-align:center">
+            <div style="font-size:11px;font-weight:700;margin-bottom:6px">${tr('Aadhaar Photo','ఆధార్ ఫోటో')} ${aImg?'✓':''}</div>
+            ${aImg ? `<img src="${aImg}" alt="Aadhaar Photo" style="max-width:100%;height:76px;object-fit:cover;border-radius:4px">` : `<div class="mute" style="padding:20px 0">${tr('Not Uploaded','లేరు')}</div>`}
+          </div>
+          <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px;text-align:center">
+            <div style="font-size:11px;font-weight:700;margin-bottom:6px">${tr('Signed + Thumb Xerox','సంతకం + వేలిముద్ర జిరాక్స్')} ${xImg?'✓':''}</div>
+            ${xImg ? `<img src="${xImg}" alt="Signed Xerox" style="max-width:100%;height:76px;object-fit:cover;border-radius:4px">` : `<div class="mute" style="padding:20px 0">${tr('Not Uploaded','లేదు')}</div>`}
+          </div>
+          <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px;text-align:center">
+            <div style="font-size:11px;font-weight:700;margin-bottom:6px">${tr('App Digital Sign','యాప్ సంతకం')} ${sImg?'✓':''}</div>
+            ${sImg ? `<img src="${sImg}" alt="Signature" style="max-width:100%;height:76px;object-fit:contain;background:#FFFFFF;border-radius:4px">` : `<div class="mute" style="padding:20px 0">${tr('Not Signed','లేదు')}</div>`}
+          </div>
+        </div>
+        ${isVerifiedLocked ? `<div class="mute" style="margin-top:10px;color:var(--ok) !important">✓ ${tr('Verified by Admin and permanently locked. Modifications are disabled.','అడ్మిన్ ద్వారా ధృవీకరించబడి శాశ్వతంగా లాక్ చేయబడింది.')}</div>` : ''}
+        ${isSubmittedLocked ? `<div class="mute" style="margin-top:10px">${tr('All submitted documents are locked while waiting for Admin verification.','అడ్మిన్ ధృవీకరణ పూర్తయ్యే వరకు ఈ వివరాలు లాక్ చేయబడ్డాయి.')}</div>` : ''}
+      </div>
+
+      ${canSubmit ? `
+        <div class="row">
+          <button class="ghost" onclick="printAgreementDoc(mem('${m.id}'))">${tr('Print Agreement Xerox','జిరాక్స్ ప్రింట్')}</button>
+          <button class="gold grow" onclick="kycM_client('${m.id}')">${tr('Sign & Upload Documents Now', 'ఇప్పుడే సంతకం & డాక్స్ అప్‌లోడ్ చేయండి')}</button>
+        </div>
+      ` : ''}
+    </div>
+  `;
+};
+
+function initKycSigPad() {
+  const c = document.getElementById('kf_sig');
+  if (!c) return;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.strokeStyle = '#141414';
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  window._kycSigDrawn = false;
+  let drawing = false;
+  const pt = e => {
+    const r = c.getBoundingClientRect();
+    const t = (e.touches && e.touches[0]) ? e.touches[0] : e;
+    return { x: (t.clientX - r.left) * (c.width / r.width), y: (t.clientY - r.top) * (c.height / r.height) };
+  };
+  const start = e => { drawing = true; const p = pt(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); window._kycSigDrawn = true; e.preventDefault(); };
+  const move = e => { if (!drawing) return; const p = pt(e); ctx.lineTo(p.x, p.y); ctx.stroke(); e.preventDefault(); };
+  const stop = () => { drawing = false; };
+  c.addEventListener('mousedown', start); c.addEventListener('mousemove', move); window.addEventListener('mouseup', stop);
+  c.addEventListener('touchstart', start, { passive: false }); c.addEventListener('touchmove', move, { passive: false }); window.addEventListener('touchend', stop);
+}
+
+function clearKycSigPad() {
+  const c = document.getElementById('kf_sig');
+  if (!c) return;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, c.width, c.height);
+  window._kycSigDrawn = false;
+}
+
+function kycM_client(id) {
+  const k = S.kyc[id] || {};
+  if ((k.status === 'submitted' || k.status === 'verified') && !k.redo && !k.signRequested) {
+    return toast(tr('Documents are verified or under review and locked. Contact Admin to unlock.','డాక్యుమెంట్లు లాక్ చేయబడ్డాయి. మార్పుల కోసం అడ్మిన్‌ను సంప్రదించండి.'));
+  }
+  const hasA = Boolean(k.aadharPhoto || k.photo || k.hasAadhar);
+  const hasX = Boolean(k.xeroxPhoto || k.hasXerox);
+  const hasS = Boolean(k.digSign || k.hasSign);
+
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+      <h3 style="margin:0">${tr('Sign Agreement & Upload KYC + Thumb Xerox', 'సంతకం, ఆధార్ ఫోటో & వేలిముద్ర జిరాక్స్ అప్‌లోడ్')}</h3>
+      <p class="mute" style="margin:4px 0 0">${tr('Upload Aadhaar card photo, signed + thumb-stamped xerox copy, and draw your digital signature below.', 'ఆధార్ ఫోటో, సంతకం & వేలిముద్రతో కూడిన జిరాక్స్ ఫోటో మరియు క్రింది బాక్స్‌లో సంతకం చేయండి.')}</p>
+    </div>
+
+    <div style="background:var(--well);border:1px solid var(--line);border-left:4px solid var(--brass);border-radius:6px;padding:10px 12px;margin-bottom:12px;font-size:12.5px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <span><b>${tr('Step 1:','దశ 1:')}</b> ${tr('Need a xerox paper to sign & put thumb impression?','జిరాక్స్ కాగితంపై సంతకం & వేలిముద్ర కోసం:')}</span>
+        <button type="button" class="ghost" style="padding:5px 10px;font-size:12px" onclick="printAgreementDoc(mem('${id}'))">${tr('Print Agreement Xerox','అగ్రిమెంట్ జిరాక్స్ ప్రింట్')}</button>
+      </div>
+    </div>
+
+    <label for="ka"><b>${tr('Residential address (House / Street / Village)', 'పూర్తి నివాస చిరునామా')}</b></label>
+    <textarea id="ka" rows="2" placeholder="${tr('Enter complete residential address', 'పూర్తి చిరునామా నమోదు చేయండి')}">${esc(k.addr || '')}</textarea>
+
+    <label for="kn" style="margin-top:10px"><b>${tr('Aadhaar number (12 digits)', '12 అంకెల ఆధార్ సంఖ్య')}</b></label>
+    <input id="kn" maxlength="12" inputmode="numeric" placeholder="123456789012" value="${esc(k.aadhaar ? 'XXXXXXXX' + k.aadhaar : '')}">
+    <small class="mute" style="display:block;margin-top:2px">${tr('Only the last 4 digits are saved permanently for privacy.', 'భద్రత కోసం చివరి 4 అంకెలు మాత్రమే నిల్వ చేయబడతాయి.')}</small>
+
+    <label for="kf" style="margin-top:12px"><b>1. ${tr('Upload Aadhaar Card Photo *', 'ఆధార్ కార్డు ఫోటో అప్‌లోడ్ *')}</b></label>
+    <input id="kf" type="file" accept="image/jpeg,image/png,image/webp">
+    ${hasA ? `<small class="mute" style="display:block;margin-top:3px;color:var(--ok) !important">✓ ${tr('Aadhaar photo already uploaded. Choose file to replace.', 'ఆధార్ ఫోటో ఉంది. మార్చాలంటే కొత్త ఫోటో ఎంచుకోండి.')}</small>` : ''}
+
+    <label for="kf_xerox" style="margin-top:12px"><b>2. ${tr('Upload Signed & Thumb-Stamped Xerox Copy Photo *', 'సంతకం & బొటనవేలి ముద్ర వేసిన జిరాక్స్ ఫోటో అప్‌లోడ్ *')}</b></label>
+    <input id="kf_xerox" type="file" accept="image/jpeg,image/png,image/webp">
+    ${hasX ? `<small class="mute" style="display:block;margin-top:3px;color:var(--ok) !important">✓ ${tr('Signed xerox already uploaded. Choose file to replace.', 'సంతకం జిరాక్స్ ఫోటో ఉంది. మార్చాలంటే కొత్తది ఎంచుకోండి.')}</small>` : ''}
+
+    <div style="margin-top:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
+        <label style="margin:0"><b>3. ${tr('Draw Digital Signature Here *', 'ఇక్కడ డిజిటల్ సంతకం చేయండి *')}</b></label>
+        <button type="button" class="ghost" style="padding:3px 10px;font-size:11px" onclick="clearKycSigPad()">${tr('Clear Sign','తుడిచివేయి')}</button>
+      </div>
+      <canvas id="kf_sig" width="420" height="110" style="width:100%;height:110px;background:#FFFFFF;border:1.5px solid var(--line-strong);border-radius:6px;touch-action:none;cursor:crosshair;display:block"></canvas>
+      ${hasS ? `<small class="mute" style="display:block;margin-top:3px;color:var(--ok) !important">✓ ${tr('Previous digital signature saved. Draw again to update.', 'మునుపటి సంతకం సేవ్ అయి ఉంది. కొత్త సంతకం గీయవచ్చు.')}</small>` : `<small class="mute" style="display:block;margin-top:3px">${tr('Use your finger or mouse to sign inside the white box above.', 'పై తెల్ల బాక్స్ లోపల వేలు లేదా మౌస్‌తో సంతకం చేయండి.')}</small>`}
+    </div>
+
+    <label class="chk" style="margin-top:14px">
+      <input type="checkbox" id="kc" ${k.addr ? 'checked' : ''}>
+      <span>${tr('I confirm my Aadhaar, signed thumb-stamped xerox copy, and digital signature are authentic.', 'నా ఆధార్, సంతకం మరియు బొటనవేలి ముద్ర జిరాక్స్ వివరాలు నిజమైనవని ధృవీకరిస్తున్నాను.')}</span>
+    </label>
+
+    <div class="err" id="ke"></div>
+
+    <div class="row" style="margin-top:14px">
+      <button class="ghost" onclick="closeM()">${tr('Cancel', 'రద్దు')}</button>
+      <button class="gold grow" onclick="saveKyc('${id}')">${tr('Submit & Lock for Admin Verify', 'సమర్పించి అడ్మిన్ ధృవీకరణకు పంపండి')}</button>
+    </div>
+  `);
+  setTimeout(initKycSigPad, 20);
+}
+
+async function saveKyc(id) {
+  const existingK = S.kyc[id] || {};
+  const E = m => { if ($('#ke')) $('#ke').textContent = m; };
+  if ((existingK.status === 'submitted' || existingK.status === 'verified') && !existingK.redo && !existingK.signRequested) {
+    return E(tr('Documents are locked by Admin and cannot be modified.', 'డాక్యుమెంట్లు అడ్మిన్ ద్వారా లాక్ చేయబడ్డాయి.'));
+  }
+
+  const a = $('#ka').value.trim();
+  let n = $('#kn').value.trim().replace(/\s+/g, '');
+  const fAadhaar = $('#kf') && $('#kf').files[0];
+  const fXerox = $('#kf_xerox') && $('#kf_xerox').files[0];
+
+  if (!a) return E(tr('Enter your complete residential address', 'పూర్తి చిరునామా నమోదు చేయండి'));
+
+  let last4 = existingK.aadhaar || '';
+  if (/^\d{12}$/.test(n)) {
+    last4 = n.slice(-4);
+  } else if (/^X{8}\d{4}$/.test(n)) {
+    last4 = n.slice(-4);
+  } else if (!last4) {
+    return E(tr('Enter a valid 12-digit Aadhaar number', 'సరైన 12 అంకెల ఆధార్ సంఖ్య నమోదు చేయండి'));
+  }
+
+  if (!fAadhaar && !(existingK.aadharPhoto || existingK.photo || existingK.hasAadhar)) {
+    return E(tr('Upload your Aadhaar Card photo', 'ఆధార్ కార్డు ఫోటో అప్‌లోడ్ చేయండి'));
+  }
+  if (!fXerox && !(existingK.xeroxPhoto || existingK.hasXerox)) {
+    return E(tr('Upload photo of Signed & Thumb-Stamped Xerox copy', 'సంతకం & వేలిముద్ర వేసిన జిరాక్స్ ఫోటో అప్‌లోడ్ చేయండి'));
+  }
+
+  const sigCanvas = document.getElementById('kf_sig');
+  let digSign = existingK.digSign || '';
+  if (window._kycSigDrawn && sigCanvas && typeof sigCanvas.toDataURL === 'function') {
+    digSign = sigCanvas.toDataURL('image/png');
+  } else if (!digSign && !existingK.hasSign) {
+    return E(tr('Please draw your Digital Signature inside the white box', 'దయచేసి తెల్ల బాక్స్‌లో మీ డిజిటల్ సంతకం చేయండి'));
+  }
+
+  if (!$('#kc').checked) {
+    return E(tr('Please accept the declaration to continue', 'కొనసాగడానికి సమ్మతి ఇవ్వండి'));
+  }
+
+  let aadharPhoto = existingK.aadharPhoto || existingK.photo || '';
+  if (fAadhaar) {
+    try {
+      aadharPhoto = await compressProofImage(fAadhaar);
+    } catch (x) {
+      return E(tr('Use a JPG, PNG or WebP image for Aadhaar photo', 'ఆధార్ ఫోటో కోసం JPG, PNG లేదా WebP ఉపయోగించండి'));
+    }
+  }
+
+  let xeroxPhoto = existingK.xeroxPhoto || '';
+  if (fXerox) {
+    try {
+      xeroxPhoto = await compressProofImage(fXerox);
+    } catch (x) {
+      return E(tr('Use a JPG, PNG or WebP image for Signed Xerox photo', 'జిరాక్స్ ఫోటో కోసం JPG, PNG లేదా WebP ఉపయోగించండి'));
+    }
+  }
+
+  S.kyc[id] = Object.assign({}, existingK, {
+    addr: a,
+    aadhaar: last4,
+    photo: aadharPhoto,
+    aadharPhoto,
+    xeroxPhoto,
+    digSign,
+    consent: Date.now(),
+    status: 'submitted',
+    redo: false,
+    signRequested: false,
+    redoReason: '',
+    locked: true
+  });
+
+  syncAndNotifyAdmin('kyc_upload', { mid: id, addr: a, aadhaar: last4 });
+  closeM();
+  chime();
+  toast(tr('Aadhaar, Signed Xerox & Signature submitted! Pending Admin verification.', 'ఆధార్, సంతకం జిరాక్స్ & సంతకం సమర్పించబడ్డాయి! అడ్మిన్ ధృవీకరణలో ఉన్నాయి.'));
+  draw();
+}
+
+function requestSignDocsM(id) {
+  if (U.role !== 'a') return;
+  const m = mem(id);
+  if (!m) return;
+  const k = S.kyc[id] || {};
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:14px">
+      <h3 style="margin:0">${tr('Request Signature, Aadhaar & Thumb Xerox', 'సంతకం, ఆధార్ & వేలిముద్ర జిరాక్స్ అడగండి')}</h3>
+      <p class="mute" style="margin:4px 0 0">${esc(nm(m))} · ${esc(m.phone)}</p>
+    </div>
+    <p class="mute" style="font-size:13px">${tr('This unlocks submission for the borrower and asks them to sign in app, upload Aadhaar photo, and upload a photo of signed + thumb-stamped agreement xerox. After you verify, it will be locked.', 'రుణగ్రహీత యాప్‌లో సంతకం, ఆధార్ ఫోటో మరియు సంతకం + వేలిముద్ర జిరాక్స్ అప్‌లోడ్ చేయడానికి ఇది అనుమతిస్తుంది.')}</p>
+    <label for="ksn">${tr('Instruction Note for Borrower','రుణగ్రహీతకు సూచన')}</label>
+    <input id="ksn" value="${esc(k.signNote || tr('Print agreement xerox, put signature & left thumb impression, sign in app, and upload clear photos of Aadhaar & signed xerox.', 'అగ్రిమెంట్ జిరాక్స్ తీసి సంతకం మరియు బొటనవేలి ముద్ర వేసి, ఆధార్ & జిరాక్స్ ఫోటోలు అప్‌లోడ్ చేయండి.'))}">
+    <div class="row" style="margin-top:16px">
+      <button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button class="gold grow" onclick="confirmRequestSignDocs('${id}')">${tr('Send Sign & Upload Request','సంతకం అభ్యర్థన పంపండి')}</button>
+    </div>
+  `);
+}
+
+function confirmRequestSignDocs(id) {
+  if (U.role !== 'a') return;
+  const msg = ($('#ksn') ? $('#ksn').value.trim() : '') || tr('Please sign in app and upload Aadhaar + signed thumb-stamped xerox photo.', 'దయచేసి యాప్‌లో సంతకం చేసి ఆధార్ & వేలిముద్ర జిరాక్స్ ఫోటో అప్‌లోడ్ చేయండి.');
+  const prev = S.kyc[id] || {};
+  S.kyc[id] = Object.assign({}, prev, {
+    signRequested: true,
+    signNote: msg,
+    redo: true,
+    locked: false,
+    reqTs: Date.now(),
+    status: prev.status === 'verified' ? 'submitted' : (prev.status || 'requested')
+  });
+  note(id, 'Action Required: Please sign and upload your Aadhaar photo & signed thumb-stamped xerox.', 'అడ్మిన్ సూచన: దయచేసి సంతకం చేసి ఆధార్ ఫోటో మరియు బొటనవేలి ముద్ర జిరాక్స్ అప్‌లోడ్ చేయండి.');
+  save();
+  closeM();
+  toast(tr('Signature & Document upload requested from borrower', 'రుణగ్రహీతకు సంతకం & డాక్యుమెంట్ అభ్యర్థన పంపబడింది'));
+  draw();
+}
+
+function kycReuploadPrompt(id) {
+  if (U.role !== 'a') return;
+  const m = mem(id);
+  openM(`
+    <h3>${tr('Request Document Re-Upload', 'మళ్లీ అప్‌లోడ్ కోరండి')} · ${esc(nm(m))}</h3>
+    <label for="krr">${tr('Reason / What needs fixing','కారణం / ఏది మార్చాలి')}</label>
+    <input id="krr" placeholder="${tr('e.g. Thumb impression unclear or Aadhaar photo blurry','ఉదా: బొటనవేలి ముద్ర స్పష్టంగా లేదు లేదా ఆధార్ అస్పష్టంగా ఉంది')}">
+    <div class="row" style="margin-top:14px">
+      <button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button class="bad grow" onclick="kycR('${id}','redo', ($('#krr')?$('#krr').value.trim():''))">${tr('Unlock & Request Re-Upload','అన్‌లాక్ చేసి మళ్లీ అడగండి')}</button>
+    </div>
+  `);
+}
+
+async function ensureKycMedia(id) {
+  const k = S.kyc && S.kyc[id];
+  if (!k || typeof safeFetch !== 'function') return k;
+  const needsMedia = (k.hasAadhar && !(k.aadharPhoto || k.photo)) || (k.hasXerox && !k.xeroxPhoto) || (k.hasSign && !k.digSign);
+  if (!needsMedia) return k;
+  try {
+    const auth = getApiAuthPayload();
+    const qs = new URLSearchParams({ media: 'kyc', mid: id });
+    const hdrs = getStaffHeaders({});
+    if (auth._auth) {
+      qs.set('custToken', auth._auth.custToken || '');
+      qs.set('phone', auth._auth.phone || '');
+    }
+    const res = await safeFetch('/api/db?' + qs.toString(), { cache: 'no-store', credentials: 'same-origin', headers: hdrs });
+    if (res && res.ok) {
+      const d = await safeJson(res);
+      if (d && d.kyc) {
+        S.kyc[id] = Object.assign({}, k, d.kyc);
+      }
+    }
+  } catch (e) {}
+  return S.kyc[id];
+}
+
+async function ensureProofImg(id) {
+  const p = (S.proofs || []).find(x => x && x.id === id);
+  if (!p) return '';
+  if (p.img || typeof safeFetch !== 'function') return p.img || '';
+  try {
+    const auth = getApiAuthPayload();
+    const qs = new URLSearchParams({ media: 'proof', id });
+    const hdrs = getStaffHeaders({});
+    if (auth._auth) {
+      qs.set('custToken', auth._auth.custToken || '');
+      qs.set('phone', auth._auth.phone || '');
+    }
+    const res = await safeFetch('/api/db?' + qs.toString(), { cache: 'no-store', credentials: 'same-origin', headers: hdrs });
+    if (res && res.ok) {
+      const d = await safeJson(res);
+      if (d && d.img) p.img = d.img;
+    }
+  } catch (e) {}
+  return p.img || '';
+}
+
+async function kycM(id) {
+  if (U.role !== 'a') return;
+  const m = mem(id);
+  if (!m) return toast(tr('Member not found', 'సభ్యుడు కనుగొనబడలేదు'));
+  const k = await ensureKycMedia(id);
+  const aImg = k ? safeMediaUrl(k.aadharPhoto || k.photo || '') : '';
+  const xImg = k ? safeMediaUrl(k.xeroxPhoto || '') : '';
+  const sImg = k ? safeMediaUrl(k.digSign || '') : '';
+  const isVerifiedLocked = Boolean(k && k.status === 'verified' && !k.redo);
+  const v = vil(m.vid);
+  const profileRows = [
+    [tr('Mobile','మొబైల్'), m.phone || '-'],
+    [tr('Date of Birth (DOB)','పుట్టిన తేదీ (DOB)'), m.dob || '-'],
+    [tr('Email','ఈమెయిల్'), m.email || '-'],
+    [tr('Village','గ్రామం'), vl(v) || '-'],
+    [tr('Occupation & Income','వృత్తి & ఆదాయం'), `${m.occupation || '-'}${m.income ? ' (' + inr(m.income) + '/mo)' : ''}`],
+    [tr('Address','చిరునామా'), (k && k.addr) || m.address || '-'],
+    ['Aadhaar', 'XXXX-XXXX-' + ((k && k.aadhaar) || m.aadhaarLast4 || 'XXXX')]
+  ];
+
+  openM(`
+    <h3>${esc(nm(m))} · ${tr('KYC & Customer Details','KYC & కస్టమర్ వివరాలు')}</h3>
+    <div style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:10px 0">
+      ${profileRows.map(x => `<div class="item"><span class="mute">${x[0]}</span><b>${esc(x[1])}</b></div>`).join('')}
+    </div>
+    ${k ? `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:10px;margin:12px 0">
+        <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px;text-align:center">
+          <div style="font-size:11px;font-weight:700;margin-bottom:6px">${tr('Aadhaar Photo','ఆధార్ ఫోటో')}</div>
+          ${aImg ? `<img src="${aImg}" alt="Aadhaar" style="max-width:100%;max-height:220px;object-fit:contain;border-radius:4px">` : `<div class="mute" style="padding:24px 0">${tr('Not uploaded','లేదు')}</div>`}
+        </div>
+        <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px;text-align:center">
+          <div style="font-size:11px;font-weight:700;margin-bottom:6px">${tr('Signed + Thumb Xerox','సంతకం + వేలిముద్ర జిరాక్స్')}</div>
+          ${xImg ? `<img src="${xImg}" alt="Signed Xerox" style="max-width:100%;max-height:220px;object-fit:contain;border-radius:4px">` : `<div class="mute" style="padding:24px 0">${tr('Not uploaded','లేదు')}</div>`}
+        </div>
+        <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px;text-align:center">
+          <div style="font-size:11px;font-weight:700;margin-bottom:6px">${tr('Digital Signature','డిజిటల్ సంతకం')}</div>
+          ${sImg ? `<img src="${sImg}" alt="Signature" style="max-width:100%;max-height:110px;object-fit:contain;background:#FFFFFF;border-radius:4px">` : `<div class="mute" style="padding:24px 0">${tr('Not signed','లేదు')}</div>`}
+        </div>
+      </div>
+      ${[
+        [tr('KYC Submitted Date','సమర్పణ తేదీ'), k.consent ? new Date(k.consent).toLocaleString('en-IN') : '-'],
+        [tr('Status','స్థితి'), isVerifiedLocked ? tr('Verified & Permanently Locked','ధృవీకరించబడింది & లాక్') : k.redo ? tr('Sign / Re-Upload Requested','సంతకం / మళ్లీ అప్‌లోడ్ కోరబడింది') : tr('Submitted · Pending Verify','పరిశీలనలో ఉంది')]
+      ].map(x => `<div class="item"><span class="mute">${x[0]}</span><b>${esc(x[1])}</b></div>`).join('')}
+      <div class="row" style="margin-top:14px">
+        <button class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
+        <button class="ghost" onclick="kycReuploadPrompt('${id}')">${tr('Request Re-Upload','మళ్లీ అడుగు')}</button>
+        ${!isVerifiedLocked ? `<button class="gold grow" onclick="kycR('${id}','verified')">${tr('Verify & Lock Permanently','ధృవీకరించి శాశ్వతంగా లాక్ చేయండి')}</button>` : `<button class="ghost" onclick="requestSignDocsM('${id}')">${tr('Unlock / Request New Sign','అన్‌లాక్ / కొత్త సంతకం')}</button>`}
+      </div>
+    ` : `
+      <p class="mute">${tr('The borrower has not uploaded Aadhaar or Signed Xerox KYC photos yet.','రుణగ్రహీత ఇంకా KYC ఫోటోలు అప్‌లోడ్ చేయలేదు.')}</p>
+      <div class="row" style="margin-top:12px">
+        <button class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
+        <button class="gold grow" onclick="requestSignDocsM('${id}')">${tr('Request Sign & Upload Docs','సంతకం & డాక్స్ అడగండి')}</button>
+      </div>
+    `}
+  `);
+}
+
+async function viewCustomerDetailsM(id) {
+  if (!isStaff()) return;
+  const m = mem(id);
+  if (!m) return toast(tr('Member not found', 'సభ్యుడు కనుగొనబడలేదు'));
+  const k = (U.role === 'a') ? await ensureKycMedia(id) : (S.kyc && S.kyc[id]);
+  const v = vil(m.vid);
+  const d = due(m), p = paidOf(m), l = loanOf(m), ts = borrowerTrustScore(m);
+  const uSt = getMemberQuarterlyUrgencyStatus(id);
+  const aImg = k ? safeMediaUrl(k.aadharPhoto || k.photo || '') : '';
+  const xImg = k ? safeMediaUrl(k.xeroxPhoto || '') : '';
+  const sImg = k ? safeMediaUrl(k.digSign || '') : '';
+  const cfRows = (S.customFields || []).filter(f => f && m.customData && m.customData[f.id] !== undefined && m.customData[f.id] !== '')
+    .map(f => [tr(f.label, f.te || f.label), String(m.customData[f.id])]);
+  const rows = [
+    ['Khata ID', '#' + String(m.id || '').toUpperCase()],
+    [tr('Full Name (EN / TE)','పూర్తి పేరు'), `${m.name || '-'}${m.te ? ' / ' + m.te : ''}`],
+    [tr('Mobile Number','మొబైల్ నంబర్'), m.phone || '-'],
+    [tr('Date of Birth (DOB)','పుట్టిన తేదీ (DOB)'), m.dob || tr('Not recorded','నమోదు కాలేదు')],
+    [tr('Email Address','ఈమెయిల్'), m.email || '-'],
+    [tr('Village & Visit Day','గ్రామం & రోజు'), `${vl(v)} (${day(v.day)})`],
+    [tr('Occupation','వృత్తి'), m.occupation || '-'],
+    [tr('Monthly Income','నెలవారీ ఆదాయం'), m.income ? inr(m.income) : '-'],
+    [tr('Residential Address','చిరునామా'), m.address || (k && k.addr) || '-'],
+    ['Aadhaar Last 4', 'XXXX-XXXX-' + (m.aadhaarLast4 || (k && k.aadhaar) || 'XXXX')],
+    [tr('Trust Score & Limit','ట్రస్ట్ స్కోర్ & పరిమితి'), `${ts.score}/900 (${ts.tier}) · ${inr(ts.limit)}`],
+    [tr('Active Loan Balance','ప్రస్తుత రుణ బకాయి'), `${inr(d)} left (${inr(p)} paid / ${inr(l.repay)} repayable)`],
+    [tr('Quarterly Urgency Slot','త్రైమాసిక అత్యవసర అవకాశం'), `${uSt.qInfo.key}: ${uSt.eligible ? tr('Available (1/1)','అందుబాటులో ఉంది') : tr('Used on ','వాడబడింది: ') + (uSt.usedReq ? uSt.usedReq.d : '-')}`],
+    [tr('Security & Activation','భద్రత & యాక్టివేషన్'), `${m.activated ? 'Activated ✓' : 'Not Activated'} · ${m.deviceLock ? 'Device Locked' : 'Unlocked'} · PIN ${(m.pass || m.hasPass) ? 'Set ✓' : 'Not Set'}`],
+    ...cfRows
+  ];
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:12px">
+      <span class="chip ok">${tr('FULL CUSTOMER DOSSIER & KYC RECORD','పూర్తి కస్టమర్ & KYC రికార్డ్')}</span>
+      <h3 style="margin:8px 0 2px">${esc(nm(m))}</h3>
+      <p class="mute" style="margin:0">${esc(m.phone)} · ${esc(vl(v))} · DOB: <b>${esc(m.dob || 'Not Set')}</b></p>
+    </div>
+    <div style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:10px 12px;max-height:300px;overflow:auto">
+      ${rows.map(x => `<div class="item"><span class="mute">${esc(x[0])}</span><b style="text-align:right">${esc(x[1])}</b></div>`).join('')}
+    </div>
+    <div style="margin-top:12px">
+      <b style="font-size:13px">${tr('KYC & Signed Document Records','KYC & సంతకం చేసిన పత్రాలు')}</b>
+      ${k ? `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:8px;margin-top:8px">
+          <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:6px;text-align:center">
+            <div style="font-size:11px;font-weight:700">${tr('Aadhaar','ఆధార్')}</div>
+            ${aImg ? `<img src="${aImg}" alt="Aadhaar" style="max-width:100%;max-height:140px;object-fit:contain;margin-top:4px">` : `<div class="mute" style="padding:14px 0;font-size:11px">${tr('Not uploaded','లేదు')}</div>`}
+          </div>
+          <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:6px;text-align:center">
+            <div style="font-size:11px;font-weight:700">${tr('Signed Xerox','సంతకం జిరాక్స్')}</div>
+            ${xImg ? `<img src="${xImg}" alt="Signed Xerox" style="max-width:100%;max-height:140px;object-fit:contain;margin-top:4px">` : `<div class="mute" style="padding:14px 0;font-size:11px">${tr('Not uploaded','లేదు')}</div>`}
+          </div>
+          <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:6px;text-align:center">
+            <div style="font-size:11px;font-weight:700">${tr('Digital Sign','డిజిటల్ సంతకం')}</div>
+            ${sImg ? `<img src="${sImg}" alt="Signature" style="max-width:100%;max-height:90px;object-fit:contain;background:#FFF;margin-top:4px">` : `<div class="mute" style="padding:14px 0;font-size:11px">${tr('Not signed','లేదు')}</div>`}
+          </div>
+        </div>
+      ` : `<p class="mute" style="margin:6px 0 0;font-size:12.5px">${tr('No Aadhaar or Xerox KYC photos uploaded by this customer yet.','ఈ కస్టమర్ ఇంకా KYC ఫోటోలు అప్‌లోడ్ చేయలేదు.')}</p>`}
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button class="ghost" onclick="closeM();editMM('${m.id}')">${tr('Edit Profile & DOB','ప్రొఫైల్ & DOB సవరించు')}</button>
+      ${U.role === 'a' ? `<button class="gold" onclick="closeM();kycM('${m.id}')">${tr('Manage KYC Lock','KYC లాక్ నిర్వహించు')}</button>` : ''}
+      <button class="ghost grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
+    </div>
+  `);
+}
+
+function kycR(id, act, reason) {
+  if (U.role !== 'a') return;
+  if (!takeActionLock('kyc_' + id)) return;
+  const k = S.kyc[id];
+  if (!k) return;
+  const m = mem(id);
+  const now = Date.now();
+  if (act === 'verified') {
+    k.status = 'verified';
+    k.redo = false;
+    k.signRequested = false;
+    k.redoReason = '';
+    k.locked = true;
+    k.verifiedAt = now;
+    k.updatedAt = now;
+    if (m) { m.agreement = Object.assign({}, m.agreement || {}, { signed: true, locked: true, verifiedAt: now }); m.updatedAt = now; }
+    note(id, 'Your Aadhaar, Signed Thumb Xerox & KYC are verified and permanently locked.', 'మీ ఆధార్, సంతకం మరియు బొటనవేలి ముద్ర జిరాక్స్ ధృవీకరించబడి లాక్ చేయబడ్డాయి.');
+    toast(tr('Verified and permanently locked!', 'ధృవీకరించబడింది & శాశ్వతంగా లాక్ చేయబడింది!'));
+  } else {
+    k.redo = true;
+    k.locked = false;
+    k.signRequested = true;
+    k.redoReason = reason || '';
+    k.status = 'submitted';
+    k.updatedAt = now;
+    note(id, 'Please update & re-upload your Aadhaar / Signed Thumb Xerox' + (reason ? ': ' + reason : '.'), 'దయచేసి మీ ఆధార్ / సంతకం జిరాక్స్ మళ్లీ అప్‌లోడ్ చేయండి' + (reason ? ': ' + reason : '.'));
+    toast(tr('Re-upload requested from borrower', 'మళ్లీ అప్‌లోడ్ కోరబడింది'));
+  }
+  save({ immediate: true });
+  closeM();
+  draw();
+}
+
+/* Privacy */
+function privacyView(){const P=[[tr('Who we are','మేము ఎవరు'),tr('Gangaya Finance is a private village micro-credit and ledger management initiative in Andhra Pradesh (not a bank or RBI-regulated NBFC). Borrowers and local field teams should ensure mutual written consent and compliance with applicable Andhra Pradesh money-lending rules.','గంగయ్య ఫైనాన్స్ ఆంధ్రప్రదేశ్‌లోని ప్రైవేట్ గ్రామీణ మైక్రో-క్రెడిట్ సేవ. ఇది బ్యాంకు లేదా RBI సంస్థ కాదు. వర్తించే స్థానిక చట్టాలకు అనుగుణంగా పరస్పర సమ్మతితో నిర్వహిస్తాము.')],[tr('What we collect (DPDP Act 2023 Minimization)','మేము సేకరించేవి (DPDP 2023)'),tr('We practice strict data minimization: your name, 10-digit mobile number, village, occupation, Date of Birth (age/reset security), loan/repayment records, 12-digit UTR & payment images (max 2MB PNG/JPEG/WebP), and optional KYC address or masked last-4 reference digits. Full 12-digit Aadhaar numbers are never stored.','పేరు, మొబైల్ నంబర్, గ్రామం, వృత్తి, పుట్టిన తేదీ, రుణ/చెల్లింపు వివరాలు, 12-అంకెల UTR & రుజువు ఫోటోలు మరియు ఐచ్ఛికంగా చిరునామా / చివరి 4 అంకెలు మాత్రమే తీసుకుంటాము. పూర్తి ఆధార్ నంబర్ ఎప్పుడూ నిల్వ చేయబడదు.')],[tr('Why we use it & Data Retention','వినియోగం & కాలపరిమితి'),tr('Exclusively to manage your active Khata ledger, issue QR-verified digital receipts, send repayment alerts via our verified notification desk, and prevent unauthorized logins. We never sell personal data or run third-party ad trackers.','మీ ఖాతా నిర్వహణ, QR రసీదులు, చెల్లింపు అలర్ట్స్ మరియు మోస నివారణ కోసం మాత్రమే ఉపయోగిస్తాము. మీ డేటాను అమ్మము.')],[tr('DPDP Data Principal Rights & Access','DPDP హక్కులు & గోప్యత'),tr('Under India\'s Digital Personal Data Protection (DPDP) Act 2023, borrowers may request access, correction, consent withdrawal, or erasure after clearing open dues via the Helpdesk & Support tab. Borrowers can never view other members\' records (enforced server-side), and shared receipt URLs display only masked initials, amount, date, and mode.','DPDP చట్టం 2023 ప్రకారం రుణగ్రహీతలు హెల్ప్‌డెస్క్ ద్వారా తమ డేటా సవరణ, సమ్మతి ఉపసంహరణ లేదా ఖాతా క్లియరెన్స్ తర్వాత తొలగింపు కోరవచ్చు. ఇతర సభ్యుల రికార్డులు ఎవరికీ కనిపించవు.')]];
+return head(tr('Privacy Policy','గోప్యతా విధానం'),'')+`<main><div class="card"><h2>${tr('Privacy Policy','గోప్యతా విధానం')}</h2><p class="mute">${tr('Last updated: 2026-10-01 · Andhra Pradesh','చివరి నవీకరణ: 2026-10-01 · ఆంధ్రప్రదేశ్')}</p>${P.map(x=>`<div style="margin:14px 0"><b>${esc(x[0])}</b><p class="mute" style="margin:4px 0">${esc(x[1])}</p></div>`).join('')}<div class="row no-print" style="margin-top:16px"><button class="gold grow" onclick="goHomeClean(false)">${tr('Go back','వెనక్కి వెళ్లు')}</button></div></div></main>`}
+
+const note=(mid,en,te)=>S.notifs.push({id:uid(),mid,ts:Date.now(),read:false,en,te});
+const sc=s=>`<span class="chip ${s==='approved'||s==='resolved'?'ok':s==='rejected'?'bad-t':'warn'}">${{pending:tr('Pending','పెండింగ్'),waiting:tr('Arranging Funds','నిధుల సర్దుబాటు'),approved:tr('Approved','ఆమోదించబడింది'),rejected:tr('Rejected','తిరస్కరించబడింది'),open:tr('Open','తెరిచి ఉంది'),resolved:tr('Resolved','పరిష్కరించబడింది')}[s]||s}</span>`;
+const safeDraw=()=>{const f=document.activeElement;if(f&&/INPUT|TEXTAREA|SELECT/.test(f.tagName))return;draw()};
+
+function vSu(){
+  const suQ=(typeof window!=='undefined'&&window.suQ)?String(window.suQ).trim().toLowerCase():'';
+  const allActive=active().slice();
+  const chatOf=k=>Array.isArray(S.chats&&S.chats[k])?S.chats[k]:[];
+  const lastOf=k=>{const arr=chatOf(k);return arr.length?arr[arr.length-1]:{};};
+  const needsReply=k=>{const l=lastOf(k);return Boolean(l&&(l.f==='m'||l.f==='c'||l.from==='m')&&!l.seenByAdmin);};
+  const baseIds=allActive.map(m=>m.id);
+  for(const k of Object.keys(S.chats||{})){
+    if((S.chats[k]||[]).length&&mem(k)&&!baseIds.includes(k))baseIds.push(k);
+  }
+  const filteredIds=baseIds.filter(k=>{
+    const m=mem(k);
+    if(!m)return false;
+    if(!suQ)return true;
+    const v=vil(m.vid);
+    return `${nm(m)} ${m.phone||''} ${vl(v)}`.toLowerCase().includes(suQ);
+  });
+  const ids=filteredIds.slice().sort((a,b)=>{
+    const na=needsReply(a)?1:0,nb=needsReply(b)?1:0;
+    if(nb!==na)return nb-na;
+    const ca=chatOf(a).length?1:0,cb=chatOf(b).length?1:0;
+    if(cb!==ca)return cb-ca;
+    if(ca&&cb)return (lastOf(b).ts||0)-(lastOf(a).ts||0);
+    return nm(mem(a)).localeCompare(nm(mem(b)));
+  });
+  const sel=(window.suM&&mem(window.suM))?window.suM:ids[0];
+  const selMem=sel?mem(sel):null;
+  const selVil=selMem?vil(selMem.vid):null;
+  return `<div class="row" style="align-items:flex-start">
+    <div class="card" style="min-width:240px;flex:0 0 280px">
+      <div style="font-size:11px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;color:var(--brass);margin-bottom:8px">${tr('All Customers & Support','అందరు కస్టమర్లు & చాట్')} (${ids.length})</div>
+      <input id="su_q" data-live="1" value="${esc((typeof window!=='undefined'&&window.suQ)||'')}" placeholder="${tr('Search customer name / phone...','పేరు లేదా మొబైల్ వెతకండి...')}" style="margin-bottom:8px" oninput="if(typeof window!=='undefined')window.suQ=this.value;clearTimeout(window.dt);window.dt=setTimeout(()=>{draw();const i=$('#su_q');if(i){i.focus();try{const len=i.value.length;i.setSelectionRange(len,len);}catch(e){}}},200)">
+      <div style="max-height:420px;overflow:auto">
+      ${ids.map(k=>{
+        const m=mem(k),v=vil(m.vid),wait=needsReply(k),cnt=chatOf(k).length;
+        return `<button class="pill ${k===sel?'on':''}" style="display:flex;justify-content:space-between;align-items:center;width:100%;margin-bottom:6px;text-align:left;gap:6px" onclick="window.suM='${k}';markSupportSeen('${k}');draw()"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(nm(m))}</b><div class="mute" style="font-size:10.5px">${esc(vl(v))} · ${esc(m.phone||'')}</div></span><span style="font-size:10px;padding:2px 6px;border-radius:4px;flex-shrink:0;background:${wait?'rgba(229,9,20,0.2)':cnt?'rgba(70,211,105,0.14)':'rgba(255,255,255,0.08)'};color:${wait?'#ff7b72':cnt?'var(--ok)':'var(--mute)'}">${wait?tr('Reply','జవాబు'):cnt?cnt:tr('Chat','చాట్')}</span></button>`;
+      }).join('')||emptyStateHtml({compact:true,tag:tr('NO CUSTOMERS','సభ్యులు లేరు'),title:tr('No matching customers','సరిపోలే కస్టమర్లు లేరు'),desc:tr('Clear the search filter or add members first.','శోధన మార్చండి లేదా ముందుగా సభ్యులను చేర్చండి.')})}
+      </div>
+    </div>
+    <div class="card grow">
+      ${selMem?`<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:10px">
+        <div>
+          <h3 style="margin:0">${esc(nm(selMem))}</h3>
+          <div class="mute" style="font-size:12px">${esc(selMem.phone||'')} · ${esc(vl(selVil))}${selMem.email?' · '+esc(selMem.email):''}</div>
+        </div>
+        <button type="button" class="ghost" style="font-size:11.5px;padding:5px 10px" onclick="viewCustomerDetailsM('${esc(selMem.id)}')">${tr('Customer Details','కస్టమర్ వివరాలు')}</button>
+      </div>${chatBox(sel,'a')}`:emptyStateHtml({compact:true,tag:tr('INBOX','ఇన్‌బాక్స్'),title:tr('Select a customer to message','సందేశం పంపడానికి కస్టమర్‌ను ఎంచుకోండి'),desc:tr('Pick any customer name from the left list to start or continue a conversation.','ఎడమ వైపు నుండి ఏ కస్టమర్ పేరునైనా ఎంచుకుని సందేశం పంపండి.')})}
+    </div>
+  </div>`;
+}
+const bugUI=m=>`<div class="card"><h3>${tr('Report a problem','సమస్యను నివేదించండి')}</h3><textarea id="bt" rows="2" maxlength="500" data-live="1" placeholder="${tr('Describe any issue or feedback...','మీ సమస్య లేదా సూచనను రాయండి...')}"></textarea><div class="row" style="margin:10px 0"><button class="ghost" onclick="bugS('${m.id}')">${tr('Submit report','నివేదిక పంపు')}</button></div>${S.bugs.filter(b=>b.mid===m.id).reverse().map(b=>`<div class="item"><span>${esc(b.text)}${b.reply?' · '+esc(b.reply):''}</span>${sc(b.status)}</div>`).join('')}</div>`;
+function bugS(id){const t=$('#bt').value.trim().slice(0,500);if(!t)return toast(tr('Please describe the issue first.','దయచేసి ముందుగా సమస్యను రాయండి.'));const bObj={id:uid(),mid:id,text:t,status:'open',reply:'',ts:Date.now()};S.bugs.push(bObj);syncAndNotifyAdmin('bug_report',bObj);toast(tr('Report sent','నివేదిక పంపబడింది'));draw()}
+/* ---------- Bug Reports & Interactive Admin Reply Workflow ---------- */
+window.bugFilter = window.bugFilter || 'all';
+
+function vBg() {
+  const B = S.bugs.slice().reverse();
+  const filter = window.bugFilter || 'all';
+  const displayed = filter === 'all' ? B : filter === 'open' ? B.filter(b => b.status === 'open') : B.filter(b => b.status === 'resolved');
+
+  return `
+    <div class="card" style="border-top:3px solid var(--brass)">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div>
+          <h2 style="font-size:22px">${tr('Borrower Helpdesk & Bug Reports', 'సమస్యలు & బగ్ నివేదికలు')}</h2>
+          <p class="mute">${tr('Review feedback, report resolutions, and send direct replies to borrowers.', 'సమస్యలను సమీక్షించి రుణగ్రహీతలకు ప్రత్యుత్తరం పంపండి.')}</p>
+        </div>
+        <div class="pills" style="margin:0">
+          <button class="pill ${filter==='all'?'on':''}" onclick="window.bugFilter='all';draw()">${tr('All', 'అన్నీ')} (${B.length})</button>
+          <button class="pill ${filter==='open'?'on':''}" onclick="window.bugFilter='open';draw()">${tr('Open', 'తెరిచి ఉన్నవి')} (${B.filter(b=>b.status==='open').length})</button>
+          <button class="pill ${filter==='resolved'?'on':''}" onclick="window.bugFilter='resolved';draw()">${tr('Resolved', 'పరిష్కరించబడినవి')} (${B.filter(b=>b.status==='resolved').length})</button>
+        </div>
+      </div>
+
+      <div style="margin-top:16px">
+        ${displayed.map(b => {
+          const m = mem(b.mid);
+          const v = m ? vil(m.vid) : { name: '-', te: '-' };
+          const isOpen = b.status === 'open';
+          return `
+            <div class="item" style="flex-direction:column;align-items:stretch;background:var(--paper);border:1.5px solid var(--line);border-radius:8px;padding:16px;margin-bottom:12px">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px">
+                <div>
+                  <b style="font-size:15px">${esc(nm(m || { name: 'Borrower', te: '' }))}</b>
+                  <div class="mute">${m ? esc(m.phone) + ' · ' + esc(vl(v)) : ''}${b.ts ? ' · ' + new Date(b.ts).toLocaleDateString('en-IN') : ''}</div>
+                </div>
+                <div>${sc(b.status)}</div>
+              </div>
+
+              <div style="background:var(--card);border:1px solid var(--line);border-radius:6px;padding:12px;margin:10px 0;font-size:14px">
+                <b>${tr('Reported Issue', 'సమస్య')}:</b> ${esc(b.text)}
+              </div>
+
+              ${b.reply ? `
+                <div style="background:rgba(245,158,11,0.1);border-left:3px solid var(--brass);border-radius:4px;padding:10px 12px;margin-bottom:10px;font-size:13px">
+                  <b style="color:var(--brass)">${tr('Staff Reply', 'అడ్మిన్ సమాధానం')}:</b> ${esc(b.reply)}
+                </div>
+              ` : ''}
+
+              <div class="row" style="margin-top:4px">
+                <input class="grow" id="br_${b.id}" data-live="1" placeholder="${tr('Type official reply to borrower...', 'రుణగ్రహీతకు సమాధానం టైప్ చేయండి...')}" value="${esc(b.reply || '')}">
+                <button class="ghost" onclick="bugR('${b.id}', false)">${tr('Send Reply', 'సమాధానం పంపు')}</button>
+                ${isOpen ? `<button class="gold" onclick="bugR('${b.id}', true)">${tr('Reply & Resolve ✓', 'పరిష్కరించు ✓')}</button>` : `<button class="ghost" onclick="bugReopen('${b.id}')">${tr('Re-open', 'మళ్లీ తెరువు')}</button>`}
+              </div>
+            </div>
+          `;
+        }).join('') || emptyStateHtml({
+          compact: true,
+          tag: filter !== 'all' ? tr('NO FILTER MATCHES', 'నివేదికలు లేవు') : tr('HELPDESK CLEAR', 'సమస్యలు లేవు'),
+          title: filter !== 'all' ? tr('No reports match this status filter', 'ఈ ఫిల్టర్‌లో నివేదికలు లేవు') : tr('No bug reports or issues submitted yet', 'ఇంకా ఎటువంటి సమస్యలు నివేదించబడలేదు'),
+          desc: filter !== 'all' ? tr('Switch back to All to inspect every submitted report.', 'అన్ని నివేదికలను చూడటానికి All ఎంచుకోండి.') : tr('Borrower bug reports and issue tickets will show here.', 'రుణగ్రహీతలు పంపిన సమస్యల వివరాలు ఇక్కడ కనిపిస్తాయి.'),
+          actionsHtml: filter !== 'all' ? `<button class="gold" onclick="window.bugFilter='all';draw()">${tr('Show All Reports','అన్నీ చూడు')}</button>` : ''
+        })}
+      </div>
+    </div>
+
+    <!-- Full Customer KYC & Identity Directory -->
+    <div class="card" style="margin-top:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+        <div>
+          <h3 style="margin:0">${tr('Customer KYC & Personal Details Directory','కస్టమర్ KYC & పూర్తి వివరాల డైరెక్టరీ')}</h3>
+          <p class="mute" style="margin:2px 0 0;font-size:12.5px">${tr('Inspect any customer\'s DOB, address, occupation, Aadhaar reference, and uploaded KYC photos.','ప్రతి కస్టమర్ యొక్క పుట్టిన తేదీ (DOB), చిరునామా, ఆధార్ నం. మరియు KYC పత్రాలను ఇక్కడ చూడండి.')}</p>
+        </div>
+        <span class="chip">${active().length} ${tr('Members','సభ్యులు')}</span>
+      </div>
+      ${active().map(m => {
+        const k = (S.kyc || {})[m.id];
+        const kOk = Boolean(k && k.status === 'verified' && !k.redo);
+        const kSub = Boolean(k && k.status === 'submitted' && !k.redo);
+        return `<div class="item" style="flex-wrap:wrap;gap:8px">
+          <div>
+            <b>${esc(nm(m))}</b> · ${esc(m.phone)} · <span class="mute">${esc(vl(vil(m.vid)))}</span>
+            <span class="chip ${kOk?'ok':kSub?'warn':''}" style="font-size:10px">${kOk ? 'KYC Verified ✓' : kSub ? 'KYC Submitted' : tr('Profile Only','ప్రొఫైల్ మాత్రమే')}</span>
+            <div class="mute" style="font-size:12px;margin-top:2px"><b>DOB:</b> ${esc(m.dob || '-')} · <b>${tr('Email','ఈమెయిల్')}:</b> ${esc(m.email || '-')} · <b>${tr('Occ','వృత్తి')}:</b> ${esc(m.occupation || '-')} · <b>Aadhaar:</b> XXXX-${esc((k && k.aadhaar) || m.aadhaarLast4 || 'XXXX')}</div>
+          </div>
+          <div class="row">
+            <button class="gold" onclick="viewCustomerDetailsM('${m.id}')">${tr('Customer Details','కస్టమర్ వివరాలు')}</button>
+            <button class="ghost" onclick="kycM('${m.id}')">${tr('KYC / Docs','KYC / డాక్స్')}</button>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>
+  `;
+}
+
+function bugR(id, done) {
+  const b = S.bugs.find(x => x.id === id);
+  if (!b) return;
+  const replyInput = document.getElementById('br_' + id);
+  const text = replyInput ? replyInput.value.trim().slice(0, 500) : '';
+
+  if (!text && !done) {
+    return toast(tr('Please type a reply message first.', 'దయచేసి సమాధానం టైప్ చేయండి.'));
+  }
+
+  if (text) b.reply = text;
+  if (done) b.status = 'resolved';
+
+  if (text) {
+    note(b.mid, `Admin replied to your report: ${text}`, `మీ నివేదికకు అడ్మిన్ సమాధానం: ${text}`);
+  }
+
+  save();
+  toast(done ? tr('Bug marked as resolved!', 'సమస్య పరిష్కరించబడింది!') : tr('Reply sent to borrower!', 'సమాధానం పంపబడింది!'));
+  draw();
+}
+
+function bugReopen(id) {
+  const b = S.bugs.find(x => x.id === id);
+  if (!b) return;
+  b.status = 'open';
+  save();
+  toast(tr('Report re-opened', 'నివేదిక మళ్లీ తెరవబడింది'));
+  draw();
+}
+function compressProofImage(f){return new Promise((ok,no)=>{if(!f||f.size>10*1024*1024||!/^image\/(jpeg|png|webp)$/.test(f.type))return no();const r=new FileReader();r.onload=()=>{const i=new Image();i.onload=()=>{const k=Math.min(1,900/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=Math.round(i.width*k);c.height=Math.round(i.height*k);c.getContext('2d').drawImage(i,0,0,c.width,c.height);let q=.7,u=c.toDataURL('image/jpeg',q);while(u.length>500000&&q>.3){q-=.1;u=c.toDataURL('image/jpeg',q)}u.length>500000?no():ok(u)};i.onerror=no;i.src=r.result};r.onerror=no;r.readAsDataURL(f)})}
+async function viewP(id){
+  const p=S.proofs.find(x=>x.id===id);
+  if(!p)return;
+  const src=safeMediaUrl(await ensureProofImg(id));
+  if(!src)return toast(tr('Proof image not attached','రుజువు చిత్రం లేదు'));
+  openM(`<img src="${src}" alt="${tr('Payment screenshot','చెల్లింపు స్క్రీన్‌షాట్')}" style="max-width:100%;max-height:70vh;display:block;margin:auto"><div class="row" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button><button class="gold" onclick="dlP('${id}')">${tr('Download','డౌన్‌లోడ్')}</button></div>`);
+}
+async function dlP(id){const p=S.proofs.find(x=>x.id===id);if(!p)return;const src=await ensureProofImg(id);if(!src)return toast(tr('Proof image unavailable','చిత్రం అందుబాటులో లేదు'));const b=await (await safeFetch(src)).blob(),a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='proof-'+p.utr+'.jpg';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+function hardRefreshApp(){try{if(window.caches){caches.keys().then(names=>{for(let n of names)caches.delete(n);});}}catch(e){}const u=window.location.origin+window.location.pathname+(window.location.search?(window.location.search.replace(/[?&]v=[^&]+/,'')+'&'):'?')+'v='+Date.now()+window.location.hash;window.location.replace(u);}
+function thm(){const d=document.documentElement,c=d.dataset.theme||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');d.dataset.theme=c==='dark'?'light':'dark';try{localStorage.g_th=d.dataset.theme}catch(e){}}
+try{const t=localStorage.g_th;if(t)document.documentElement.dataset.theme=t}catch(e){}
+
+
+/* ---------- Admin Studio Profile & Executive Settings ---------- */
+function vSt(){
+  const upi = getUpiId();
+  const ph = getAdminPhone();
+  const firm = (S.settings&&S.settings.firm)?S.settings.firm:'Gangaya Finance';
+  const lockedCount = Object.keys(S.locks || {}).length;
+  const blockedCount = Object.keys(S.blocked || {}).length + Object.keys(S.blockedPhones || {}).length;
+  const villageRows = (S.villages || []).map(v => {
+    const mCount = active().filter(m => m.vid === v.id).length;
+    return `<div class="item">
+      <div><b>${esc(vl(v))}</b> <span class="mute">· ${day(v.day)}</span></div>
+      <span class="chip">${mCount} ${tr('Members','సభ్యులు')}</span>
+    </div>`;
+  }).join('');
+
+  const testUpi = `upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(firm)}&cu=INR`;
+  const stQrSvg = buildQrSvg(testUpi, 140);
+
+  return `
+    <div class="card" style="border-top:4px solid var(--brass)">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div>
+          <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--brass)">${tr('ADMIN PROFILE & BUSINESS GOVERNANCE','అడ్మిన్ ప్రొఫైల్ & సంస్థ నిర్వహణ')}</div>
+          <h2 style="font-size:24px;margin:2px 0 0">${tr('Executive & Payment Settings','వ్యాపార & చెల్లింపు సెట్టింగ్స్')}</h2>
+          <p class="mute" style="margin:4px 0 0">${tr('Configure your official UPI VPA, support phone number, and lender identity.','మీ అధికారిక UPI ID, అడ్మిన్ ఫోన్ నంబర్ మరియు సంస్థ వివరాలు కాన్ఫిగర్ చేయండి.')}</p>
+        </div>
+        <span class="chip ok">✓ ${tr('Admin Profile','అడ్మిన్ ప్రొఫైల్')}</span>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:20px;margin-top:16px">
+        <div>
+          <label for="st_upi"><b>${tr('Official Business UPI ID (VPA)','అధికారిక వ్యాపార UPI ID')}</b></label>
+          <input id="st_upi" data-live="1" value="${esc(upi)}" placeholder="e.g. 9494201305@ybl or name@upi" oninput="updateQrPreview(this.value)">
+          <small class="mute" style="display:block;margin-top:4px">
+            ${tr('All dynamic QR codes, UPI links (GPay, PhonePe, Paytm, BHIM), and borrower payment pages will route to this UPI ID.','కస్టమర్ చెల్లింపు QR కోడ్‌లు మరియు లింక్‌లు అన్నీ ఈ UPI IDకి మారతాయి.')}
+          </small>
+
+          <label for="st_phone" style="margin-top:16px"><b>${tr('Admin Contact / Support Phone Number','అడ్మిన్ కాంటాక్ట్ / సహాయం మొబైల్ నంబర్')}</b></label>
+          <input id="st_phone" maxlength="10" inputmode="numeric" data-live="1" value="${esc(ph)}" placeholder="10-digit mobile number">
+          <small class="mute" style="display:block;margin-top:4px">
+            ${tr('Used for WhatsApp payment receipts, customer helpdesk queries, and official communication.','రసీదుల వాట్సాప్ షేరింగ్ మరియు కస్టమర్ సహాయం కోసం ఉపయోగించబడుతుంది.')}
+          </small>
+
+          <label for="st_firm" style="margin-top:16px"><b>${tr('Firm / Lender Name','సంస్థ / ఫైనాన్స్ పేరు')}</b></label>
+          <input id="st_firm" data-live="1" value="${esc(firm)}" placeholder="Gangaya Finance">
+
+          <label for="st_upi2" style="margin-top:16px"><b>${tr('Backup UPI ID (Optional — If Primary Hits Bank Limit)','ప్రత్యామ్నాయ UPI ID (ఐచ్ఛికం)')}</b></label>
+          <input id="st_upi2" data-live="1" value="${esc((S.settings&&S.settings.upiId2)||'')}" placeholder="e.g. merchant@okaxis">
+
+          <div style="margin-top:14px;padding:10px 12px;background:var(--well);border:1px solid var(--line);border-radius:6px">
+            <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--brass);margin-bottom:6px">${tr('Direct Bank Transfer Fallback (Optional IMPS/NEFT — Bypasses UPI Limits)','నేరుగా బ్యాంకు ఖాతా వివరాలు (IMPS/NEFT — UPI పరిమితులు లేకుండా)')}</div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <div class="grow"><label for="st_bank_name">${tr('Bank Name','బ్యాంకు పేరు')}</label><input id="st_bank_name" data-live="1" value="${esc((S.settings&&S.settings.bankName)||'')}" placeholder="State Bank / HDFC"></div>
+              <div class="grow"><label for="st_bank_holder">${tr('Account Holder','ఖాతాదారు పేరు')}</label><input id="st_bank_holder" data-live="1" value="${esc((S.settings&&S.settings.bankHolder)||'')}" placeholder="Gangaya Finance"></div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+              <div class="grow"><label for="st_bank_acc">${tr('Account Number','ఖాతా నంబర్')}</label><input id="st_bank_acc" data-live="1" inputmode="numeric" value="${esc((S.settings&&S.settings.bankAcc)||'')}" placeholder="Account Number"></div>
+              <div class="grow"><label for="st_bank_ifsc">${tr('IFSC Code','IFSC కోడ్')}</label><input id="st_bank_ifsc" data-live="1" value="${esc((S.settings&&S.settings.bankIfsc)||'')}" placeholder="SBIN0001234" style="text-transform:uppercase"></div>
+            </div>
+          </div>
+
+          <div class="err" id="ste"></div>
+
+          <div class="row" style="margin-top:20px">
+            <button class="gold grow" onclick="saveSettings()">${tr('Save Business Settings','సెట్టింగ్స్ సేవ్ చేయండి')}</button>
+          </div>
+        </div>
+
+        <div style="background:var(--well);border:1px solid var(--line-strong);border-left:4px solid var(--brass);border-radius:6px;padding:20px;text-align:center">
+          <h3 style="font-size:16px;margin-bottom:6px">${tr('Live UPI QR Code Preview','లైవ్ UPI QR కోడ్ ప్రివ్యూ')}</h3>
+          <p class="mute" style="font-size:12px;margin-bottom:12px">${tr('Scan with Google Pay, PhonePe, or Paytm to verify:','సరిచూసేందుకు ఫోన్‌పే లేదా గూగుల్ పేతో స్కాన్ చేయండి:')}</p>
+          <div id="st_qr" class="nf-qr-wrap">${stQrSvg}</div>
+          <div style="font-size:13px;font-weight:800;color:var(--brass);margin-top:10px" id="st_upi_txt">${esc(upi)}</div>
+          <small class="mute">${esc(firm)} · INR</small>
+        </div>
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:16px">
+      <!-- Village Centers & Collection Routing -->
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+          <div>
+            <h3 style="margin:0">${tr('Village Centers & Collection Days','గ్రామ కేంద్రాలు & వసూలు రోజులు')}</h3>
+            <p class="mute" style="margin:2px 0 0;font-size:12.5px">${tr('Configured collection routes and borrower counts.','నమోదైన గ్రామాలు మరియు సభ్యుల సంఖ్య.')}</p>
+          </div>
+          <button class="ghost" style="font-size:12px;padding:6px 12px" onclick="addVM()">+ ${tr('Add Village','గ్రామం')}</button>
+        </div>
+        ${villageRows || `<p class="mute">${tr('No villages configured yet.','గ్రామాలు లేవు.')}</p>`}
+      </div>
+
+      <!-- Admin Access, Security & Backup Controls -->
+      <div class="card">
+        <h3>${tr('Security Governance & Backups','భద్రత & బ్యాకప్')}</h3>
+        <p class="mute" style="font-size:12.5px">${tr('Manage device access locks, switch portal roles, or download encrypted snapshots.','పరికర లాక్‌లు, రోల్ స్విచ్ మరియు పూర్తి డేటాబేస్ బ్యాకప్.')}</p>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:12px 0">
+          <div style="background:var(--well);padding:12px;border-radius:6px;border:1px solid var(--line)">
+            <span class="mute" style="font-size:11px;text-transform:uppercase">${tr('Locked Devices','లాక్ పరికరాలు')}</span>
+            <div class="amt" style="font-size:24px;color:${lockedCount?'var(--brass)':'var(--ok)'}">${lockedCount}</div>
+          </div>
+          <div style="background:var(--well);padding:12px;border-radius:6px;border:1px solid var(--line)">
+            <span class="mute" style="font-size:11px;text-transform:uppercase">${tr('Blocked IDs','బ్లాక్ ఖాతాలు')}</span>
+            <div class="amt" style="font-size:24px">${blockedCount}</div>
+          </div>
+          <div style="background:var(--well);padding:12px;border-radius:6px;border:1px solid var(--line)">
+            <span class="mute" style="font-size:11px;text-transform:uppercase">${tr('Saved Notes','సేవ్ నోట్స్')}</span>
+            <div class="amt" style="font-size:24px">${(S.pnotes||[]).length}</div>
+          </div>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <button class="ghost" onclick="go('lk')">${tr('Open Security Panel','భద్రతా ప్యానెల్')} →</button>
+          <button class="ghost" onclick="go('pn')">${tr('Notes & Agreements','నోట్స్ & అగ్రిమెంట్లు')} →</button>
+          <button class="ghost" onclick="downloadBackup()">${tr('Export Backup JSON','బ్యాకప్ JSON')}</button>
+        </div>
+      </div>
+    </div>
+
+    ${(() => {
+      const admEmail = (S.settings && S.settings.adminEmail) || '';
+      const emailAlertsOn = !S.settings || S.settings.emailAlerts !== false;
+      const monthlyOn = !S.settings || S.settings.monthlyEmailReport !== false;
+      const mailLogs = (S.mailLogs || []).slice(0, 6);
+      const needsKeyHint = mailLogs.some(x => x.code === 'NO_RESEND_KEY' || x.code === 'NO_MAIL_KEY');
+      return `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px">
+        <div class="card" style="border-top:3px solid var(--brass)">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+            <div>
+              <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--brass)">${tr('EMAIL AUTOMATION & ACTION LINKS','ఈమెయిల్ అలర్ట్స్ & డైరెక్ట్ యాక్షన్స్')}</div>
+              <h3 style="margin:2px 0 0">${tr('Inbox Alerts & Monthly Auto-Report','ఇన్‌బాక్స్ అలర్ట్స్ & నెలవారీ నివేదిక')}</h3>
+            </div>
+            <span class="chip ${emailAlertsOn ? 'ok' : 'warn'}">${emailAlertsOn ? tr('Alerts Active ✓','అలర్ట్స్ ఆన్ ✓') : tr('Paused','ఆపబడింది')}</span>
+          </div>
+          <label for="st_email"><b>${tr('Admin Notification Email Address','అడ్మిన్ ఈమెయిల్ చిరునామా')}</b></label>
+          <input id="st_email" type="email" data-live="1" value="${esc(admEmail)}" placeholder="alerts@gangayafinance.in">
+          <div style="display:grid;gap:8px;margin:12px 0;padding:10px 12px;background:var(--well);border:1px solid var(--line);border-radius:6px">
+            <label style="display:flex;align-items:center;gap:8px;margin:0;text-transform:none;font-size:13px;color:var(--ink) !important">
+              <input type="checkbox" id="st_e_alerts" ${emailAlertsOn ? 'checked' : ''} style="width:auto;margin:0">
+              ${tr('Email me immediately on Loan Requests, UPI Proofs, KYC Uploads, Collector Promissory Notes, Support & Security Locks (with 1-click Approve / Reject buttons in email)', 'కొత్త రుణ అభ్యర్థనలు, UPI రుజువులు, KYC, ప్రామిసరీ నోట్స్ మరియు సెక్యూరిటీ లాక్ వచ్చిన వెంటనే డైరెక్ట్ అప్రూవ్ బటన్లతో ఈమెయిల్ పంపు')}
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;margin:0;text-transform:none;font-size:13px;color:var(--ink) !important">
+              <input type="checkbox" id="st_e_monthly" ${monthlyOn ? 'checked' : ''} style="width:auto;margin:0">
+              ${tr('Auto-email Evening Receipt & Credit Report daily at 7:00 PM IST + Monthly Summary on 1st of month', 'ప్రతి రోజు సాయంత్రం 7:00 గం.కు రసీదుల రిపోర్ట్ & ప్రతి నెల 1వ తేదీన నెలవారీ నివేదికను ఆటోమేటిక్‌గా ఈమెయిల్ చేయు')}
+            </label>
+          </div>
+          <div class="err" id="stee"></div>
+          <div class="row" style="flex-wrap:wrap">
+            <button class="gold" onclick="saveEmailSettings()">${tr('Save Email Settings','ఈమెయిల్ సేవ్')}</button>
+            <button class="ghost" onclick="sendTestAdminEmail()">${tr('Send Test Email','టెస్ట్ ఈమెయిల్ పంపు')}</button>
+            <button class="ghost" onclick="sendEveningReportNow(false)">${tr('Send Evening Report Today','సాయంత్రం రిపోర్ట్ పంపు')}</button>
+            <button class="ghost" onclick="sendMonthlyReportNow()">${tr('Send Monthly Report Now','నెలవారీ రిపోర్ట్ పంపు')}</button>
+          </div>
+          ${needsKeyHint ? `<div class="mute" style="margin-top:10px;padding:8px 10px;border-radius:4px;background:var(--warn-bg);color:var(--warn) !important;border:1px solid var(--warn-border);font-size:12px">
+            ${tr('Note: Configure a custom-domain sender in Vercel Env (RESEND_API_KEY + RESEND_FROM_EMAIL, BREVO_API_KEY, or SMTP_HOST/SMTP_PASS) for SPF/DKIM/DMARC delivery.', 'గమనిక: Vercel Env లో కస్టమ్ డొమైన్ ఈమెయిల్ సెండర్ (RESEND_API_KEY / BREVO_API_KEY / SMTP) జత చేయండి.')}
+          </div>` : ''}
+          ${mailLogs.length ? `
+            <div style="margin-top:14px">
+              <div class="mute" style="font-size:11px;font-weight:800;text-transform:uppercase;margin-bottom:6px">${tr('Recent Email Delivery Log','ఇటీవలి ఈమెయిల్ లాగ్')}</div>
+              ${mailLogs.map(ml => `<div class="item" style="padding:7px 4px">
+                <div><b style="font-size:12.5px">${esc(ml.subject || ml.event)}</b><div class="mute" style="font-size:11px">${esc(ml.to)} · ${new Date(ml.ts).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})}${ml.error ? ' · ' + esc(ml.error) : ''}</div></div>
+                <span class="chip ${ml.ok ? 'ok' : 'warn'}" style="font-size:10px">${ml.ok ? 'SENT ✓' : esc(ml.code || 'PENDING')}</span>
+              </div>`).join('')}
+            </div>
+          ` : ''}
+        </div>
+
+        ${(() => {
+          const installedNow = isAppInstalled();
+          const notifActive = areNotificationsOn();
+          return `
+        <div class="card" style="border-top:3px solid var(--ok)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <div>
+              <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--ok)">${tr('MOBILE PHONE APP','మొబైల్ ఫోన్ యాప్')}</div>
+              <h3 style="margin:2px 0 4px">${installedNow ? tr('Phone App Installed & Active ✓', 'ఫోన్ యాప్ ఇన్‌స్టాల్ అయింది ✓') : tr('Phone App (Android APK + Home Screen PWA)', 'ఫోన్ యాప్ (Android APK & హోమ్ స్క్రీన్)')}</h3>
+            </div>
+            <span class="chip ${notifActive ? 'ok' : 'warn'}">${notifActive ? tr('Notifications ON ✓', 'నోటిఫికేషన్లు ఆన్ ✓') : tr('Notifications Off', 'నోటిఫికేషన్లు ఆఫ్')}</span>
+          </div>
+          ${installedNow ? `
+            <p class="mute" style="font-size:13px">${tr('You are running Gangaya Finance as an installed phone app. Install prompts are hidden automatically.', 'మీరు ఫోన్ యాప్‌ను ఉపయోగిస్తున్నారు. ఇన్‌స్టాల్ బటన్లు ఆటోమేటిక్‌గా దాచబడ్డాయి.')}</p>
+            <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin:10px 0;font-size:12.5px;line-height:1.6">
+              <div><b>${tr('IP-Locked Admin Link Redirection:', 'IP-లాక్ అడ్మిన్ లింక్ రీడైరెక్షన్:')}</b></div>
+              <div>1. ${tr('Open the admin link in Chrome or tap it from Gmail: ', 'Chrome లో లేదా Gmail నుండి ఈ లింక్ తెరవండి: ')}<code style="font-size:11.5px">https://gangaya-money-lending.vercel.app/admin</code></div>
+              <div>2. ${tr('Only authorized device & phone IPs can unlock the Admin portal; Android opens directly inside the installed app.', 'అధీకృత డివైస్ & ఫోన్ IPలకు మాత్రమే అడ్మిన్ పోర్టల్ తెరుచుకుంటుంది.')}</div>
+            </div>
+            ${!notifActive ? `<button class="gold" style="width:100%" onclick="enablePhoneNotifications(false)">${tr('Turn ON Phone Notifications Now', 'ఫోన్ నోటిఫికేషన్లు ఆన్ చేయండి')}</button>` : ''}
+          ` : `
+            <p class="mute" style="font-size:13px">${tr('Install Gangaya Finance directly on Admin, Collector, and Borrower phones as a standalone mobile app with camera/photo uploads and push notifications.', 'అడ్మిన్, కలెక్టర్ మరియు రుణగ్రహీత ఫోన్లలో నేరుగా యాప్ లాగా ఇన్‌స్టాల్ చేసుకోండి.')}</p>
+            <div style="display:grid;gap:10px;margin-top:12px">
+              <a class="btn gold" href="/GangayaFinance.apk" download="GangayaFinance.apk" onclick="markPhoneAppInstalled(false)" style="width:100%">↓ ${tr('Download GangayaFinance.apk (Android App)', 'GangayaFinance.apk డౌన్‌లోడ్ (Android)')}</a>
+              <button class="ghost" style="width:100%" onclick="triggerPwaInstall()">+ ${tr('Add to Phone Home Screen (PWA)', 'ఫోన్ హోమ్ స్క్రీన్‌కు యాప్ జోడించు')}</button>
+            </div>
+          `}
+        </div>
+        ${(() => {
+          const gate = (typeof window !== 'undefined' && window.adminIpGate) ? window.adminIpGate : { ip: '', lockEnabled: true, allowedIps: [] };
+          const ipList = (Array.isArray(gate.allowedIps) && gate.allowedIps.length)
+            ? gate.allowedIps
+            : ((S.settings && Array.isArray(S.settings.allowedAdminIps)) ? S.settings.allowedAdminIps : ['117.251.86.156', '128.185.168.211']);
+          return `
+        <div class="card" style="border-top:3px solid var(--gold)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <div>
+              <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--gold)">${tr('ADMIN IP SECURITY','అడ్మిన్ IP భద్రత')}</div>
+              <h3 style="margin:2px 0 4px">${tr('Authorized Device & Phone IPs', 'అధీకృత డివైస్ & ఫోన్ IPలు')}</h3>
+            </div>
+            <span class="chip ${gate.lockEnabled !== false ? 'ok' : 'warn'}">${gate.lockEnabled !== false ? tr('IP Lock ON ✓', 'IP లాక్ ఆన్ ✓') : tr('IP Lock Off', 'IP లాక్ ఆఫ్')}</span>
+          </div>
+          <p class="mute" style="font-size:12.5px;margin:4px 0 10px">
+            ${tr('Current IP:', 'ప్రస్తుత IP:')} <b>${esc(gate.ip || tr('Loading...', 'లోడ్ అవుతోంది...'))}</b> ·
+            ${tr('Admin Link:', 'అడ్మిన్ లింక్:')} <a href="/admin" style="color:var(--gold);text-decoration:underline">/admin</a>
+          </p>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">
+            ${ipList.map(ip => `
+              <span class="chip ok" style="display:inline-flex;align-items:center;gap:6px">
+                <span>${esc(ip)}</span>
+                ${ipList.length > 1 ? `<button type="button" onclick="manageAdminIp('remove_ip','${esc(ip)}')" style="background:none;border:0;color:inherit;cursor:pointer;font-weight:800;padding:0 2px" title="${tr('Remove IP','తొలగించు')}">×</button>` : ''}
+              </span>
+            `).join('')}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <input id="ip_add_in" type="text" placeholder="${tr('Enter Phone Public IPv4 (e.g. 117.251.x.x)', 'ఫోన్ IPv4 నమోదు చేయండి')}" style="flex:1;min-width:190px">
+            <button type="button" class="gold" onclick="manageAdminIp('add_ip', (document.querySelector('#ip_add_in')?.value||'').trim())">+ ${tr('Add IP', 'IP జోడించు')}</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${gate.ip && !ipList.includes(gate.ip) ? `<button type="button" class="ghost" onclick="manageAdminIp('add_ip', '${esc(gate.ip)}')">+ ${tr('Allow This IP', 'ఈ IP అనుమతించు')}</button>` : ''}
+            <button type="button" class="ghost" onclick="checkAdminIpGate(true)">⟳ ${tr('Refresh IP Status', 'IP స్థితి రిఫ్రెష్')}</button>
+            <button type="button" class="ghost" onclick="manageAdminIp('toggle_lock', '', { enabled: ${gate.lockEnabled === false ? 'true' : 'false'} })">${gate.lockEnabled === false ? tr('Enable IP Lock', 'IP లాక్ ఆన్ చేయి') : tr('Disable IP Lock', 'IP లాక్ ఆఫ్ చేయి')}</button>
+          </div>
+        </div>
+        <div class="card" style="border-top:3px solid var(--ok)">
+          <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--ok)">${tr('RBAC, 2FA, BACKUPS & DPDP','RBAC, 2FA, బ్యాకప్ & DPDP')}</div>
+          <h3 style="margin:2px 0 10px">${tr('Staff Separation, Daily Snapshots & Privacy Queue','సిబ్బంది భద్రత, రోజువారీ బ్యాకప్ & DPDP')}</h3>
+          <div style="display:grid;gap:10px">
+            <div class="item">
+              <div><b>${tr('Collector Passkey (Separate from Admin)','కలెక్టర్ పాస్‌కీ (అడ్మిన్ నుండి వేరుగా)')}</b><div class="mute">${gate.hasDedicatedCollectorKey || (S.settings && S.settings.hasDedicatedCollectorKey) ? tr('Dedicated Collector Key Active ✓ · Field staff sign in via Collector Login without Admin privileges','ప్రత్యేక కలెక్టర్ కీ యాక్టివ్ ✓ · కలెక్టర్ లాగిన్‌కు అడ్మిన్ సెట్టింగ్స్/డిలీట్ హక్కులు ఉండవు') : tr('Create a 6-64 char key so collectors can record cash/UPI without Admin settings/delete permissions','ఫీల్డ్ కలెక్టర్ల కోసం 6-64 అక్షరాల ప్రత్యేక కీ (సెట్టింగ్స్/డిలీట్ హక్కులు లేకుండా)')}</div></div>
+              <div class="row" style="gap:6px"><input id="st_col_key" type="password" placeholder="6-64 chars" autocomplete="new-password" style="width:130px"><button class="ghost" onclick="setCollectorPasskey()">${tr('Set Key','సేవ్')}</button></div>
+            </div>
+            <div class="item">
+              <div><b>${tr('Admin Email 2FA OTP','అడ్మిన్ ఈమెయిల్ 2FA OTP')}</b><div class="mute">${gate.admin2faEnabled ? tr('Required on every Admin login ✓','ప్రతి అడ్మిన్ లాగిన్‌కు OTP తప్పనిసరి ✓') : tr('Off — enable 6-digit OTP to Admin email on login','ఆఫ్ — అడ్మిన్ లాగిన్‌కు OTP కోడ్ ఆన్ చేయండి')}</div></div>
+              <button class="ghost" onclick="toggleAdmin2faSetting(${!gate.admin2faEnabled})">${gate.admin2faEnabled ? tr('Disable 2FA','2FA ఆఫ్') : tr('Enable 2FA','2FA ఆన్')}</button>
+            </div>
+            ${(() => { const custOtpOn = S.settings ? (S.settings.customerOtpEnabled !== false) : (gate.customerOtpEnabled !== false); return `
+            <div class="item">
+              <div><b>${tr('Borrower Email Login OTP','రుణగ్రహీత ఈమెయిల్ లాగిన్ OTP')}</b><div class="mute">${custOtpOn ? tr('Required for borrowers with registered email ✓','నమోదైన ఈమెయిల్ ఉన్న రుణగ్రహీతలకు OTP తప్పనిసరి ✓') : tr('Off — borrowers sign in with Password + CAPTCHA only','ఆఫ్ — పాస్‌వర్డ్ & CAPTCHA తో మాత్రమే లాగిన్')}</div></div>
+              <button class="ghost" onclick="toggleCustomerOtpSetting(${!custOtpOn})">${custOtpOn ? tr('Disable OTP','OTP ఆఫ్') : tr('Enable OTP','OTP ఆన్')}</button>
+            </div>`; })()}
+            <div class="item">
+              <div><b>${tr('Cloud Checksummed Backups','క్లౌడ్ SHA-256 బ్యాకప్‌లు')}</b><div class="mute">${tr('Daily 11:30 PM IST snapshot + checksum restore test','ప్రతిరోజూ ఆటోమేటిక్ బ్యాకప్ & రీస్టోర్ తనిఖీ')}</div></div>
+              <div class="row" style="gap:6px"><button class="gold" onclick="runServerBackupNow()">${tr('Backup Now','ఇప్పుడే బ్యాకప్')}</button><button class="ghost" onclick="verifyBackupRestoreNow()">${tr('Test Restore ✓','రీస్టోర్ తనిఖీ ✓')}</button></div>
+            </div>
+            ${Array.isArray(S.dpdpRequests) && S.dpdpRequests.filter(r => r && r.status === 'pending_admin').length ? `
+              <div style="margin-top:4px;padding-top:8px;border-top:1px solid var(--line)">
+                <b style="font-size:12.5px">${tr('Pending DPDP Erasure Requests','పెండింగ్ DPDP ఖాతా తొలగింపు అభ్యర్థనలు')}</b>
+                ${S.dpdpRequests.filter(r => r && r.status === 'pending_admin').map(r => `
+                  <div class="item" style="margin-top:6px">
+                    <div><b>${esc(r.name)}</b> (${esc(r.phone)})<div class="mute">${esc(r.reason || '')}</div></div>
+                    <div class="row" style="gap:6px">
+                      <button class="gold" onclick="processDpdpRequest('${esc(r.id)}','approve')">${tr('Erase PII ✓','తొలగించు ✓')}</button>
+                      <button class="ghost" onclick="processDpdpRequest('${esc(r.id)}','reject')">✕</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+          </div>
+        </div>`;
+        })()}`;
+        })()}
+      </div>`;
+    })()}
+  `;
+}
+
+function updateQrPreview(v){
+  const txt = $('#st_upi_txt');
+  if(txt) txt.textContent = v || 'gangaya@upi';
+  const firm = (S.settings&&S.settings.firm)?S.settings.firm:'Gangaya Finance';
+  const testUpi = `upi://pay?pa=${encodeURIComponent(v.trim()||'gangaya@upi')}&pn=${encodeURIComponent(firm)}&cu=INR`;
+  renderQrBox('#st_qr', testUpi, 140);
+}
+
+function saveSettings(){
+  const upi = $('#st_upi')?.value.trim();
+  const ph = $('#st_phone')?.value.trim();
+  const firm = $('#st_firm')?.value.trim();
+  const err = $('#ste');
+
+  if(!upi || !upi.includes('@')){
+    if(err) err.textContent = tr('Enter a valid UPI ID (e.g. 9494201305@ybl or name@bank)','సరైన UPI ID నమోదు చేయండి (ఉదా. 9494201305@ybl)');
+    return;
+  }
+  if(!ph || !/^\d{10}$/.test(ph)){
+    if(err) err.textContent = tr('Enter a valid 10-digit mobile number','సరైన 10 అంకెల మొబైల్ సంఖ్య నమోదు చేయండి');
+    return;
+  }
+
+  S.settings = S.settings || {};
+  S.settings.upiId = upi;
+  S.settings.upiId2 = ($('#st_upi2')?.value || '').trim();
+  S.settings.bankName = ($('#st_bank_name')?.value || '').trim();
+  S.settings.bankHolder = ($('#st_bank_holder')?.value || '').trim();
+  S.settings.bankAcc = ($('#st_bank_acc')?.value || '').trim();
+  S.settings.bankIfsc = ($('#st_bank_ifsc')?.value || '').trim().toUpperCase();
+  S.settings.adminPhone = ph;
+  S.settings.firm = firm || 'Gangaya Finance';
+  save({immediate:true});
+  toast(tr('Settings saved! Payment methods & Admin phone updated.','సెట్టింగ్స్ సేవ్ అయ్యాయి!'));
+  draw();
+}
+
+async function saveEmailSettings() {
+  const em = ($('#st_email')?.value || '').trim();
+  const err = $('#stee');
+  if (err) err.textContent = '';
+  if (!em || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) {
+    if (err) err.textContent = tr('Enter a valid email address', 'సరైన ఈమెయిల్ చిరునామా నమోదు చేయండి');
+    return;
+  }
+  S.settings = S.settings || {};
+  S.settings.adminEmail = em;
+  S.settings.emailAlerts = Boolean($('#st_e_alerts') ? $('#st_e_alerts').checked : true);
+  S.settings.monthlyEmailReport = Boolean($('#st_e_monthly') ? $('#st_e_monthly').checked : true);
+  try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
+  if (typeof safeFetch === 'function') {
+    try {
+      const res = await safeFetch('/api/db', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(Object.assign({}, S, getApiAuthPayload()))
+      });
+      if (!res || !res.ok) {
+        if (err) err.textContent = tr('Cloud save failed — check admin authorization', 'క్లౌడ్ సేవ్ విఫలమైంది');
+        toast(tr('Could not save email settings to cloud', 'క్లౌడ్‌లో సేవ్ చేయలేకపోయాము'));
+        return;
+      }
+      if (window.appNet) { window.appNet.syncPending = false; window.appNet.lastSyncAt = Date.now(); }
+    } catch (e) {
+      toast(tr('Saved locally (offline); will sync when online', 'లోకల్‌గా భద్రపరచబడింది'));
+      draw();
+      return;
+    }
+  }
+  toast(tr('Email preferences saved!', 'ఈమెయిల్ సెట్టింగ్స్ భద్రపరచబడ్డాయి!'));
+  draw();
+}
+
+async function sendTestAdminEmail() {
+  if (typeof safeFetch !== 'function') return;
+  await saveEmailSettings();
+  toast(tr('Sending test email...', 'టెస్ట్ ఈమెయిల్ పంపుతోంది...'));
+  try {
+    const res = await safeFetch('/api/mail-notify', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ event: 'test_email' }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    await loadServerDB(false);
+    if (res && res.ok && out && out.ok) {
+      toast(tr('Test email sent to ', 'టెస్ట్ ఈమెయిల్ పంపబడింది: ') + (out.to || 'Admin'));
+    } else {
+      toast((out && out.error) || tr('Email queued: configure RESEND_API_KEY in Vercel', 'Vercel లో RESEND_API_KEY సెట్ చేయండి'));
+    }
+    draw();
+  } catch (e) {
+    toast(tr('Could not send test email while offline', 'ఆఫ్‌లైన్‌లో టెస్ట్ ఈమెయిల్ పంపలేము'));
+  }
+}
+
+async function sendMonthlyReportNow() {
+  if (typeof safeFetch !== 'function') return;
+  await saveEmailSettings();
+  toast(tr('Generating & emailing whole-month report...', 'నెలవారీ నివేదిక ఈమెయిల్ చేస్తోంది...'));
+  try {
+    const res = await safeFetch('/api/monthly-report', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(getApiAuthPayload())
+    });
+    const out = await safeJson(res);
+    await loadServerDB(true);
+    if (res && res.ok && out && out.ok) {
+      toast(tr('Monthly report emailed for ', 'నెలవారీ నివేదిక పంపబడింది: ') + (out.monthKey || ''));
+    } else {
+      toast((out && out.error) || tr('Report generated: configure email credentials', 'ఈమెయిల్ కాన్ఫిగరేషన్ తనిఖీ చేయండి'));
+    }
+    draw();
+  } catch (e) {
+    toast(tr('Could not send monthly report while offline', 'ఆఫ్‌లైన్‌లో నివేదిక పంపలేము'));
+  }
+}
+
+async function runPaymentAgentNow(dryRun) {
+  if (typeof safeFetch !== 'function') return;
+  const btn = $('#agent_run_btn');
+  if (btn && !dryRun) btn.disabled = true;
+  toast(dryRun ? tr('Running dry-run audit check...', 'డ్రై-రన్ తనిఖీ జరుగుతోంది...') : tr('Running Payment Agent to verify & credit receipts...', 'పేమెంట్ ఏజెంట్ పని చేస్తోంది...'));
+  try {
+    const res = await safeFetch('/api/payment-agent', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ dryRun: Boolean(dryRun), autoApprovePending: true }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (btn && !dryRun) btn.disabled = false;
+    if (!res || !res.ok || !out || !out.ok) {
+      return toast((out && out.error) || tr('Payment Agent failed', 'పేమెంట్ ఏజెంట్ విఫలమైంది'));
+    }
+    if (!dryRun) await loadServerDB(true);
+    toast(tr(
+      `Agent done: ${out.verifiedCount || 0} verified, ${out.reconciledCount || 0} reconciled, ${inr(out.totalCredited || 0)} credited, ${out.receiptsEmailed || 0} receipts emailed`,
+      `ఏజెంట్ పూర్తి: ${out.verifiedCount || 0} ధృవీకరణ, ${out.reconciledCount || 0} రీకాన్సిల్, ${inr(out.totalCredited || 0)} జమ`
+    ));
+    draw();
+  } catch (e) {
+    if (btn && !dryRun) btn.disabled = false;
+    toast(tr('Could not run Payment Agent while offline', 'ఆఫ్‌లైన్‌లో ఏజెంట్ రన్ చేయలేము'));
+  }
+}
+
+async function sendEveningReportNow(previewOnly) {
+  if (typeof safeFetch !== 'function') return;
+  toast(previewOnly ? tr('Loading evening report preview...', 'రిపోర్ట్ ప్రివ్యూ లోడ్ అవుతోంది...') : tr('Running Payment Agent & emailing today\'s Evening Report...', 'పేమెంట్ ఏజెంట్ & ఈరోజు సాయంత్రం రిపోర్ట్ పంపుతోంది...'));
+  try {
+    const res = await safeFetch('/api/evening-report', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ previewOnly: Boolean(previewOnly) }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    await loadServerDB(true);
+    if (res && res.ok && out && out.ok) {
+      toast(tr(`Evening Report emailed (${out.dayKey || 'Today'}) ✓`, `సాయంత్రం రిపోర్ట్ ఈమెయిల్ పంపబడింది (${out.dayKey || ''}) ✓`));
+    } else {
+      toast((out && out.error) || tr('Evening report failed', 'సాయంత్రం రిపోర్ట్ విఫలమైంది'));
+    }
+    draw();
+  } catch (e) {
+    toast(tr('Could not send evening report while offline', 'ఆఫ్‌లైన్‌లో రిపోర్ట్ పంపలేము'));
+  }
+}
+
+async function setCollectorPasskey() {
+  const passkey = ($('#st_col_key')?.value || '').trim();
+  if (passkey.length < 6 || passkey.length > 64) return toast(tr('Collector passkey must be 6-64 characters long', 'కలెక్టర్ పాస్‌కీ 6-64 అక్షరాలు ఉండాలి'));
+  try {
+    const res = await safeFetch('/api/admin-gate', {
+      method: 'POST', credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'set_collector_passkey', collectorPasskey: passkey, passkey }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) return toast((out && out.error) || tr('Failed to set Collector key', 'విఫలమైంది'));
+    if ($('#st_col_key')) $('#st_col_key').value = '';
+    if (window.adminIpGate) window.adminIpGate.hasDedicatedCollectorKey = true;
+    toast(tr('Dedicated Collector passkey saved ✓', 'కలెక్టర్ పాస్‌కీ సేవ్ అయింది ✓'));
+    draw();
+  } catch (e) { toast(tr('Network error', 'నెట్‌వర్క్ లోపం')); }
+}
+
+async function toggleAdmin2faSetting(enabled) {
+  try {
+    const res = await safeFetch('/api/admin-gate', {
+      method: 'POST', credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'toggle_2fa', enabled: Boolean(enabled) }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) return toast((out && out.error) || tr('Failed', 'విఫలమైంది'));
+    if (window.adminIpGate) window.adminIpGate.admin2faEnabled = Boolean(out.admin2faEnabled);
+    toast(out.admin2faEnabled ? tr('Admin 2FA enabled ✓', 'అడ్మిన్ 2FA ఆన్ ✓') : tr('Admin 2FA disabled', 'అడ్మిన్ 2FA ఆఫ్'));
+    draw();
+  } catch (e) { toast(tr('Network error', 'నెట్‌వర్క్ లోపం')); }
+}
+
+async function toggleCustomerOtpSetting(enabled) {
+  try {
+    const res = await safeFetch('/api/admin-gate', {
+      method: 'POST', credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'toggle_customer_otp', enabled: Boolean(enabled) }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) return toast((out && out.error) || tr('Failed', 'విఫలమైంది'));
+    S.settings = S.settings || {};
+    S.settings.customerOtpEnabled = Boolean(out.customerOtpEnabled);
+    if (window.adminIpGate) window.adminIpGate.customerOtpEnabled = Boolean(out.customerOtpEnabled);
+    toast(out.customerOtpEnabled ? tr('Borrower Login OTP enabled ✓', 'రుణగ్రహీత లాగిన్ OTP ఆన్ ✓') : tr('Borrower Login OTP disabled', 'రుణగ్రహీత లాగిన్ OTP ఆఫ్'));
+    draw();
+  } catch (e) { toast(tr('Network error', 'నెట్‌వర్క్ లోపం')); }
+}
+
+async function runServerBackupNow() {
+  try {
+    const res = await safeFetch('/api/backup', {
+      method: 'POST', credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'create_backup' }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) return toast((out && out.error) || tr('Backup failed', 'బ్యాకప్ విఫలమైంది'));
+    toast(tr(`Cloud snapshot saved ✓ (${out.backup && out.backup.sha256 ? out.backup.sha256.slice(0,10) : 'SHA-256'})`, 'క్లౌడ్ బ్యాకప్ సేవ్ అయింది ✓'));
+  } catch (e) { toast(tr('Network error', 'నెట్‌వర్క్ లోపం')); }
+}
+
+async function verifyBackupRestoreNow() {
+  try {
+    const res = await safeFetch('/api/backup', {
+      method: 'POST', credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'restore_verify' }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.verified) return toast((out && out.error) || tr('No snapshot or checksum mismatch', 'బ్యాకప్ కనబడలేదు'));
+    toast(tr(`Restore verified ✓ (${out.dayKey} · SHA-256 matched)`, `రీస్టోర్ తనిఖీ పూర్తయింది ✓ (${out.dayKey})`));
+  } catch (e) { toast(tr('Network error', 'నెట్‌వర్క్ లోపం')); }
+}
+
+async function processDpdpRequest(requestId, decision) {
+  if (decision === 'approve' && !confirm(tr('Permanently anonymize this closed borrower PII under DPDP Act?', 'DPDP ప్రకారం ఈ ఖాతా వ్యక్తిగత వివరాలు శాశ్వతంగా తొలగించాలా?'))) return;
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST', credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'process_dpdp_request', requestId, decision }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) return toast((out && out.error) || tr('Failed', 'విఫలమైంది'));
+    await loadServerDB(true);
+    toast(decision === 'approve' ? tr('Borrower PII erased under DPDP Act ✓', 'వ్యక్తిగత వివరాలు తొలగించబడ్డాయి ✓') : tr('DPDP request rejected', 'తిరస్కరించబడింది'));
+    draw();
+  } catch (e) { toast(tr('Network error', 'నెట్‌వర్క్ లోపం')); }
+}
+
+async function submitDpdpRequest(reqType) {
+  if (reqType === 'erasure' && !confirm(tr('Submit a DPDP Act account erasure request? (Requires zero pending loan dues.)', 'DPDP ఖాతా తొలగింపు అభ్యర్థన పంపాలా? (బకాయి సున్నా ఉండాలి)'))) return;
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST', credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ action: 'dpdp_request', reqType, custToken: typeof getCustomerToken === 'function' ? getCustomerToken() : '' })
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) return toast((out && out.error) || tr('Request failed', 'విఫలమైంది'));
+    if (reqType === 'export' && out.exportData) {
+      const blob = new Blob([JSON.stringify(out.exportData, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `Gangaya_MyData_${ist()}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      return toast(tr('Personal DPDP data downloaded ✓', 'మీ వ్యక్తిగత డేటా డౌన్‌లోడ్ అయింది ✓'));
+    }
+    toast(tr('DPDP erasure request submitted to Admin ✓', 'తొలగింపు అభ్యర్థన అడ్మిన్‌కు పంపబడింది ✓'));
+  } catch (e) { toast(tr('Network error', 'నెట్‌వర్క్ లోపం')); }
+}
+
+function downloadBackup(){
+  const blob = new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `Gangaya_Finance_Backup_${ist()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/* Security */
+function unlockDevice(devId){
+  if(!devId||!S.locks||!S.locks[devId])return;
+  delete S.locks[devId];
+  try{localStorage.setItem('g_db',JSON.stringify(S))}catch(e){}
+  postLockAction('unlock',{dev:devId});
+  toast(tr('Device unlocked: ','పరికరం అన్‌లాక్ చేయబడింది: ')+devId);
+  draw();
+}
+
+function unlockAllDevices(){
+  const keys=Object.keys(S.locks||{});
+  if(!keys.length)return;
+  if(!confirm(tr('Unlock all ','అన్ని ') + keys.length + tr(' locked devices?',' లాక్ చేసిన పరికరాలను అన్‌లాక్ చేయాలా?')))return;
+  S.locks={};
+  try{localStorage.setItem('g_db',JSON.stringify(S))}catch(e){}
+  postLockAction('unlockAll',{});
+  toast(tr('All locked devices cleared','అన్ని లాక్ చేసిన పరికరాలు అన్‌లాక్ చేయబడ్డాయి'));
+  draw();
+}
+
+function openBlockDeviceM(devId){
+  const v=(S.locks&&S.locks[devId])||{};
+  const who=v.appealWho||(v.knownUser&&v.knownUser.name?`${v.knownUser.name}${v.knownUser.phone?' · '+v.knownUser.phone:''}`:'');
+  openM(`
+    <h3>${tr('Block Device Permanently','పరికరాన్ని శాశ్వతంగా బ్లాక్ చేయండి')}</h3>
+    <p class="mute" style="margin-top:4px">${tr('Device ID:','పరికరం ID:')} <b style="font-family:monospace">${esc(devId)}</b>${who?' · '+esc(who):''}</p>
+    <p class="mute" style="font-size:13px">${tr('A blocked device cannot access Management (/admin) or the Borrower Portal and cannot send appeals.','బ్లాక్ చేసిన పరికరం అడ్మిన్ మరియు కస్టమర్ పోర్టల్ రెండింటినీ ఉపయోగించలేదు.')}</p>
+    <label for="blkr">${tr('Block Reason','బ్లాక్ కారణం')}</label>
+    <input id="blkr" data-live="1" maxlength="200" value="${esc(tr('Unauthorized passkey attempts','అనధికారిక పాస్‌కీ ప్రయత్నాలు'))}">
+    <div class="row" style="margin-top:14px">
+      <button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button class="bad grow" data-dev="${esc(devId)}" onclick="confirmBlockDevice(this.dataset.dev)">${tr('Confirm Block Device','బ్లాక్ నిర్ధారించండి')}</button>
+    </div>
+  `);
+}
+
+function confirmBlockDevice(devId){
+  if(!devId)return;
+  const reason=($('#blkr')?.value||'').trim()||tr('Blocked by Admin','అడ్మిన్ ద్వారా బ్లాక్ చేయబడింది');
+  const fromLock=(S.locks&&S.locks[devId])||{};
+  S.blocked=S.blocked||{};
+  S.blocked[devId]=Object.assign({},fromLock,{ts:Date.now(),lockTs:fromLock.ts||undefined,reason,blockedBy:'Admin'});
+  if(S.locks)delete S.locks[devId];
+  try{localStorage.setItem('g_db',JSON.stringify(S))}catch(e){}
+  postLockAction('block',{dev:devId,reason,entry:S.blocked[devId]});
+  closeM();
+  toast(tr('Device permanently blocked: ','పరికరం శాశ్వతంగా బ్లాక్ చేయబడింది: ')+devId);
+  draw();
+}
+
+function unblockDevice(devId){
+  if(!devId||!S.blocked||!S.blocked[devId])return;
+  delete S.blocked[devId];
+  try{localStorage.setItem('g_db',JSON.stringify(S))}catch(e){}
+  postLockAction('unblock',{dev:devId});
+  toast(tr('Device unblocked: ','పరికరం అన్‌బ్లాక్ చేయబడింది: ')+devId);
+  draw();
+}
+
+function blockPhonePrompt(phone, name){
+  if(!phone)return;
+  const reason=prompt(tr('Enter block reason for ','బ్లాక్ కారణం వ్రాయండి: ')+(name||phone), tr('Blocked by Admin','అడ్మిన్ ద్వారా బ్లాక్ చేయబడింది'));
+  if(reason===null)return;
+  S.blockedPhones=S.blockedPhones||{};
+  S.blockedPhones[phone]={ts:Date.now(),name:name||'',reason:reason.trim()||tr('Blocked by Admin','అడ్మిన్ ద్వారా బ్లాక్ చేయబడింది')};
+  (S.members||[]).forEach(m=>{if(m&&m.phone===phone)m.blocked=true;});
+  try{localStorage.setItem('g_db',JSON.stringify(S))}catch(e){}
+  postLockAction('blockPhone',{phone,name:name||'',reason:S.blockedPhones[phone].reason});
+  toast(tr('Account blocked: ','ఖాతా బ్లాక్ చేయబడింది: ')+phone);
+  draw();
+}
+
+function unblockPhone(phone){
+  if(!phone)return;
+  if(S.blockedPhones)delete S.blockedPhones[phone];
+  (S.members||[]).forEach(m=>{if(m&&m.phone===phone)m.blocked=false;});
+  try{localStorage.setItem('g_db',JSON.stringify(S))}catch(e){}
+  postLockAction('unblockPhone',{phone});
+  toast(tr('Account unblocked: ','ఖాతా అన్‌బ్లాక్ చేయబడింది: ')+phone);
+  draw();
+}
+
+function manualBlockSubmit(){
+  const mode=$('#mbk_t')?.value||'dev';
+  const val=($('#mbk_v')?.value||'').trim();
+  const reason=($('#mbk_r')?.value||'').trim()||tr('Blocked by Admin','అడ్మిన్ ద్వారా బ్లాక్ చేయబడింది');
+  if(!val){toast(tr('Enter a Device ID or 10-digit Mobile Number','పరికరం ID లేదా 10 అంకెల మొబైల్ నంబర్ నమోదు చేయండి'));return;}
+  if(mode==='phone'){
+    if(!/^\d{10}$/.test(val)){toast(tr('Enter a valid 10-digit mobile number','సరైన 10 అంకెల మొబైల్ నంబర్ నమోదు చేయండి'));return;}
+    const m=(S.members||[]).find(x=>x.phone===val);
+    S.blockedPhones=S.blockedPhones||{};
+    S.blockedPhones[val]={ts:Date.now(),name:m?m.name:'',reason};
+    if(m)m.blocked=true;
+    try{localStorage.setItem('g_db',JSON.stringify(S))}catch(e){}
+    postLockAction('blockPhone',{phone:val,name:m?m.name:'',reason});
+    toast(tr('Mobile number blocked: ','మొబైల్ నంబర్ బ్లాక్ చేయబడింది: ')+val);
+  }else{
+    if(val===dev){toast(tr('You cannot block the active Admin session device','ప్రస్తుత అడ్మిన్ పరికరాన్ని బ్లాక్ చేయలేరు'));return;}
+    S.blocked=S.blocked||{};
+    const fromLock=(S.locks&&S.locks[val])||{};
+    S.blocked[val]=Object.assign({},fromLock,{ts:Date.now(),reason,blockedBy:'Admin',ua:fromLock.ua||'Manual Block'});
+    if(S.locks)delete S.locks[val];
+    try{localStorage.setItem('g_db',JSON.stringify(S))}catch(e){}
+    postLockAction('block',{dev:val,reason,entry:S.blocked[val]});
+    toast(tr('Device blocked: ','పరికరం బ్లాక్ చేయబడింది: ')+val);
+  }
+  draw();
+}
+
+function formatWhoLine(v){
+  const parts=[];
+  if(v.knownUser&&typeof v.knownUser==='object'){
+    const ku=v.knownUser;
+    const label=[ku.role,ku.name,ku.phone,ku.village].filter(Boolean).join(' · ');
+    if(label)parts.push(label);
+  }
+  if(v.appealWho&&(!v.knownUser||!String(parts[0]||'').includes(v.appealWho))){
+    parts.push(`${tr('Self-identified','వినియోగదారు ఇచ్చిన పేరు')}: ${v.appealWho}`);
+  }
+  return parts.length?parts.join(' | '):tr('Unidentified visitor (no prior account login on this device)','గుర్తించబడని వ్యక్తి (ఈ పరికరంలో గత లాగిన్ లేదు)');
+}
+
+function renderSecForensics(v){
+  const loc=[v.city,v.region,v.country].filter(Boolean).join(', ');
+  const netParts=[
+    v.ip?`IP: ${v.ip}`:'',
+    loc?`${tr('Location','ప్రాంతం')}: ${loc}`:'',
+    v.ua?`${tr('System','సిస్టమ్')}: ${v.ua}`:'',
+    v.screen?`${tr('Screen','స్క్రీన్')}: ${v.screen}`:'',
+    v.tz?`TZ: ${v.tz}`:''
+  ].filter(Boolean);
+  const attHtml=Array.isArray(v.attemptsLog)&&v.attemptsLog.length
+    ? v.attemptsLog.map(a=>{
+        const tStr=a.ts?new Date(a.ts).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'}):'';
+        return `<span class="chip" style="background:var(--card);border:1px solid var(--line);color:var(--ink);font-size:11px;font-family:monospace">${esc(a.role||'Try')}: "${esc(a.input||'')}"${tStr?' @ '+esc(tStr):''}</span>`;
+      }).join(' ')
+    : '';
+  return `
+    <div style="margin-top:8px;padding:10px 12px;border-radius:6px;background:var(--well);border:1px solid var(--line);display:grid;gap:8px;font-size:12.5px">
+      <div>
+        <div class="mute" style="font-size:11px;text-transform:uppercase;letter-spacing:0.5px;font-weight:700">${tr('Who / Device Identity','ఎవరు / పరికరం గుర్తింపు')}</div>
+        <div style="margin-top:2px;color:var(--ink);font-weight:600">${esc(formatWhoLine(v))}</div>
+      </div>
+      <div>
+        <div class="mute" style="font-size:11px;text-transform:uppercase;letter-spacing:0.5px;font-weight:700">${tr('Network, Location & Hardware','నెట్‌వర్క్, ప్రాంతం & పరికరం వివరాలు')}</div>
+        <div style="margin-top:2px;color:var(--mute)">${netParts.length?esc(netParts.join(' · ')):tr('Legacy lock record — IP & device telemetry captured automatically on new locks.','పాత రికార్డు — కొత్త లాక్‌లపై IP మరియు పరికరం వివరాలు నమోదవుతాయి.')}</div>
+      </div>
+      ${(v.attemptedRole||attHtml)?`
+        <div>
+          <div class="mute" style="font-size:11px;text-transform:uppercase;letter-spacing:0.5px;font-weight:700">${tr('Attempt Details','ప్రయత్నాల వివరాలు')}${v.attemptedRole?' · '+esc(v.attemptedRole):''}</div>
+          <div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap">${attHtml||esc(v.attemptedRole)}</div>
+        </div>
+      `:''}
+    </div>
+  `;
+}
+
+function vLk(){
+  const L=Object.entries(S.locks||{}).filter(([,v])=>v&&typeof v==='object').sort((a,b)=>(b[1].ts||0)-(a[1].ts||0));
+  const B=Object.entries(S.blocked||{}).filter(([,v])=>v&&typeof v==='object').sort((a,b)=>(b[1].ts||0)-(a[1].ts||0));
+  const BP=Object.entries(S.blockedPhones||{}).filter(([,v])=>v&&typeof v==='object').sort((a,b)=>(b[1].ts||0)-(a[1].ts||0));
+
+  const locksCard=`<div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+      <div>
+        <h3 style="margin:0">${tr('Locked devices','లాక్ చేసిన పరికరాలు')} <span class="chip ${L.length?'bad-t':'ok'}" style="margin-left:6px">${L.length}</span></h3>
+        <p class="mute" style="margin:4px 0 0;font-size:13px">${tr('Devices lock after 3 consecutive wrong passkeys. Review who attempted access, then Unlock or permanently Block.','వరుసగా 3 సార్లు తప్పు పాస్‌కీ నమోదు చేసిన పరికరాలు ఇక్కడ కనిపిస్తాయి. ఎవరు ప్రయత్నించారో చూసి అన్‌లాక్ లేదా బ్లాక్ చేయండి.')}</p>
+      </div>
+      <div class="row">
+        <button class="ghost" onclick="refreshLocks(false)">⟳ ${tr('Refresh','రీఫ్రెష్')}</button>
+        ${L.length>1?`<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="unlockAllDevices()">${tr('Unlock all','అన్నీ అన్‌లాక్')}</button>`:''}
+      </div>
+    </div>
+    ${L.map(([k,v])=>{
+      const lockTime=v.ts?new Date(v.ts).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'-';
+      const appealTime=v.appealTs?new Date(v.appealTs).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'';
+      const hasAppeal=Boolean(v.appeal&&String(v.appeal).trim());
+      const kuPhone=v.knownUser&&v.knownUser.phone?v.knownUser.phone:'';
+      const kuName=v.knownUser&&v.knownUser.name?v.knownUser.name:'';
+      const isPhoneBlocked=Boolean(kuPhone&&S.blockedPhones&&S.blockedPhones[kuPhone]);
+      return `<div class="item" style="align-items:flex-start;flex-wrap:wrap;gap:14px;padding:16px 0">
+        <div style="flex:1;min-width:260px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <b style="font-family:monospace;font-size:14px">${esc(k)}</b>
+            ${v.ua?`<span class="chip" style="background:var(--well);border:1px solid var(--line);color:var(--mute)">${esc(v.ua)}</span>`:''}
+            ${v.ip?`<span class="chip" style="background:var(--well);border:1px solid var(--line);color:var(--ink);font-family:monospace">${esc(v.ip)}</span>`:''}
+            ${k===dev?`<span class="chip warn">${tr('This device','ఈ పరికరం')}</span>`:''}
+            <span class="chip ${hasAppeal?'ok':'warn'}">${hasAppeal?tr('Appeal received','అభ్యర్థన అందింది'):tr('No appeal yet','అభ్యర్థన లేదు')}</span>
+          </div>
+          <div class="mute" style="font-size:12.5px;margin-top:4px">${tr('Locked on','లాక్ అయిన సమయం')}: ${esc(lockTime)}</div>
+          ${renderSecForensics(v)}
+          <div style="margin-top:8px;padding:10px 12px;border-radius:6px;background:var(--well);border:1px solid var(--line)">
+            <div class="mute" style="font-size:11px;text-transform:uppercase;letter-spacing:0.5px;font-weight:700">${tr('Appeal message','అభ్యర్థన సందేశం')}${appealTime?' · '+esc(appealTime):''}</div>
+            <div style="margin-top:3px;font-size:14px;color:${hasAppeal?'var(--ink)':'var(--mute)'}">${hasAppeal?esc(v.appeal):tr('No appeal submitted by user yet.','వినియోగదారు ఇంకా అభ్యర్థన పంపలేదు.')}</div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;min-width:148px">
+          <button class="gold" data-dev="${esc(k)}" onclick="unlockDevice(this.dataset.dev)">${tr('Unlock device','పరికరం అన్‌లాక్')}</button>
+          ${k!==dev?`<button class="bad" data-dev="${esc(k)}" onclick="openBlockDeviceM(this.dataset.dev)">${tr('Block device','పరికరం బ్లాక్')}</button>`:''}
+          ${kuPhone&&!isPhoneBlocked?`<button class="ghost" style="color:var(--bad);border-color:var(--bad)" data-ph="${esc(kuPhone)}" data-nm="${esc(kuName)}" onclick="blockPhonePrompt(this.dataset.ph,this.dataset.nm)">${tr('Block phone','ఫోన్ బ్లాక్')}</button>`:''}
+        </div>
+      </div>`;
+    }).join('')||emptyStateHtml({
+      compact: true,
+      tag: tr('SECURITY HEALTHY', 'భద్రత బాగుంది'),
+      title: tr('No locked devices at the moment', 'ప్రస్తుతం లాక్ చేసిన పరికరాలు లేవు'),
+      desc: tr('Any device locked after 3 wrong passkey attempts appears here with unlock & forensic controls.', 'మూడు తప్పు పాస్‌కీ ప్రయత్నాల తర్వాత లాక్ అయిన పరికరాలు ఇక్కడ కనిపిస్తాయి.')
+    })}
+  </div>`;
+
+  const blockedCard=`<div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+      <div>
+        <h3 style="margin:0">${tr('Blocked Devices & Accounts','బ్లాక్ చేసిన పరికరాలు & ఖాతాలు')} <span class="chip ${B.length+BP.length?'bad-t':'ok'}" style="margin-left:6px">${B.length+BP.length}</span></h3>
+        <p class="mute" style="margin:4px 0 0;font-size:13px">${tr('Blocked devices and mobile numbers are denied access to both Admin and Borrower portals.','బ్లాక్ చేయబడిన పరికరాలు మరియు మొబైల్ నంబర్లకు యాక్సెస్ పూర్తిగా నిరోధించబడుతుంది.')}</p>
+      </div>
+    </div>
+    <div style="padding:12px;border-radius:6px;background:var(--well);border:1px solid var(--line);margin-bottom:14px">
+      <div class="mute" style="font-size:11px;text-transform:uppercase;letter-spacing:0.5px;font-weight:700;margin-bottom:8px">${tr('Manual Block Control','మాన్యువల్ బ్లాక్')}</div>
+      <div class="row">
+        <select id="mbk_t">
+          <option value="dev">${tr('Device ID','పరికరం ID')}</option>
+          <option value="phone">${tr('Mobile Number','మొబైల్ నంబర్')}</option>
+        </select>
+        <input id="mbk_v" class="grow" data-live="1" placeholder="${tr('Enter Device ID (e.g. d_...) or 10-digit phone','పరికరం ID లేదా 10 అంకెల ఫోన్ నంబర్')}">
+        <input id="mbk_r" class="grow" data-live="1" placeholder="${tr('Reason (optional)','కారణం')}">
+        <button class="bad" onclick="manualBlockSubmit()">${tr('Block Access','యాక్సెస్ బ్లాక్ చేయండి')}</button>
+      </div>
+    </div>
+    ${B.map(([k,v])=>{
+      const bTime=v.ts?new Date(v.ts).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'-';
+      return `<div class="item" style="align-items:flex-start;flex-wrap:wrap;gap:12px;padding:14px 0">
+        <div style="flex:1;min-width:240px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="chip bad-t">${tr('Blocked Device','బ్లాక్ పరికరం')}</span>
+            <b style="font-family:monospace;font-size:14px">${esc(k)}</b>
+            ${v.ua?`<span class="chip" style="background:var(--well);border:1px solid var(--line);color:var(--mute)">${esc(v.ua)}</span>`:''}
+          </div>
+          <div class="mute" style="font-size:12.5px;margin-top:4px">${tr('Blocked on','బ్లాక్ చేసిన సమయం')}: ${esc(bTime)} · <b>${tr('Reason','కారణం')}:</b> ${esc(v.reason||'-')}</div>
+          ${renderSecForensics(v)}
+        </div>
+        <button class="ghost" style="color:var(--ok);border-color:var(--ok)" data-dev="${esc(k)}" onclick="unblockDevice(this.dataset.dev)">${tr('Unblock device','అన్‌బ్లాక్')}</button>
+      </div>`;
+    }).join('')}
+    ${BP.map(([ph,v])=>{
+      const bTime=v.ts?new Date(v.ts).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'-';
+      return `<div class="item" style="align-items:center;flex-wrap:wrap;gap:12px;padding:12px 0">
+        <div>
+          <span class="chip bad-t" style="margin-right:6px">${tr('Blocked Phone','బ్లాక్ ఫోన్')}</span>
+          <b>${esc(ph)}</b>${v.name?' · '+esc(v.name):''}
+          <div class="mute" style="font-size:12.5px;margin-top:3px">${tr('Blocked on','సమయం')}: ${esc(bTime)} · <b>${tr('Reason','కారణం')}:</b> ${esc(v.reason||'-')}</div>
+        </div>
+        <button class="ghost" style="color:var(--ok);border-color:var(--ok)" data-ph="${esc(ph)}" onclick="unblockPhone(this.dataset.ph)">${tr('Unblock phone','అన్‌బ్లాక్')}</button>
+      </div>`;
+    }).join('')}
+    ${(B.length===0&&BP.length===0)?`<p class="mute" style="text-align:center;padding:12px 0">${tr('No permanently blocked devices or accounts.','బ్లాక్ చేసిన పరికరాలు లేదా ఖాతాలు లేవు.')}</p>`:''}
+  </div>`;
+
+  return locksCard + blockedCard;
+}
+
+/* ---------- Enhanced Borrower Portal (Customer Panel) ---------- */
+/* ---------- Revitalized Borrower Portal (Mobile-First FinTech Client Experience) ---------- */
+function adjustPayBoost(val, dueAmt, inst) {
+  window.payBoost = Math.max(0, Number(val) || 0);
+  const safeDue = Math.max(0, Number(dueAmt) || 0);
+  const baseInst = Math.max(1, Number(inst) || 1);
+  const newWeekly = baseInst + window.payBoost;
+  const bAmt = Math.min(safeDue, newWeekly);
+  const normalWks = Math.max(1, Math.ceil(safeDue / baseInst));
+  const boostWks = Math.max(1, Math.ceil(safeDue / newWeekly));
+  const savedWks = Math.max(0, normalWks - boostWks);
+  const finishStr = new Date(Date.now() + 330 * 60000 + boostWks * 7 * 86400000).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+  if ($('#boostVal')) $('#boostVal').textContent = '+' + inr(window.payBoost) + ' / ' + tr('wk','వారం');
+  if ($('#boostRes')) $('#boostRes').innerHTML = savedWks > 0
+    ? `<span style="color:var(--ok);font-weight:700">${inr(safeDue)} ÷ ${inr(newWeekly)}/wk = ${boostWks} ${tr('wks','వారాలు')}</span> <span class="mute">(${tr('Debt-free by','రుణ విముక్తి')}: <b>${esc(finishStr)}</b> · <b>${savedWks} ${tr('wks faster!','వారాలు ముందుగా!')}</b>)</span>`
+    : `${inr(safeDue)} ÷ ${inr(baseInst)}/wk = <b>${normalWks} ${tr('weeks left','వారాలు మిగిలాయి')}</b> (${esc(finishStr)})`;
+  if ($('#boostBtn')) $('#boostBtn').textContent = tr('Pay Boosted Week','అదనపు చెల్లింపు') + ' (' + inr(bAmt) + ') →';
+}
+
+function toggleEpView() {
+  window.epGridMode = !window.epGridMode;
+  draw();
+}
+
+function scrollEpStrip(dir) {
+  const el = document.querySelector('.nf-episodes');
+  if (el && el.scrollBy) el.scrollBy({ left: dir * 320, behavior: 'smooth' });
+}
+
+function jumpToNextDueEp() {
+  const el = document.querySelector('.nf-ep-card.due');
+  if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+}
+
+function shareDueSummary(mid) {
+  const m = mem(mid);
+  if (!m) return;
+  const d = due(m), l = loanOf(m), nc = nextCollectionInfo(m);
+  const txt = `${tr('Gangaya Finance Khata Summary','గంగయ్య ఫైనాన్స్ ఖాతా వివరాలు')}: ${nm(m)} | ${tr('Balance Due','బకాయి')}: ${inr(d)} | ${tr('Weekly','వారానికి')}: ${inr(l.inst)} (${nc.shortLabel || ''}) | UPI: ${getUpiId()}`;
+  copyTextSafe(txt, tr('Khata summary copied to share!','ఖాతా వివరాలు కాపీ చేయబడ్డాయి!'));
+}
+
+window.cTab = window.cTab || 'loan';
+
+function renderRoadmapSteps(totalInst, paidCount, inst) {
+  const safeTotal = Math.min(52, Math.max(0, Number(totalInst) || 0));
+  if (safeTotal <= 0) return '';
+  const safePaid = Math.min(safeTotal, Math.max(0, Number(paidCount) || 0));
+  const eachAmt = Number(inst) || 0;
+  let out = '';
+  for (let i = 1; i <= safeTotal; i++) {
+    const ep = String(i).padStart(2, '0');
+    if (i <= safePaid) {
+      out += `<div class="nf-ep-card paid"><div style="display:flex;justify-content:space-between;font-size:11px;font-weight:800"><span>EP ${ep}</span><span style="color:var(--ok)">✓ PAID</span></div><div style="font-weight:700;font-size:15px">${eachAmt?inr(eachAmt):'Paid'}</div><div class="mute" style="font-size:11px">Week ${i}</div></div>`;
+    } else if (i === safePaid + 1) {
+      out += `<div class="nf-ep-card due"><div style="display:flex;justify-content:space-between;font-size:11px;font-weight:800"><span>EP ${ep}</span><span style="color:var(--brass)">DUE NEXT</span></div><div style="font-weight:800;font-size:16px">${eachAmt?inr(eachAmt):'Due'}</div><div class="mute" style="font-size:11px">Week ${i}</div></div>`;
+    } else {
+      out += `<div class="nf-ep-card upcoming"><div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700"><span>EP ${ep}</span><span>SCHED</span></div><div style="font-weight:700;font-size:15px">${eachAmt?inr(eachAmt):'-'}</div><div class="mute" style="font-size:11px">Week ${i}</div></div>`;
+    }
+  }
+  return out;
+}
+
+function client(){
+  const m = S.members.find(x => x.phone === U.phone);
+  if (!m) { setU({ role: null, phone: null }); return login(); }
+  const pBlk = getPhoneBlock(m.phone);
+  if (pBlk) {
+    if (typeof window !== 'undefined') window.lastBlockedInfo = { phone: m.phone, blk: pBlk };
+    setU({ role: null, phone: null });
+    return blockedAccountView(pBlk, m.phone);
+  }
+  const c = loanCycle(m);
+  const l = { amt: c.amt, repay: c.repay, inst: c.inst };
+  const d = c.due;
+  const p = c.activePaid;
+  const totalInst = c.totalInst;
+  const paidCount = c.paidCount;
+  const remInst = c.remInst;
+  const nf = S.notifs.filter(n => n.mid === m.id).reverse();
+  const unreadNf = nf.filter(n => !n.read);
+  const pf = S.proofs.filter(p => p.mid === m.id).reverse();
+  const v = vil(m.vid);
+  const ts = borrowerTrustScore(m);
+  const nc = nextCollectionInfo(m);
+  const tab = window.cTab || 'loan';
+  const segCount = ts.score >= 820 ? 4 : ts.score >= 720 ? 3 : ts.score >= 580 ? 2 : 1;
+
+  const topClientLinks = `
+    <a class="${tab==='loan'?'on':''}" onclick="window.cTab='loan';draw()">${tr('My Khata','నా ఖాతా')}</a>
+    <a class="${tab==='passbook'?'on':''}" onclick="window.cTab='passbook';draw()">${tr('Passbook & Receipts','పాస్‌బుక్')}</a>
+    <a class="${tab==='agreement'?'on':''}" onclick="window.cTab='agreement';draw()">${tr('Agreement & KYC','ఒప్పందం & KYC')}</a>
+    <a class="${tab==='helpdesk'?'on':''}" onclick="openClientHelpdesk('${m.id}')">${tr('Messaging & Notices','సందేశాలు & నోటీసులు')} ${unreadNf.length?`<span class="tab-badge">${unreadNf.length}</span>`:''}</a>
+    <a class="${tab==='profile'?'on':''}" onclick="window.cTab='profile';draw()">${tr('Profile','ప్రొఫైల్')}</a>
+  `;
+
+  const mobClientNav = `
+    <nav class="nf-mobile-nav hide-desk">
+      <a class="${tab==='loan'?'on':''}" onclick="window.cTab='loan';draw()">${tr('My Khata','నా ఖాతా')}</a>
+      <a class="${tab==='passbook'?'on':''}" onclick="window.cTab='passbook';draw()">${tr('Passbook & Receipts','పాస్‌బుక్')}</a>
+      <a class="${tab==='agreement'?'on':''}" onclick="window.cTab='agreement';draw()">${tr('Agreement & KYC','ఒప్పందం & KYC')}</a>
+      <a class="${tab==='helpdesk'?'on':''}" onclick="openClientHelpdesk('${m.id}')">${tr('Messaging & Notices','సందేశాలు & నోటీసులు')} ${unreadNf.length?`<span class="tab-badge">${unreadNf.length}</span>`:''}</a>
+      <a class="${tab==='profile'?'on':''}" onclick="window.cTab='profile';draw()">${tr('Profile','ప్రొఫైల్')}</a>
+    </nav>
+  `;
+
+  const profilePill = `<button onclick="window.cTab='profile';draw()" title="${tr('Open Borrower Profile & Settings','ప్రొఫైల్ & సెట్టింగ్స్')}" style="display:flex;align-items:center;gap:8px;padding:3px 10px 3px 4px;border-radius:4px;background:${tab==='profile'?'#290A0D':'#1A1A1A'};border:1px solid ${tab==='profile'?'#E50914':'#333333'};cursor:pointer"><div style="width:26px;height:26px;border-radius:3px;background:#E50914;color:#FFFFFF;display:flex;align-items:center;justify-content:center;font-family:'Bebas Neue',sans-serif;font-size:15px">${esc(initialsOf(nm(m)))}</div><span style="font-size:12.5px;font-weight:700;color:#FFFFFF">${esc(nm(m))}</span></button>`;
+
+  let body = '';
+
+  if (tab === 'loan') {
+    body = `
+      ${_ephemeralEmailSession ? `
+        <div class="nf-band" style="padding-bottom:0">
+          <div class="card" style="padding:12px 16px;border:1px solid var(--ok-border);border-left:4px solid var(--ok);background:rgba(70,211,105,0.08);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <div><span class="chip ok" style="margin-right:6px">${tr('ONE-TIME EMAIL SESSION','వన్-టైమ్ ఈమెయిల్ సెషన్')}</span> <b>${tr('Temporary Private Access Active','తాత్కాలిక ప్రైవేట్ యాక్సెస్')}</b> — <span class="mute" style="font-size:12px">${tr('Link invalidated; session terminates immediately when you close this tab.','ఈ లింక్ మళ్లీ పనిచేయదు; ట్యాబ్ మూసివేసిన వెంటనే సెషన్ ముగుస్తుంది.')}</span></div>
+            <button class="ghost" onclick="out()">${tr('End Session Now','సెషన్ ముగించు')}</button>
+          </div>
+        </div>
+      ` : ''}
+      ${(!m.email || !m.appSubmitted) ? `
+        <div class="nf-band" style="padding-bottom:0">
+          <div class="card" style="padding:16px 18px;border:1px solid var(--brass);border-left:4px solid var(--brass);background:var(--well);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+            <div style="flex:1;min-width:240px">
+              <span class="chip bad-t" style="margin-right:6px">${tr('ACTION REQUIRED','తప్పనిసరి సమాచారం')}</span>
+              <b>${tr('Submit Your Application Details & Email Address','మీ దరఖాస్తు & ఈమెయిల్ వివరాలు నమోదు చేయండి')}</b>
+              <div class="mute" style="font-size:12.5px;margin-top:4px">${tr('Add your email & full details so all loan approvals, official UPI receipts, and alerts are sent directly from Admin to your email.','అన్ని రుణ ఆమోదాలు, రసీదులు మరియు అలర్ట్స్ మీ ఈమెయిల్‌కు రావడానికి దయచేసి వివరాలు సమర్పించండి.')}</div>
+            </div>
+            <button class="gold" onclick="openApplicationForm('${m.id}')">${tr('Complete Application & Add Email ›','దరఖాస్తు & ఈమెయిల్ నమోదు ›')}</button>
+          </div>
+        </div>
+      ` : ''}
+
+      <!-- Full-Bleed Edge-to-Edge Member Account Billboard -->
+      <section class="nf-stage" style="padding:32px 28px">
+        <div class="nf-stage-inner">
+          <div>
+            <div class="nf-series-badge"><i>G</i> KHATA ACCOUNT #${esc(m.id.toUpperCase())} · ${esc(vl(v))}</div>
+            <h1 class="nf-hero-title" style="font-size:48px;margin-bottom:8px">${esc(nm(m))}</h1>
+            <div class="nf-meta-row" style="margin-top:6px">
+              <span class="nf-match">${d <= 0 ? tr('Loan Cleared','పూర్తయింది') + ' ✓' : tr('Active Schedule','యాక్టివ్ లోన్')}</span>
+              <span class="nf-hd-tag">${day(v.day)} ${tr('VISIT','వసూలు')}</span>
+              <span class="nf-hd-tag">${c.isClosed ? tr('CLOSED','ముగిసింది') : paidCount + '/' + totalInst + ' ' + tr('PAID','చెల్లించారు')}</span>
+            </div>
+
+            <div style="margin:18px 0 8px;display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:14px">
+              <div>
+                <div style="font-size:11.5px;color:#A3A3A3;text-transform:uppercase;letter-spacing:1px;font-weight:700">${tr('Balance Due','బకాయి మొత్తం')}</div>
+                <div class="amt" style="font-size:48px;line-height:1;color:#FFFFFF !important;margin-top:4px">${inr(d)}</div>
+              </div>
+              ${d > 0 && nc.shortLabel ? `
+                <div>
+                  <div style="font-size:11px;color:#A3A3A3;text-transform:uppercase">${tr('Next Collection Visit','తదుపరి వసూలు రోజు')}</div>
+                  <div style="font-size:15.5px;font-weight:700;color:#FFFFFF">${esc(nc.shortLabel)} · <span style="color:${nc.isToday?'#E50914':'#46D369'}">${esc(nc.label)}</span></div>
+                </div>
+              ` : ''}
+            </div>
+
+            <div class="bar" style="background:#2A2A2A;height:8px;max-width:520px"><i style="width:${prog(m)}%;background:#E50914"></i></div>
+            <div style="display:flex;justify-content:space-between;max-width:520px;font-size:12px;color:#B3B3B3;margin-top:6px">
+              <span>${inr(p)} ${tr('paid','చెల్లించారు')} (${prog(m)}%)</span>
+              <span>${tr('Total Repayable','మొత్తం')}: ${inr(l.repay)}</span>
+            </div>
+
+            <div class="row" style="margin-top:20px">
+              ${d > 0 ? `<button class="nf-play" onclick="document.getElementById('pay-section')?.scrollIntoView({behavior:'smooth'})">▶ ${tr('Pay Installment Now','వాయిదా చెల్లించండి')}</button>` : ''}
+              <button onclick="printPassbookDoc(mem('${m.id}'))">${tr('Passbook (PDF)','పాస్‌బుక్ PDF')}</button>
+              <button onclick="exportPassbookCSV('${m.id}')">${tr('CSV Statement','CSV స్టేట్‌మెంట్')}</button>
+              <button onclick="openChangePassM('${m.id}')">${tr('Change PIN','పిన్ మార్చండి')}</button>
+            </div>
+          </div>
+
+          <!-- Trust Score & Visit Telemetry Box -->
+          <div class="nf-trust-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <span style="font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:#B3B3B3;font-weight:700">${tr('Trust Score','ట్రస్ట్ స్కోర్')}</span>
+              <span class="chip ${ts.score>=700?'ok':''}">${esc(ts.tier)}</span>
+            </div>
+            <div style="display:flex;align-items:baseline;gap:10px;margin-top:6px">
+              <span class="amt" style="font-size:44px;color:#FFFFFF">${ts.score}</span>
+              <span style="font-size:13px;color:#8E8E8E">/ 900</span>
+            </div>
+            <div class="nf-trust-meter">
+              <div class="nf-trust-seg ${segCount>=1?'on s1':''}"></div>
+              <div class="nf-trust-seg ${segCount>=2?'on s2':''}"></div>
+              <div class="nf-trust-seg ${segCount>=3?'on s3':''}"></div>
+              <div class="nf-trust-seg ${segCount>=4?'on s4':''}"></div>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;border-top:1px solid #2A2A2A;padding-top:12px;margin-top:12px;font-size:13px">
+              <div>
+                <div style="color:#8E8E8E;font-size:10.5px;text-transform:uppercase">${tr('Weekly Due','వారపు వాయిదా')}</div>
+                <b style="color:#FFFFFF;font-size:15px">${c.isClosed ? '₹0' : inr(l.inst)}</b>
+              </div>
+              <div>
+                <div style="color:#8E8E8E;font-size:10.5px;text-transform:uppercase">${tr('Remaining','మిగిలినవి')}</div>
+                <b style="color:#FFFFFF;font-size:15px">${c.isClosed ? tr('0 Wks','0 వా') : remInst + ' ' + tr('Wks','వారాలు')}</b>
+              </div>
+              <div>
+                <div style="color:#8E8E8E;font-size:10.5px;text-transform:uppercase">${tr('Unlocked Limit','అర్హత పరిమితి')}</div>
+                <b style="color:#46D369;font-size:15px">${inr(ts.limit)}</b>
+              </div>
+            </div>
+            <div style="border-top:1px solid #2A2A2A;padding-top:10px;margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <span style="font-size:11.5px;color:#A3A3A3">${ts.score >= 800 ? tr('Top Platinum Limit Unlocked ✓','అత్యున్నత స్థాయి ✓') : `${tr('Next','తదుపరి')}: ${esc(ts.nextTierName)} (${inr(ts.nextTierLimit)})`}</span>
+              <button class="ghost" style="padding:4px 10px;font-size:11.5px;border-color:#444;color:#FFF" onclick="printTrustCertificate('${m.id}')">${tr('Trust Certificate (PDF)','ట్రస్ట్ సర్టిఫికెట్')}</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <main>
+        ${(() => {
+          const mk = (S.kyc || {})[m.id];
+          const needsSign = Boolean(mk && (mk.signRequested || mk.redo) && !(mk.status === 'verified' && !mk.redo));
+          if (!needsSign) return '';
+          return `
+            <div class="card" style="border:1.5px solid var(--brass);border-left:5px solid var(--brass);background:rgba(229,9,20,0.08)">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px">
+                <div>
+                  <span class="chip bad-t">${tr('Action Required by Admin','అడ్మిన్ సూచన: తప్పనిసరి')}</span>
+                  <h3 style="margin:8px 0 4px">${tr('Signature, Aadhaar Photo & Signed Thumb Xerox Required','సంతకం, ఆధార్ ఫోటో & బొటనవేలి ముద్ర జిరాక్స్ అప్‌లోడ్ చేయండి')}</h3>
+                  <p class="mute" style="margin:0;font-size:13px">${esc(mk.redoReason || mk.signNote || tr('Print the agreement xerox, sign and place your left thumb impression, sign digitally in the app, and upload photos of Aadhaar + signed xerox for Admin verification and lock.','అగ్రిమెంట్ జిరాక్స్ తీసి సంతకం & వేలిముద్ర వేసి, ఆధార్ ఫోటో మరియు జిరాక్స్ ఫోటో అప్‌లోడ్ చేయండి.'))}</p>
+                </div>
+                <div class="row">
+                  <button class="ghost" onclick="printAgreementDoc(mem('${m.id}'))">${tr('Print Agreement Xerox','జిరాక్స్ ప్రింట్')}</button>
+                  <button class="gold" onclick="kycM_client('${m.id}')">${tr('Sign & Upload Docs Now','ఇప్పుడే సంతకం & అప్‌లోడ్')}</button>
+                </div>
+              </div>
+            </div>
+          `;
+        })()}
+        ${c.isClosed ? `
+          <div class="card" style="text-align:center;padding:28px 20px;border:1px solid var(--ok-border);border-left:4px solid var(--ok)">
+            <div style="font-size:32px;color:var(--ok);line-height:1;margin-bottom:8px">✓</div>
+            <h3 style="margin:0 0 6px;color:var(--ink)">${tr('Previous Loan Cleared & Schedule Closed', 'రుణం పూర్తిగా చెల్లించబడింది & షెడ్యూల్ ముగిసింది')}</h3>
+            <p class="mute" style="margin:0 auto 14px;max-width:560px;font-size:13.5px;line-height:1.5">${tr('All previous loan installments have been successfully cleared. There are zero pending dues. When a new loan is approved and disbursed, a fresh weekly installment schedule will automatically open.', 'మునుపటి రుణ వాయిదాలన్నీ పూర్తిగా చెల్లించబడ్డాయి. ఎటువంటి బకాయిలు లేవు. మీకు కొత్త రుణం మంజూరైన వెంటనే నూతన వారపు వాయిదాల షెడ్యూల్ ఆటోమేటిక్‌గా ప్రారంభమవుతుంది.')}</p>
+            <button class="gold" onclick="printNocDoc(mem('${m.id}'))">${tr('Download No Dues Certificate (NOC · PDF)','నో డ్యూస్ సర్టిఫికెట్ (NOC · PDF)')}</button>
+          </div>
+        ` : (totalInst > 0 ? `
+          <section>
+            <div class="nf-band-head" style="margin-bottom:8px">
+              <div>
+                <h3 style="margin:0;font-size:20px">${tr('Weekly Installment Episodes','వారపు వాయిదాల ఎపిసోడ్‌లు')}</h3>
+                <span class="mute">${paidCount} of ${totalInst} ${tr('installments completed','వాయిదాలు పూర్తయ్యాయి')}</span>
+              </div>
+              <div class="row">
+                ${!window.epGridMode ? `<button class="ghost" style="font-size:12px;padding:5px 10px" onclick="scrollEpStrip(-1)" title="Scroll Left">‹</button><button class="ghost" style="font-size:12px;padding:5px 10px" onclick="scrollEpStrip(1)" title="Scroll Right">›</button><button class="ghost" style="font-size:12px;padding:5px 10px" onclick="jumpToNextDueEp()">${tr('Next Due','తదుపరి')}</button>` : ''}
+                <button class="ghost" style="font-size:12px;padding:5px 10px" onclick="toggleEpView()">${window.epGridMode ? tr('Strip View','స్ట్రిప్ వ్యూ') : tr('Grid All','అన్నీ చూడు')}</button>
+                <button class="ghost" style="font-size:12px;padding:6px 12px" onclick="openAmortModal('${m.id}')">${tr('Amortization & Cost Split','అసలు & వడ్డీ విభజన')}</button>
+                <span class="chip">${tr('Season 1 · Weekly Track','సీజన్ 1')}</span>
+              </div>
+            </div>
+            <div class="nf-episodes ${window.epGridMode?'grid-mode':''}">
+              ${renderRoadmapSteps(totalInst, paidCount, l.inst)}
+            </div>
+          </section>
+        ` : '')}
+
+        ${d > 0 ? (() => {
+          const boost = (window.payBoost !== undefined) ? Number(window.payBoost) : 200;
+          const safeInst = Math.max(1, l.inst);
+          const newWeekly = safeInst + boost;
+          const bPayAmt = Math.min(d, newWeekly);
+          const nWks = Math.max(1, Math.ceil(d / safeInst));
+          const bWks = Math.max(1, Math.ceil(d / newWeekly));
+          const sWks = Math.max(0, nWks - bWks);
+          return `<div class="card" style="border-left:4px solid var(--ok)">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+              <div>
+                <h3 style="margin:0;font-size:18px">${tr('Early Payoff Booster','వేగవంతమైన రుణ విముక్తి ప్లానర్')}</h3>
+                <div class="mute" style="font-size:12.5px">${tr('Add a small weekly boost to close your loan faster with 0% pre-closure fees.','ప్రతి వారం కొంత అదనంగా చెల్లించి ఎటువంటి పెనాల్టీ లేకుండా రుణాన్ని ముందుగానే క్లియర్ చేయండి.')}</div>
+              </div>
+              <button class="ghost" style="font-size:12px" onclick="shareDueSummary('${m.id}')">${tr('Copy Due Summary','వివరాలు కాపీ')}</button>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:14px;align-items:center;margin-top:12px">
+              <div>
+                <div style="display:flex;justify-content:space-between;font-size:13px">
+                  <span class="mute">${tr('Extra Weekly Boost','అదనపు వారపు మొత్తం')}</span>
+                  <b id="boostVal" style="color:var(--ok)">+${inr(boost)} / ${tr('wk','వారం')}</b>
+                </div>
+                <input type="range" min="0" max="1000" step="100" value="${boost}" style="margin:10px 0" oninput="adjustPayBoost(this.value,${d},${safeInst})">
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;background:var(--well);padding:10px 14px;border-radius:6px;border:1px solid var(--line)">
+                <div id="boostRes" style="font-size:13px">${sWks > 0 ? `<span style="color:var(--ok);font-weight:700">${inr(d)} ÷ ${inr(newWeekly)}/wk = ${bWks} ${tr('wks','వారాలు')}</span> <span class="mute">(${tr('vs','సాధారణం:')} ${nWks} ${tr('wks','వా')} · <b>${sWks} ${tr('wks faster!','వారాలు ముందుగా!')}</b>)</span>` : `${inr(d)} ÷ ${inr(safeInst)}/wk = <b>${nWks} ${tr('weeks left','వారాలు మిగిలాయి')}</b>`}</div>
+                <div class="row" style="gap:6px">
+                  <button class="ghost" style="font-size:12px" onclick="setA(Math.min(${d},${safeInst*2}));document.getElementById('pay-section')?.scrollIntoView({behavior:'smooth'})">${tr('Pay 2 Weeks','2 వారాలు కట్టు')} (${inr(Math.min(d,safeInst*2))})</button>
+                  <button id="boostBtn" class="gold" onclick="setA(Math.min(${d},${safeInst}+(window.payBoost??200)));document.getElementById('pay-section')?.scrollIntoView({behavior:'smooth'})">${tr('Pay Boosted Week','అదనపు చెల్లింపు')} (${inr(bPayAmt)}) →</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="card" id="pay-section" style="border-top:4px solid var(--brass)">
+            ${payUI(m)}
+          </div>`;
+        })() : ''}
+
+        ${d <= 0 ? applyUI(m) : ''}
+        ${renderQuarterlyUrgencyCard(m)}
+      </main>
+    `;
+  } else if (tab === 'passbook') {
+    let runBal = 0;
+    const pbF = window.pbFilter || 'all';
+    const ledgerRows = S.txns.filter(t => t.mid === m.id).sort((a,b)=>(a.ts||0)-(b.ts||0)).map(t => {
+      const isLoan = t.type === 'loan';
+      if (isLoan) runBal += (t.repay || t.amt);
+      else runBal = Math.max(0, runBal - t.amt);
+      return { t, isLoan, runBal };
+    }).filter(x => pbF === 'all' || (pbF === 'loan' ? x.isLoan : !x.isLoan)).map(({ t, isLoan, runBal: rb }) => {
+      const modeLabel = isLoan ? (t.by || 'Disbursement') : (t.mode === 'upi' ? ('UPI' + (t.utr ? ' (' + esc(t.utr) + ')' : '')) : tr('Cash','నగదు'));
+      return `
+        <div class="item">
+          <div>
+            <b>${isLoan ? tr('Loan Disbursed','రుణం మంజూరు') : tr('Repayment','వాయిదా చెల్లింపు')}</b>
+            <div class="mute">${t.d} · ${modeLabel}</div>
+          </div>
+          <div style="text-align:right">
+            <b class="amt" style="color:${isLoan ? 'var(--ink)' : 'var(--ok)'}">${isLoan ? '+' : '-'}${inr(t.amt)}</b>
+            <div class="mute">${tr('Due','బకాయి')}: ${inr(rb)}</div>
+          </div>
+        </div>
+      `;
+    }).reverse().join('');
+
+    body = `<main>
+      <div class="card" style="border-top:4px solid var(--brass)">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px">
+          <div>
+            <h3>${tr('Khata Passbook & Ledger','ఖాతా పాస్‌బుక్ & లెడ్జర్')}</h3>
+            <p class="mute">${tr('Complete chronological repayment ledger for your loan account.','మీ రుణ ఖాతా పూర్తి లావాదేవీల వివరాలు.')}</p>
+          </div>
+          <div class="row">
+            <button class="ghost" onclick="exportPassbookCSV('${m.id}')">${tr('Export CSV','CSV డౌన్‌లోడ్')}</button>
+            <button class="gold" onclick="printPassbookDoc(mem('${m.id}'))">${tr('Download / Print Passbook (PDF)','పాస్‌బుక్ PDF డౌన్‌లోడ్ / ప్రింట్')}</button>
+          </div>
+        </div>
+
+        <div class="pills" style="margin-top:12px">
+          <button class="pill ${pbF==='all'?'on':''}" onclick="window.pbFilter='all';draw()">${tr('All Entries','అన్నీ')}</button>
+          <button class="pill ${pbF==='pay'?'on':''}" onclick="window.pbFilter='pay';draw()">${tr('Payments Only','చెల్లింపులు')}</button>
+          <button class="pill ${pbF==='loan'?'on':''}" onclick="window.pbFilter='loan';draw()">${tr('Disbursals Only','రుణాలు')}</button>
+        </div>
+
+        <div class="kpis" style="margin-top:14px">
+          <div class="kpi">
+            <span>${tr('Total Repayable','మొత్తం బకాయి')}</span>
+            <b class="amt">${inr(l.repay)}</b>
+          </div>
+          <div class="kpi">
+            <span>${tr('Total Paid','చెల్లించినది')}</span>
+            <b class="amt" style="color:var(--ok) !important">${inr(p)}</b>
+          </div>
+          <div class="kpi">
+            <span>${tr('Current Due','నికర బకాయి')}</span>
+            <b class="amt" style="color:${d>0?'var(--ink)':'var(--ok)'} !important">${inr(d)}</b>
+          </div>
+        </div>
+
+        <div style="margin-top:18px">
+          <h4 style="margin-bottom:8px">${tr('Transaction Ledger Entries','లావాదేవీల జాబితా')}</h4>
+          ${ledgerRows || emptyStateHtml({
+            compact: true,
+            tag: pbF !== 'all' ? tr('FILTER EMPTY', 'ఎంట్రీలు లేవు') : tr('NO TRANSACTIONS', 'లావాదేవీలు లేవు'),
+            title: pbF !== 'all' ? tr('No entries match this filter', 'ఈ ఫిల్టర్‌లో లావాదేవీలు లేవు') : tr('No transactions recorded yet', 'ఇంకా లావాదేవీలు నమోదు కాలేదు'),
+            desc: pbF !== 'all' ? tr('Switch back to All Entries to inspect your complete passbook.', 'మీ పూర్తి పాస్‌బుక్ చూడటానికి అన్నీ ఎంచుకోండి.') : tr('Disbursals and weekly payments will appear here.', 'రుణం మరియు చెల్లింపుల వివరాలు ఇక్కడ కనిపిస్తాయి.'),
+            actionsHtml: pbF !== 'all' ? `<button class="gold" onclick="window.pbFilter='all';draw()">${tr('Show All Entries','అన్నీ చూడు')}</button>` : ''
+          })}
+        </div>
+      </div>
+
+      ${rcptUI(m)}
+
+      ${pf.length ? `
+        <div class="card">
+          <h3>${tr('My payment proofs','నా చెల్లింపు రుజువులు')}</h3>
+          ${pf.map(p=>`
+            <div class="item">
+              <div>
+                <b>${inr(p.amt)}</b> · ${esc(p.utr)}${p.reason?' · '+esc(p.reason):''}
+                <div class="mute">${p.d}</div>
+              </div>
+              <span class="chip ${p.status==='verified'?'ok':p.status==='rejected'?'bad-t':'warn'}">
+                ${p.status==='verified'?tr('Verified Receipt ✓','ధృవీకరించబడింది ✓'):p.status==='rejected'?tr('Rejected ✕','తిరస్కరించబడింది ✕'):tr('Pending Verification','పరిశీలనలో ఉంది')}
+              </span>
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
+    </main>`;
+  } else if (tab === 'agreement') {
+    const agr = m.agreement || (m.consent ? {signed:true,ts:m.consent.ts} : null);
+    const sigDate = m.consent ? new Date(m.consent.ts).toLocaleDateString('en-IN') : ist();
+    const k = (S.kyc || {})[m.id] || null;
+    const isVerifiedLocked = Boolean(k && k.status === 'verified' && !k.redo);
+    const isSubmittedLocked = Boolean(k && k.status === 'submitted' && !k.redo);
+    const canUploadDocs = !k || Boolean(k.redo || k.signRequested || k.status === 'requested');
+    const customAgr = (S.pnotes || []).filter(x => x.mid === m.id && x.docType === 'agreement' && x.syncToMember && isPNoteApproved(x)).slice(-1)[0] || null;
+    body = `<main>
+      <div class="card" style="border-top:4px solid var(--brass)">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px">
+          <div>
+            <h3>${tr('Loan Agreement, Signature & Xerox Verification','రుణ ఒప్పందం, సంతకం & జిరాక్స్ ధృవీకరణ')}</h3>
+            <p class="mute">${tr('Print xerox with signature + thumb impression, upload Aadhaar photo, and lock after Admin verification.','జిరాక్స్ కాపీపై సంతకం + బొటనవేలి ముద్ర వేసి, ఆధార్ ఫోటో అప్‌లోడ్ చేసి అడ్మిన్ ధృవీకరణ పొందండి.')}</p>
+          </div>
+          <div>
+            ${isVerifiedLocked
+              ? `<span class="chip ok">${tr('Verified & Permanently Locked ✓','ధృవీకరించబడింది & లాక్ ✓')}</span>`
+              : isSubmittedLocked
+                ? `<span class="chip warn">${tr('Submitted · Pending Admin Verify','సమర్పించబడింది · పరిశీలనలో')}</span>`
+                : `<span class="chip ${canUploadDocs?'bad-t':'warn'}">${(k && (k.signRequested || k.redo)) ? tr('Sign & Upload Required !','సంతకం & డాక్స్ అప్‌లోడ్ అవసరం !') : (agr ? tr('Digital Consent Only · Upload Xerox','జిరాక్స్ & ఆధార్ అప్‌లోడ్ పెండింగ్') : tr('Pending Signature','సంతకం పెండింగ్'))}</span>`
+            }
+          </div>
+        </div>
+
+        <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:12px 16px;margin:14px 0;font-size:13px;line-height:1.7">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px">
+            <div><b>${tr('Borrower Name','పేరు')}:</b> ${esc(nm(m))}</div>
+            <div><b>${tr('Khata Number','ఖాతా సంఖ్య')}:</b> #${esc(m.id.toUpperCase())}</div>
+            <div><b>${tr('Mobile Number','మొబైల్')}:</b> ${esc(m.phone)}</div>
+            <div><b>${tr('Village','గ్రామం')}:</b> ${esc(vl(v))} (${day(v.day)})</div>
+            <div><b>${tr('Principal Disbursed','అసలు మొత్తం')}:</b> ${inr(customAgr ? (customAgr.amt || l.amt) : l.amt)}</div>
+            <div><b>${tr('Total Repayable','చెల్లించాల్సిన మొత్తం')}:</b> ${inr(customAgr ? (customAgr.repay || customAgr.amt || l.repay) : l.repay)}</div>
+            <div><b>${tr('Weekly Installment','వారపు వాయిదా')}:</b> ${inr(customAgr ? (customAgr.inst || l.inst) : l.inst)}</div>
+            <div><b>${tr('Repayment Day','వసూలు రోజు')}:</b> ${day(v.day)}</div>
+          </div>
+        </div>
+
+        ${customAgr ? `
+          <div style="background:var(--well);border:1px solid var(--ok-border);border-left:4px solid var(--ok);border-radius:6px;padding:12px 14px;margin-bottom:14px;font-size:12.5px">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+              <b>${tr('Specified Manual Agreement Details Attached by Admin','అడ్మిన్ జతపరిచిన పూర్తి రుణ ఒప్పంద వివరాలు')}</b>
+              <span class="chip ok">${esc(customAgr.date || '')}</span>
+            </div>
+            ${customAgr.penaltyTillDate ? `<div><b>${tr('Penalty Till Date','జరిమానా తేదీ వరకు')}:</b> ${esc(customAgr.penaltyTillDate)} · <b>${tr('Action After Date','తర్వాత చర్య')}:</b> ${esc(customAgr.penaltyAction || '-')}</div>` : ''}
+            ${(customAgr.sName || customAgr.sAsset) ? `<div style="margin-top:4px"><b>${tr('Surety / Security','హామీ / పూచీకత్తు')}:</b> ${esc(customAgr.sAsset || '')} ${customAgr.sName ? '· Guarantor: ' + esc(customAgr.sName) : ''}</div>` : ''}
+            ${(customAgr.customClauses || '').trim() ? `<div style="margin-top:4px"><b>${tr('Special Clauses','ప్రత్యేక షరతులు')}:</b> ${esc(customAgr.customClauses.trim())}</div>` : ''}
+          </div>
+        ` : ''}
+
+        <div style="max-height:220px;overflow:auto;font-size:12px;line-height:1.6;border:1px solid var(--line);padding:12px;border-radius:6px;margin-bottom:14px">
+          <b>${tr('Key Terms & Conditions / ముఖ్య నిబంధనలు:','ముఖ్య నిబంధనలు & షరతులు:')}</b>
+          <ol style="margin:8px 0 0 16px;padding:0">
+            <li>${tr('The borrower undertakes to pay the weekly installment on the scheduled collection day for the village.','రుణగ్రహీత గ్రామ వసూలు రోజున వారపు వాయిదాను క్రమం తప్పకుండా చెల్లించడానికి అంగీకరిస్తున్నారు.')}</li>
+            <li>${tr('All payments will be acknowledged via instant official digital receipt with QR verification.','ప్రతి చెల్లింపునకు QR ధృవీకరణతో కూడిన అధికారిక రసీదు అందించబడుతుంది.')}</li>
+            <li>${tr('Pre-payment or early full closure of the loan balance is permitted without any penalty or lock-in fee.','ఎటువంటి పెనాల్టీ లేకుండా రుణాన్ని ముందస్తుగా పూర్తిగా క్లియర్ చేసుకునే వెసులుబాటు ఉంది.')}</li>
+            <li>${tr('The borrower affirms that personal information, Aadhaar copy, signed thumb-stamped xerox, and digital signature are authentic.','వ్యక్తిగత చిరునామా, ఆధార్ కాపీ, సంతకం మరియు బొటనవేలి ముద్ర జిరాక్స్ నిజమైనవని రుణగ్రహీత ధృవీకరిస్తున్నారు.')}</li>
+          </ol>
+        </div>
+
+        <div class="row" style="margin-bottom:14px">
+          ${customAgr ? `<button class="gold" onclick="printPromissoryNoteById('${customAgr.id}')">${tr('Print Detailed Specified Agreement (PDF)','పూర్తి వివరాల ఒప్పంద పత్రం (PDF)')}</button>` : ''}
+          <button class="${customAgr?'ghost':'gold'}" onclick="printAgreementDoc(mem('${m.id}'))">${tr('Print / Download Agreement Xerox (PDF)','అగ్రిమెంట్ జిరాక్స్ ప్రింట్ (PDF)')}</button>
+          ${canUploadDocs ? `<button class="gold grow" onclick="kycM_client('${m.id}')">${tr('Sign in App & Upload Aadhaar + Thumb Xerox','సంతకం చేసి ఆధార్ & వేలిముద్ర జిరాక్స్ అప్‌లోడ్ చేయండి')}</button>` : ''}
+        </div>
+      </div>
+      ${kycUI(m)}
+    </main>`;
+  } else if (tab === 'helpdesk') {
+    const pubBanners = renderAnnouncementsBanner({ vid: m.vid, mid: m.id });
+    body = `<main>
+      ${pubBanners}
+      <div class="card" style="border-top:4px solid var(--brass)">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+          <h3 style="margin:0">${tr('Reminders & Notices','రిమైండర్లు & నోటీసులు')}</h3>
+          <span class="chip ok">${nf.length} ${tr('Total · All Viewed ✓','మొత్తం · చదివినవి ✓')}</span>
+        </div>
+        ${nf.map(n=>{
+          const isNew = !!n._justViewed;
+          if(n._justViewed) n._justViewed = false;
+          return `<div class="item" style="${isNew?'border-left:3px solid var(--brass);background:var(--well);':''}">
+            <div>
+              ${isNew?`<span class="chip" style="border-color:var(--brass);color:var(--brass);font-size:10px;margin-right:6px">${tr('JUST VIEWED','ఇప్పుడే చూసినది')}</span>`:''}
+              <span>${esc(tr(n.en,n.te))}</span>
+            </div>
+            <small class="mute">${new Date(n.ts).toLocaleDateString('en-IN')}</small>
+          </div>`;
+        }).join('')||emptyStateHtml({
+          compact: true,
+          tag: tr('NO ALERTS', 'నోటీసులు లేవు'),
+          title: tr('No reminders or notices yet', 'ఇంకా రిమైండర్లు లేదా నోటీసులు లేవు'),
+          desc: tr('Payment reminders, proof updates, and KYC notices from Admin appear here.', 'వాయిదా రిమైండర్లు, చెల్లింపు వివరాలు మరియు KYC సూచనలు ఇక్కడ కనిపిస్తాయి.')
+        })}
+      </div>
+      ${chatUI(m)}
+      ${bugUI(m)}
+    </main>`;
+  } else if (tab === 'profile') {
+    const k = (S.kyc || {})[m.id];
+    const sigDate = m.consent ? new Date(m.consent.ts).toLocaleDateString('en-IN') : ist();
+    const nextTierLimit = ts.score >= 800 ? 50000 : ts.score >= 700 ? 50000 : ts.score >= 620 ? 30000 : 15000;
+    const nextTierName = ts.score >= 800 ? tr('Max Tier Reached','అత్యున్నత స్థాయి') : ts.score >= 700 ? 'Platinum' : ts.score >= 620 ? 'Gold' : 'Silver';
+    body = `<main>
+      <div class="card" style="border-top:4px solid var(--brass)">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px">
+          <div style="display:flex;align-items:center;gap:14px">
+            <div class="nf-avatar" style="width:58px;height:58px;font-size:28px">${esc(initialsOf(nm(m)))}</div>
+            <div>
+              <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--brass)">${tr('BORROWER PROFILE & SETTINGS','రుణగ్రహీత ప్రొఫైల్ & సెట్టింగ్స్')}</div>
+              <h2 style="font-size:26px;margin:2px 0">${esc(nm(m))}</h2>
+              <div class="mute">Khata #${esc(m.id.toUpperCase())} · ${esc(m.phone)} · ${esc(vl(v))} (${day(v.day)})</div>
+            </div>
+          </div>
+          <span class="chip ${ts.kycOk?'ok':'warn'}">${ts.kycOk ? 'KYC ' + tr('Verified','ధృవీకరించబడింది') + ' ✓' : 'KYC ' + tr('Pending','పెండింగ్')}</span>
+        </div>
+
+        <div class="kpis" style="margin-top:18px">
+          <div class="kpi">
+            <span>${tr('Khata Trust Score','ట్రస్ట్ స్కోర్')}</span>
+            <b class="amt">${ts.score} <small style="font-size:14px">/ 900</small></b>
+            <small>${esc(ts.tier)} · ${ts.totalPays} ${tr('Total Repayments','చెల్లింపులు')}</small>
+          </div>
+          <div class="kpi">
+            <span>${tr('Unlocked Credit Limit','అర్హత రుణ పరిమితి')}</span>
+            <b class="amt" style="color:var(--ok) !important">${inr(ts.limit)}</b>
+            <small>${ts.score >= 800 ? nextTierName : `${tr('Reach','తదుపరి')} ${nextTierName}: ${inr(nextTierLimit)}`}</small>
+          </div>
+          <div class="kpi">
+            <span>${tr('Completed Loan Cycles','పూర్తయిన రుణాలు')}</span>
+            <b class="amt">${ts.closedLoans}</b>
+            <small>${tr('Accepted Terms','నిబంధనల తేదీ')}: ${sigDate}</small>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px">
+        <div class="card">
+          <h3>${tr('Display & Language Preferences','భాష & థీమ్ సెట్టింగ్స్')}</h3>
+          <p class="mute" style="font-size:13px">${tr('Customize your personal Khata app language and dark/light viewing theme.','మీ యాప్ భాష మరియు డార్క్/లైట్ థీమ్ ఎంచుకోండి.')}</p>
+          <div style="display:grid;gap:10px;margin-top:12px">
+            <div class="item">
+              <div><b>${tr('App Language','యాప్ భాష')}</b><div class="mute">${lang==='en'?'English (Active)':'తెలుగు (యాక్టివ్)'}</div></div>
+              <button class="ghost" onclick="lng()">${lang==='en'?'తెలుగులోకి మార్చు':'Switch to English'}</button>
+            </div>
+            <div class="item">
+              <div><b>${tr('Visual Theme','విజువల్ థీమ్')}</b><div class="mute">${tr('Netflix Cinema Dark / Crisp Light','సినిమా డార్క్ / లైట్')}</div></div>
+              <button class="ghost" onclick="thm()">${tr('Switch Theme','థీమ్ మార్చండి')}</button>
+            </div>
+            <div class="item">
+              <div><b>${tr('Elderly Large Text Mode','పెద్ద అక్షరాల మోడ్')}</b><div class="mute">${tr('Larger text & easier reading buttons','పెద్ద అక్షరాలు & సులభంగా చదివే బటన్లు')}</div></div>
+              <button class="ghost" onclick="toggleA11y()">${typeof document!=='undefined'&&document.documentElement&&document.documentElement.dataset.a11y==='large'?tr('Standard Text','సాధారణ అక్షరాలు'):tr('Enable Large Text (A+)','పెద్ద అక్షరాలు (A+)')}</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>${tr('Account Security & Verification','ఖాతా భద్రత & ధృవీకరణ')}</h3>
+          <p class="mute" style="font-size:13px">${tr('Keep your strong Khata password private and verify KYC to raise your Trust limit.','మీ బలమైన ఖాతా పాస్‌వర్డ్‌ను సురక్షితంగా ఉంచండి మరియు రుణ పరిమితి పెంచుకోండి.')}</p>
+          <div style="display:grid;gap:10px;margin-top:12px">
+            <div class="item">
+              <div><b>${tr('Notification Email & Application','ఈమెయిల్ & దరఖాస్తు')}</b><div class="mute">${m.email ? esc(m.email) + (m.appSubmitted ? ' ✓' : '') : tr('Not submitted yet — tap to add email & application','ఇంకా నమోదు కాలేదు — ఈమెయిల్ & వివరాలు జతచేయండి')}</div>${m.appSubmitted ? `<div class="mute" style="font-size:11.5px;margin-top:2px">${[m.occupation ? esc(m.occupation) : '', m.income ? inr(m.income) + '/mo' : '', m.aadhaarLast4 ? 'Aadhaar: XXXX-' + esc(m.aadhaarLast4) : '', m.dob ? 'DOB: ' + esc(m.dob) : '', m.address ? esc(m.address) : ''].filter(Boolean).join(' · ')}</div>` : ''}${m.customData && Object.keys(m.customData).length ? `<div style="margin-top:5px;display:flex;flex-wrap:wrap;gap:4px">${renderCustomDataTags(m.customData)}</div>` : ''}</div>
+              <button class="${m.email && m.appSubmitted ? 'ghost' : 'gold'}" onclick="openApplicationForm('${m.id}')">${m.email ? tr('Update Application','వివరాలు మార్చు') : tr('Add Email & App','ఈమెయిల్ జతచేయి')}</button>
+            </div>
+            <div class="item">
+              <div><b>${tr('Email Account Activation','ఈమెయిల్ ఖాతా యాక్టివేషన్')}</b><div class="mute">${m.activated ? tr('Activated & Email Confirmed ✓','ఖాతా యాక్టివేట్ చేయబడింది ✓') : (m.email ? tr('Pending activation — send activation link to your email','యాక్టివేషన్ పెండింగ్ — మీ ఈమెయిల్‌కు లింక్ పంపండి') : tr('Add email above first to activate account','ముందుగా పైన మీ ఈమెయిల్ జతచేయండి'))}</div></div>
+              ${m.activated ? `<span class="chip ok">ACTIVE ✓</span>` : (m.email ? `<button class="gold" onclick="sendCustomerActivationEmail('${m.id}','${esc(m.phone)}')">${tr('Send Activation Link','యాక్టివేషన్ లింక్ పంపు')}</button>` : `<button class="ghost" onclick="openApplicationForm('${m.id}')">${tr('Add Email','ఈమెయిల్ జతచేయి')}</button>`)}
+            </div>
+            <div class="item">
+              <div><b>${tr('Strong Password & DOB Protection','బలమైన పాస్‌వర్డ్ & DOB రక్షణ')}</b><div class="mute">${(m.pass||m.hasPass)?tr('Password Set ✓','పాస్‌వర్డ్ సెట్ అయింది ✓'):tr('Not Set Yet','సెట్ చేయలేదు')}${m.hasDob||m.dob?` · ${tr('DOB Verified ✓','DOB ధృవీకరించబడింది ✓')}`:` · ${tr('DOB Missing','DOB లేదు')}`}</div></div>
+              <button class="gold" onclick="openChangePassM('${m.id}')">${tr('Change Password','పాస్‌వర్డ్ మార్చు')}</button>
+            </div>
+            <div class="item">
+              <div><b>${tr('Trusted Device Lock','నమ్మకమైన పరికర లాక్')}</b><div class="mute">${m.deviceLock ? tr('Locked to your trusted device only ✓','కేవలం మీ ఫోన్‌కు మాత్రమే లాక్ ✓') : tr('Lock account so unknown phones cannot log in','ఇతర ఫోన్లు లాగిన్ కాకుండా లాక్ చేయండి')}</div></div>
+              <button class="${m.deviceLock ? 'ghost' : 'gold'}" onclick="toggleCustomerDeviceLock('${m.id}')">${m.deviceLock ? tr('Turn Off Lock','లాక్ ఆఫ్') : tr('Lock This Device','ఈ ఫోన్ లాక్')}</button>
+            </div>
+            <div class="item">
+              <div><b>${tr('Active Sessions & Security','యాక్టివ్ సెషన్లు')}</b><div class="mute">${m.lastLogin && m.lastLogin.ts ? esc(m.lastLogin.ua || 'Device') + ' · ' + new Date(m.lastLogin.ts).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata'}) : tr('Verified session active','ధృవీకరించబడిన సెషన్')}</div></div>
+              <button class="ghost" onclick="revokeCustomerDevices('${m.id}')">${tr('Sign Out Other Devices','ఇతర ఫోన్లు లాగౌట్')}</button>
+            </div>
+            <div class="item">
+              <div><b>${tr('Digital KYC & Support','డిజిటల్ KYC & సహాయం')}</b><div class="mute">${k && k.addr ? esc(k.addr) : tr('Update ID / Address','KYC వివరాలు')}</div></div>
+              <button class="ghost" onclick="openClientHelpdesk('${m.id}')">${tr('Open KYC & Helpdesk','తెరవండి')}</button>
+            </div>
+            <div class="item">
+              <div><b>${tr('Phone Notifications','ఫోన్ నోటిఫికేషన్లు')}</b><div class="mute">${areNotificationsOn() ? tr('Active ON ✓','ఆన్‌లో ఉన్నాయి ✓') : tr('Tap to allow alerts','అలర్ట్స్ కోసం ఆన్ చేయండి')}</div></div>
+              ${areNotificationsOn() ? `<span class="chip ok">ON ✓</span>` : `<button class="gold" onclick="enablePhoneNotifications(false)">${tr('Turn ON','ఆన్ చేయి')}</button>`}
+            </div>
+            <div class="item">
+              <div><b>${tr('DPDP Act 2023 Data Privacy','DPDP చట్టం 2023 డేటా హక్కులు')}</b><div class="mute">${tr('Download your personal records or request account erasure (when due is ₹0).','మీ డేటాను డౌన్‌లోడ్ చేయండి లేదా ఖాతా తొలగింపు కోరండి (బకాయి ₹0 ఉన్నప్పుడు).')}</div></div>
+              <div class="row" style="gap:6px"><button class="ghost" onclick="submitDpdpRequest('export')">${tr('Download My Data','నా డేటా డౌన్‌లోడ్')}</button><button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="submitDpdpRequest('erasure')">${tr('Request Erasure','ఖాతా తొలగింపు')}</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>`;
+  } else {
+    body = `<div class="nf-state-shell">${notFoundView(String(tab), 'client')}</div>`;
+  }
+
+  return head(
+    tr('Borrower Portal','రుణగ్రహీత పోర్టల్'),
+    `${profilePill}<button class="ghost" onclick="out()">${tr('Sign out','సైన్ అవుట్')}</button>`,
+    topClientLinks
+  ) + mobClientNav + body;
+}
+
+/* Printable Passbook Statement Modal */
+
+/* Digital Loan Agreement */
+const agreementUI=m=>{
+  const l=loanOf(m), v=vil(m.vid);
+  const agr=m.agreement || (m.consent ? {signed:true,ts:m.consent.ts} : null);
+  return `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <h3>${tr('Digital Loan Agreement','డిజిటల్ రుణ ఒప్పందం')}</h3>
+        <span class="chip ${agr?'ok':'warn'}">${agr?tr('Signed & Active','సంతకం చేయబడింది & యాక్టివ్')+' ✓':tr('Pending Acceptance','ఆమోదం కోసం వేచి ఉంది')}</span>
+      </div>
+      <p class="mute">${tr('Official microfinance terms between Gangaya Finance and borrower.','గంగయ్య ఫైనాన్స్ మరియు రుణగ్రహీత మధ్య అధికారిక మైక్రోఫైనాన్స్ నిబంధనలు.')}</p>
+      <div class="row" style="margin-top:10px">
+        <button class="ghost grow" onclick="openAgreementM('${m.id}')">${tr('View & Print Agreement','ఒప్పంద పత్రం చూడండి & ప్రింట్')}</button>
+      </div>
+    </div>
+  `;
+};
+
+function openAgreementM(mid){
+  const m=mem(mid);
+  if(!m)return;
+  const l=loanOf(m), v=vil(m.vid), d=due(m), p=paidOf(m);
+  const sigDate=m.consent?new Date(m.consent.ts).toLocaleDateString('en-IN'):ist();
+  openM(`
+    <div style="text-align:center;border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:12px">
+      <small style="letter-spacing:1px;color:var(--mute)">GANGAYA FINANCE · ANDHRA PRADESH</small>
+      <h2 style="margin:4px 0">${tr('Digital Microfinance Agreement','డిజిటల్ మైక్రోఫైనాన్స్ రుణ ఒప్పందం')}</h2>
+      <div class="mute">Weekly Community Microfinance Facility</div>
+    </div>
+    <div style="background:var(--paper);padding:10px;border-radius:4px;font-size:13px;line-height:1.6;margin-bottom:12px">
+      <div><b>${tr('Borrower Name','రుణగ్రహీత పేరు')}:</b> ${esc(nm(m))}</div>
+      <div><b>${tr('Khata Number','ఖాతా సంఖ్య')}:</b> #${esc(m.id.toUpperCase())}</div>
+      <div><b>${tr('Registered Phone','మొబైల్ సంఖ్య')}:</b> ${esc(m.phone)}</div>
+      <div><b>${tr('Village & Collection Day','గ్రామం & వసూలు రోజు')}:</b> ${esc(vl(v))} (${day(v.day)})</div>
+      <div><b>${tr('Principal Disbursed','అసలు మొత్తం')}:</b> ${inr(l.amt)}</div>
+      <div><b>${tr('Total Repayable','చెల్లించాల్సిన మొత్తం')}:</b> ${inr(l.repay)} · <b>${tr('Weekly Installment','వారపు వాయిదా')}:</b> ${inr(l.inst)}</div>
+    </div>
+    <div style="max-height:220px;overflow:auto;font-size:12px;line-height:1.6;border:1px solid var(--line);padding:10px;border-radius:4px;margin-bottom:12px">
+      <b>${tr('Key Terms & Conditions:','ముఖ్య నిబంధనలు & షరతులు:')}</b>
+      <ol style="margin:6px 0 0 16px;padding:0">
+        <li>${tr('The borrower undertakes to pay the weekly installment on the scheduled collection day for the village.','రుణగ్రహీత గ్రామ వసూలు రోజున వారపు వాయిదాను క్రమం తప్పకుండా చెల్లించడానికి అంగీకరిస్తున్నారు.')}</li>
+        <li>${tr('All payments will be acknowledged via instant official digital receipt with QR verification.','ప్రతి చెల్లింపునకు QR ధృవీకరణతో కూడిన అధికారిక రసీదు అందించబడుతుంది.')}</li>
+        <li>${tr('Pre-payment or early full closure of the loan balance is permitted without any penalty or lock-in fee.','ఎటువంటి పెనాల్టీ లేకుండా రుణాన్ని ముందస్తుగా పూర్తిగా క్లియర్ చేసుకునే వెసులుబాటు ఉంది.')}</li>
+        <li>${tr('The borrower affirms that personal information, residential address, and KYC details are accurate.','వ్యక్తిగత చిరునామా మరియు KYC వివరాలు సరైనవని రుణగ్రహీత ధృవీకరిస్తున్నారు.')}</li>
+      </ol>
+    </div>
+    <div style="background:var(--paper);padding:8px 10px;border-radius:4px;font-size:12px;display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+      <div>
+        <span class="chip ok">✓ ${tr('Digitally Authenticated','డిజిటల్ ప్రమాణీకరణ')}</span>
+        <div class="mute" style="margin-top:4px">${tr('Signed via Phone OTP / Password','మొబైల్ పిన్ ద్వారా సంతకం చేయబడింది')} · ${sigDate}</div>
+      </div>
+      <div style="text-align:right">
+        <b>${esc(nm(m))}</b>
+        <div class="mute">${esc(m.phone)}</div>
+      </div>
+    </div>
+    <div class="row no-print" style="margin-top:10px">
+      <button class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
+      <button class="gold grow" onclick="printAgreementDoc(mem('${mid}'))">${tr('Download / Print PDF','PDF డౌన్‌లోడ్ / ప్రింట్')}</button>
+    </div>
+  `);
+}
+
+function openPassbookM(mid){
+  const m=mem(mid);
+  if(!m)return;
+  const l=loanOf(m),d=due(m),p=paidOf(m),v=vil(m.vid);
+  const txns=S.txns.filter(t=>t.mid===mid).sort((a,b)=>(a.ts||0)-(b.ts||0));
+
+  let runBal = 0;
+  const rows = txns.map(t => {
+    const isLoan = t.type === 'loan';
+    if (isLoan) {
+      runBal += (t.repay || t.amt);
+    } else {
+      runBal = Math.max(0, runBal - t.amt);
+    }
+    const modeLabel = isLoan ? (t.by || 'Disbursement') : (t.mode === 'upi' ? ('UPI' + (t.utr ? ' (' + esc(t.utr) + ')' : '')) : tr('Cash','నగదు'));
+    return `
+      <tr>
+        <td style="padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap">${t.d}</td>
+        <td style="padding:8px 10px;border-bottom:1px solid var(--line)"><b>${isLoan ? tr('Loan Disbursed','రుణం మంజూరు') : tr('Repayment','వాయిదా చెల్లింపు')}</b></td>
+        <td style="padding:8px 10px;border-bottom:1px solid var(--line);font-size:12px">${modeLabel}</td>
+        <td style="padding:8px 10px;border-bottom:1px solid var(--line);text-align:right;font-weight:700;color:${isLoan ? 'var(--ink)' : 'var(--ok)'}">${isLoan ? '+' : '-'}${inr(t.amt)}</td>
+        <td style="padding:8px 10px;border-bottom:1px solid var(--line);text-align:right;font-weight:700">${inr(runBal)}</td>
+      </tr>
+    `;
+  }).join('');
+
+  openM(`
+    <div class="passbook-print-container" style="max-width:680px;margin:0 auto">
+      <div style="text-align:center;border-bottom:2px solid var(--brass);padding-bottom:12px;margin-bottom:14px">
+        <div style="font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:var(--mute);font-weight:700">GANGAYA FINANCE · ANDHRA PRADESH</div>
+        <h2 style="margin:4px 0;font-size:24px;color:var(--ink)">${tr('Borrower Khata Passbook','రుణగ్రహీత ఖాతా పాస్‌బుక్')}</h2>
+        <div class="mute" style="font-size:12px">Community Microfinance Ledger & Repayment Passbook</div>
+      </div>
+
+      <div style="background:var(--paper);border:1px solid var(--line);padding:12px 16px;border-radius:6px;font-size:13px;line-height:1.7;margin-bottom:14px">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <div><b>${tr('Borrower Name','పేరు')}:</b> ${esc(nm(m))}</div>
+          <div><b>${tr('Khata Number','ఖాతా సంఖ్య')}:</b> #${esc(m.id.toUpperCase())}</div>
+          <div><b>${tr('Mobile Number','మొబైల్')}:</b> ${esc(m.phone)}</div>
+          <div><b>${tr('Village','గ్రామం')}:</b> ${esc(vl(v))} (${day(v.day)})</div>
+        </div>
+        <div style="border-top:1px dashed var(--line);margin-top:8px;padding-top:8px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <span><b>${tr('Total Repayable','మొత్తం బకాయి')}:</b> ${inr(l.repay)}</span>
+          <span><b>${tr('Total Paid','చెల్లించినది')}:</b> <span style="color:var(--ok)">${inr(p)}</span></span>
+          <span><b>${tr('Current Due','నికర బకాయి')}:</b> <span style="color:${d>0?'var(--ink)':'var(--ok)'};font-weight:700">${inr(d)}</span></span>
+        </div>
+      </div>
+
+      <div class="passbook-table-wrap" style="max-height:360px;overflow:auto;border:1px solid var(--line);border-radius:6px;margin-bottom:14px">
+        <table style="width:100%;border-collapse:collapse;font-size:12px">
+          <thead>
+            <tr style="background:#141414;color:#fff">
+              <th style="padding:8px 10px;text-align:left">${tr('Date','తేదీ')}</th>
+              <th style="padding:8px 10px;text-align:left">${tr('Type','రకం')}</th>
+              <th style="padding:8px 10px;text-align:left">${tr('Mode / UTR','విధానం / UTR')}</th>
+              <th style="padding:8px 10px;text-align:right">${tr('Amount','మొత్తం')}</th>
+              <th style="padding:8px 10px;text-align:right">${tr('Running Due','నిల్వ')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows || `<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--mute)">${tr('No transactions recorded in this khata yet.','ఈ ఖాతాలో లావాదేవీలు లేవు.')}</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+
+      <div style="border-top:1px solid var(--line);padding-top:10px;display:flex;justify-content:space-between;font-size:11px;color:var(--mute)">
+        <span>Generated: ${ist()}</span>
+        <span>Gangaya Finance Digital Passbook ✓</span>
+      </div>
+
+      <div class="row no-print" style="margin-top:16px">
+        <button class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
+        <button class="gold grow" onclick="printPassbookDoc(mem('${mid}'))">${tr('Download / Print Official Passbook (PDF)','పాస్‌బుక్ PDF డౌన్‌లోడ్ / ప్రింట్')}</button>
+      </div>
+    </div>
+  `);
+}
+
+/* Customer Change Password Modal */
+async function sendCustomerActivationEmail(mid, phone) {
+  if (typeof safeFetch !== 'function') return;
+  try {
+    const authPart = getApiAuthPayload();
+    const res = await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({ action: 'request_activation_email', mid, phone }, authPart))
+    });
+    const out = await safeJson(res);
+    if (res && res.ok && out && out.ok) {
+      toast(tr('Activation link sent to ', 'యాక్టివేషన్ లింక్ పంపబడింది: ') + (out.to || 'email'));
+    } else {
+      toast((out && out.error) || tr('Could not send activation email', 'యాక్టివేషన్ ఈమెయిల్ పంపలేకపోయాము'));
+    }
+  } catch (e) {
+    toast(tr('Network error sending activation email', 'నెట్‌వర్క్ లోపం'));
+  }
+}
+
+function openChangePassM(mid){
+  const m=mem(mid);
+  if(!m)return;
+  openM(`
+    <h3>${tr('Update Password & Verify DOB','పాస్‌వర్డ్ మార్పు & పుట్టిన తేదీ')}</h3>
+    <p class="mute">${esc(nm(m))} · ${esc(m.phone)}</p>
+    <div class="mute" style="font-size:12px;margin-bottom:8px;padding:8px;background:var(--well);border-radius:6px;border:1px solid var(--line)">${PASSWORD_RULES_HINT()}</div>
+    <label for="cp_dob">${tr('Date of Birth (Mandatory) *','పుట్టిన తేదీ (తప్పనిసరి) *')}</label>
+    <input id="cp_dob" type="date" max="${ist()}" value="${esc(m.dob||'')}">
+    
+    ${(m.pass || m.hasPass) ? `
+      <label for="oldp">${tr('Current Password / PIN *','ప్రస్తుత పాస్‌వర్డ్ / పిన్ *')}</label>
+      <input id="oldp" type="password" maxlength="64" placeholder="${tr('Enter current password','ప్రస్తుత పాస్‌వర్డ్ నమోదు చేయండి')}">
+    ` : ''}
+    
+    <label for="newp">${tr('New Strong Password *','కొత్త బలమైన పాస్‌వర్డ్ *')}</label>
+    <input id="newp" type="password" maxlength="64" placeholder="${tr('e.g. Khata@2026!','ఉదా. Khata@2026!')}">
+    
+    <label for="confp">${tr('Confirm New Password *','కొత్త పాస్‌వర్డ్ నిర్ధారించండి *')}</label>
+    <input id="confp" type="password" maxlength="64" placeholder="${tr('Re-enter new password','మళ్లీ నమోదు చేయండి')}">
+    
+    <div class="err" id="cpe"></div>
+    <div class="row" style="margin-top:14px">
+      <button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button class="gold grow" id="cp_btn" onclick="saveNewPass('${mid}')">${tr('Save Strong Password ✓','పాస్‌వర్డ్ అప్‌డేట్ చేయండి ✓')}</button>
+    </div>
+  `);
+}
+
+async function saveNewPass(mid){
+  const m=mem(mid);
+  if(!m)return;
+  const dob=($('#cp_dob')?.value||'').trim();
+  const oldp=$('#oldp')?.value.trim() || '';
+  const newp=$('#newp')?.value.trim() || '';
+  const confp=$('#confp')?.value.trim() || '';
+  const err=$('#cpe');
+
+  const dchk=parseValidDobClient(dob);
+  if(!dchk.ok){ if(err) err.textContent=dchk.error; return; }
+  const pwErr=validatePasswordClient(newp, dchk.dob, { name: m.name, te: m.te, phone: m.phone });
+  if(pwErr){ if(err) err.textContent=pwErr; return; }
+  if(newp!==confp){
+    if(err) err.textContent=tr('New passwords do not match','కొత్త పాస్‌వర్డ్‌లు సరిపోలడం లేదు');
+    return;
+  }
+
+  let oldHashForSave = m.pass || '';
+  if (m.pass || m.hasPass) {
+    if (!oldp) {
+      if (err) err.textContent = tr('Enter your current password', 'ప్రస్తుత పాస్‌వర్డ్ నమోదు చేయండి');
+      return;
+    }
+    oldHashForSave = await hashStr(oldp);
+  }
+
+  const btn=$('#cp_btn');
+  if(btn) btn.disabled=true;
+  if (typeof safeFetch === 'function' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    try {
+      const authPart = getApiAuthPayload({ oldPassHash: oldHashForSave });
+      const res = await safeFetch('/api/db', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({
+          action: 'customer_change_password',
+          phone: m.phone,
+          oldPassword: oldp,
+          dob: dchk.dob,
+          newPassword: newp
+        }, authPart))
+      });
+      const out = await safeJson(res);
+      if (!res || !res.ok || !out || !out.ok) {
+        if (btn) btn.disabled = false;
+        if (err) err.textContent = (out && out.error) || tr('Could not update password', 'పాస్‌వర్డ్ అప్‌డేట్ చేయలేకపోయాము');
+        return;
+      }
+      if (out.custToken) setCustomerToken(out.custToken);
+      m.pass = out.passHash || await hashStr(newp);
+      m.hasPass = true;
+      m.dob = out.dob || dchk.dob;
+      m.hasDob = true;
+      m.secVer = out.secVer || ((m.secVer || 1) + 1);
+      if (U.role === 'c' && U.phone === m.phone) setU({ role: 'c', phone: m.phone, secVer: m.secVer });
+      _custAuthHash = m.pass;
+      try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
+      closeM();
+      toast(tr('Strong password & DOB updated ✓ Other devices signed out!', 'బలమైన పాస్‌వర్డ్ అప్‌డేట్ అయింది ✓ ఇతర పరికరాలు లాగౌట్ అయ్యాయి!'));
+      draw();
+      return;
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      if (err) err.textContent = tr('Network error updating password', 'నెట్‌వర్క్ లోపం');
+      return;
+    }
+  }
+
+  m.pass=await hashStr(newp);
+  m.hasPass=true;
+  m.dob=dchk.dob;
+  m.hasDob=true;
+  m.secVer=(m.secVer||1)+1;
+  if(U.role==='c' && U.phone===m.phone){
+    setU({role:'c',phone:m.phone,secVer:m.secVer});
+  }
+  save({ oldPassHash: oldHashForSave, immediate: true });
+  _custAuthHash = m.pass;
+  closeM();
+  toast(tr('Strong password updated!','బలమైన పాస్‌వర్డ్ అప్‌డేట్ అయింది!'));
+}
+
+function toggleCustomerDeviceLock(mid){
+  const m=mem(mid);
+  if(!m)return;
+  if(m.deviceLock){
+    m.deviceLock=false;
+    toast(tr('Trusted device lock turned OFF','పరికర లాక్ ఆఫ్ చేయబడింది'));
+  }else{
+    m.deviceLock=true;
+    m.trustedDevices=[dev];
+    m.secVer=(m.secVer||1)+1;
+    if(U.role==='c' && U.phone===m.phone){
+      setU({role:'c',phone:m.phone,secVer:m.secVer});
+    }
+    toast(tr('Account locked to this device only ✓','ఈ ఖాతా కేవలం ఈ పరికరానికి మాత్రమే లాక్ చేయబడింది ✓'));
+  }
+  save();
+  draw();
+}
+
+function revokeCustomerDevices(mid){
+  const m=mem(mid);
+  if(!m)return;
+  m.trustedDevices=[dev];
+  m.secVer=(m.secVer||1)+1;
+  if(U.role==='c' && U.phone===m.phone){
+    setU({role:'c',phone:m.phone,secVer:m.secVer});
+  }
+  save();
+  toast(tr('Signed out all other devices ✓','అన్ని ఇతర పరికరాలు లాగౌట్ చేయబడ్డాయి ✓'));
+  draw();
+}
+
+function updatePayPreview(val, inst, dueAmt) {
+  const el = $('#payCovNote');
+  if (!el) return;
+  const a = Math.max(0, Number(val) || 0);
+  const d = Math.max(0, Number(dueAmt) || 0);
+  const i = Math.max(1, Number(inst) || 1);
+  if (a <= 0 || a > d) { el.textContent = ''; return; }
+  if (a >= d) {
+    el.innerHTML = `<span style="color:var(--ok);font-weight:700">✓ ${tr('Full Closure! Clears 100% of remaining dues with ₹0 penalty.','పూర్తి క్లోజింగ్! 0% పెనాల్టీతో బకాయి మొత్తం పూర్తవుతుంది.')}</span>`;
+    return;
+  }
+  const cov = (a / i).toFixed(1).replace(/\.0$/, '');
+  const remAfter = Math.max(0, d - a);
+  el.innerHTML = `${tr('Covers approx.','సుమారు')} <b>${cov} ${tr('weekly installment(s)','వారపు వాయిదాలు')}</b> · ${tr('New balance after pay:','తర్వాత మిగిలే బకాయి:')} <b>${inr(remAfter)}</b>`;
+}
+
+/* Pay Now UI & Built-In Custom GangayaPay Direct UPI Gateway */
+function payUI(m){const d=due(m),l=loanOf(m);const h=`<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px"><h3 style="margin:0">${tr('GangayaPay Direct UPI Checkout','GangayaPay UPI చెల్లింపు')}</h3><span class="chip ok">${tr('Fixed Amount · Zero Gateway Fee','స్థిర మొత్తం · జీరో ఫీజు')}</span></div>`;
+if(d<=0)return h+`<p class="mute">${tr('Loan already fully cleared','రుణం ఇప్పటికే పూర్తిగా చెల్లించబడింది')}</p>`;
+const w1=Math.min(l.inst||d,d),w2=Math.min((l.inst||d)*2,d);
+const allowedOpts=[w1];if(w2>w1&&w2<d)allowedOpts.push(w2);if(d>w1&&!allowedOpts.includes(d))allowedOpts.push(d);
+const picked=(window.__fixedPayAmt&&allowedOpts.includes(Number(window.__fixedPayAmt)))?Number(window.__fixedPayAmt):w1;
+const cov0=picked>=d?tr('Full Closure! Clears 100% of remaining dues with ₹0 penalty.','పూర్తి క్లోజింగ్! 0% పెనాల్టీతో బకాయి మొత్తం పూర్తవుతుంది.'):`${tr('Covers','కవర్ అయ్యేది')}: ${(picked/Math.max(1,l.inst)).toFixed(1).replace(/\.0$/,'')} ${tr('weekly installment(s)','వారపు వాయిదాలు')} · ${tr('Balance after pay','తర్వాత బకాయి')}: ${inr(Math.max(0,d-picked))}`;
+return h+`<p class="mute" style="margin:0 0 10px">${tr('Select your authorized fixed payment plan (amount is locked and cannot be edited):','అధికారిక స్థిర వాయిదా ప్లాన్ ఎంచుకోండి (మొత్తాన్ని మార్చడం కుదరదు):')}</p>
+<div class="row" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">
+  <button type="button" class="pill ${picked===w1?'on':''}" onclick="window.__fixedPayAmt=${w1};draw()">1 ${tr('Week','వారం')} · <b>${inr(w1)}</b></button>
+  ${w2>w1&&w2<d?`<button type="button" class="pill ${picked===w2?'on':''}" onclick="window.__fixedPayAmt=${w2};draw()">2 ${tr('Weeks','వారాలు')} · <b>${inr(w2)}</b></button>`:''}
+  ${d>w1?`<button type="button" class="pill ${picked===d?'on':''}" onclick="window.__fixedPayAmt=${d};draw()">${tr('Full Closure','పూర్తి క్లోజింగ్')} · <b>${inr(d)}</b></button>`:''}
+</div>
+<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px 14px">
+  <div>
+    <div class="mute" style="font-size:11px;text-transform:uppercase">${tr('Locked Payable Amount (Non-Editable)','లాక్ చేయబడిన చెల్లింపు మొత్తం')}</div>
+    <div id="pa_locked" class="amt" style="font-size:24px;font-weight:800;color:var(--brass)">${inr(picked)}</div>
+    <div id="payCovNote" class="mute" style="font-size:12px;margin-top:2px">${cov0}</div>
+  </div>
+  <button type="button" class="gold" onclick="openGatewayM('${m.id}',${picked})">${tr('Pay via GangayaPay UPI Gateway','GangayaPay గేట్‌వే తెరవండి')} →</button>
+</div>
+<div class="err" id="pe"></div>`}
+function setA(v){const m=S.members.find(x=>x.phone===U.phone);if(!m)return;const d=due(m),l=loanOf(m),w1=Math.min(l.inst||d,d),w2=Math.min((l.inst||d)*2,d);const a=[w1,w2,d].includes(Number(v))?Number(v):w1;openGatewayM(m.id,a);}
+async function lodge(id){const m=mem(id),u=$('#pu').value.trim(),f=$('#pf').files[0],e=!f?tr('Attach the payment screenshot','చెల్లింపు స్క్రీన్‌షాట్ జోడించండి'):!u?tr('Enter the UTR','UTR నమోదు చేయండి'):chk(m,pay.amt,u);if(e)return $('#pe').textContent=e;
+if(S.proofs.some(p=>p.utr===u))return $('#pe').textContent=tr('This UTR was already submitted','ఈ UTR ఇప్పటికే సమర్పించబడింది');
+let img;try{img=await compressProofImage(f)}catch(x){return $('#pe').textContent=tr('Use a JPG, PNG or WebP image','JPG, PNG లేదా WebP చిత్రం ఉపయోగించండి')}const pfItem={id:uid(),mid:id,amt:pay.amt,utr:u,d:ist(),img,status:'pending'};S.proofs.push(pfItem);syncAndNotifyAdmin('payment_proof',pfItem);pay=null;toast(tr('Submitted for verification','ధృవీకరణకు సమర్పించబడింది'));draw()}
+
+const GATEWAY_APPS = [
+  { id: 'PhonePe', key: 'phonepe', color: '#5f259f', abbr: 'Pe', sub: 'Instant UPI Intent' },
+  { id: 'Google Pay', key: 'gpay', color: '#1a73e8', abbr: 'G', sub: 'Tez / GPay Direct' },
+  { id: 'Paytm', key: 'paytm', color: '#00baf2', abbr: 'Pt', sub: 'Paytm UPI App' },
+  { id: 'BHIM UPI', key: 'bhim', color: '#ff6f00', abbr: 'BH', sub: 'NPCI Official BHIM' },
+  { id: 'Other UPI', key: 'generic', color: '#2b2b2b', abbr: 'UP', sub: 'Amazon / Bank UPI' }
+];
+
+function buildLocalGatewayOrder(m, amt) {
+  const vpa = getUpiId();
+  const vpa2 = (S.settings && S.settings.upiId2) ? String(S.settings.upiId2).trim() : '';
+  const bankInfo = (S.settings && S.settings.bankAcc && S.settings.bankIfsc) ? {
+    bankName: String(S.settings.bankName || '').trim(),
+    bankHolder: String(S.settings.bankHolder || (S.settings.firm || 'Gangaya Finance')).trim(),
+    bankAcc: String(S.settings.bankAcc || '').trim(),
+    bankIfsc: String(S.settings.bankIfsc || '').trim().toUpperCase()
+  } : null;
+  const firm = (S.settings && S.settings.firm) ? S.settings.firm : 'Gangaya Finance';
+  const orderId = 'GPAY-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+  const cleanVpa = String(vpa || '').trim().replace(/[^A-Za-z0-9._@-]/g, '');
+  const pn = encodeURIComponent(String(firm).replace(/[^A-Za-z0-9 ._-]/g, ' ').trim().slice(0, 35) || 'Gangaya Finance');
+  const am = encodeURIComponent(String(amt));
+  const tn = encodeURIComponent('Khata ' + String(m.id || '').toUpperCase());
+  const qs = `pa=${cleanVpa}&pn=${pn}&am=${am}&cu=INR&tn=${tn}`;
+  const manualQs = `pa=${cleanVpa}&pn=${pn}&cu=INR`;
+  return {
+    ok: true,
+    orderId,
+    orderToken: '',
+    amountLocked: true,
+    usesMerchantMc: false,
+    expiresAt: Date.now() + 5 * 60 * 1000,
+    amt,
+    dueRs: due(m),
+    vpa,
+    vpa2,
+    bankInfo,
+    firm,
+    mid: m.id,
+    memberName: nm(m),
+    upiLinks: {
+      generic: `upi://pay?${qs}`,
+      manualQr: `upi://pay?${manualQs}`,
+      phonepe: `phonepe://pay?${manualQs}`,
+      gpay: `upi://pay?${manualQs}`,
+      paytm: `paytmmp://pay?${manualQs}`,
+      bhim: `bhim://upi/pay?${manualQs}`
+    }
+  };
+}
+
+function expireGatewayCheckout(reason) {
+  if (_gwTimer) { clearInterval(_gwTimer); _gwTimer = null; }
+  if (_gwPollTimer) { clearInterval(_gwPollTimer); _gwPollTimer = null; }
+  _gwAppLaunched = false;
+  _gwExpired = true;
+
+  const timerEl = $('#gw_timer');
+  const badgeEl = $('#gw_timer_badge');
+  if (badgeEl) badgeEl.className = 'chip bad';
+  if (timerEl) timerEl.textContent = tr('Timed Out', 'టైమ్ అవుట్');
+
+  // Clear QR completely so an expired scanner cannot be reused
+  const qrBox = $('#gw_qr_box');
+  if (qrBox) {
+    qrBox.innerHTML = '';
+    if (qrBox.style) qrBox.style.display = 'none';
+  }
+  ['#gw_app_section', '#gw_scanner_box'].forEach((sel) => {
+    const node = $(sel);
+    if (node && node.style) node.style.display = 'none';
+  });
+  const lnk = $('#gw_launch_lnk');
+  if (lnk && typeof lnk.removeAttribute === 'function') lnk.removeAttribute('href');
+
+  const timeoutBox = $('#gw_timeout_box');
+  if (timeoutBox) {
+    if (timeoutBox.style) timeoutBox.style.display = 'block';
+    const msgEl = $('#gw_timeout_msg');
+    if (msgEl && reason) msgEl.textContent = reason;
+  }
+}
+
+function startGatewayTimer(expiresAt) {
+  if (_gwTimer) { clearInterval(_gwTimer); _gwTimer = null; }
+  const tick = () => {
+    if (_gwAwaitingAdmin) {
+      clearInterval(_gwTimer);
+      _gwTimer = null;
+      return;
+    }
+    const el = $('#gw_timer');
+    if (!el) {
+      clearInterval(_gwTimer);
+      _gwTimer = null;
+      if (_gwPollTimer) { clearInterval(_gwPollTimer); _gwPollTimer = null; }
+      return;
+    }
+    const rem = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
+    const mm = String(Math.floor(rem / 60)).padStart(2, '0');
+    const ss = String(rem % 60).padStart(2, '0');
+    if (rem > 0) {
+      el.textContent = `${mm}:${ss}`;
+    } else {
+      expireGatewayCheckout();
+    }
+  };
+  tick();
+  if (Date.now() < expiresAt && !_gwAwaitingAdmin) {
+    _gwTimer = setInterval(tick, 1000);
+  }
+}
+
+async function checkGatewayStatus(orderId, opts) {
+  if (!_nativeFetch && typeof fetch !== 'function') return;
+  const o = opts || {};
+  const ord = _gwOrder || {};
+  const targetOrderId = ord.orderId || orderId;
+  if (!targetOrderId) return;
+  if (_gwExpired || (!_gwAwaitingAdmin && ord.expiresAt && Date.now() >= Number(ord.expiresAt))) {
+    expireGatewayCheckout();
+    toast(tr('Payment session timed out — please refresh for a new scanner', 'సెషన్ టైమ్ అవుట్ అయింది — కొత్త స్కానర్ కోసం రిఫ్రెష్ చేయండి'));
+    return;
+  }
+  const statusEl = $('#gw_live_status');
+  if (o.manual && statusEl) {
+    statusEl.style.color = 'var(--mute)';
+    statusEl.textContent = tr('Verifying genuine bank/PSP payment settlement with Gateway...', 'బ్యాంకు / PSP గేట్‌వే నుండి నిజమైన చెల్లింపు స్టేటస్ తనిఖీ చేస్తోంది...');
+  }
+  try {
+    const auth = getApiAuthPayload();
+    const res = await safeFetch('/api/payment-gateway', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({
+        action: 'check_status',
+        orderId: targetOrderId,
+        orderToken: ord.orderToken || '',
+        mid: ord.mid || '',
+        gatewayApp: _gwSelectedApp || 'UPI App'
+      }, auth))
+    });
+    const out = await res.json();
+    if (out && out.ok && out.settled === true) {
+      const amtOk = Number(out.amt) > 0 && (!ord.amt || Number(out.amt) === Number(ord.amt));
+      const orderOk = String(out.orderId || '') === String(targetOrderId);
+      const rcptId = String(out.receiptId || out.submissionReceiptNo || '').trim();
+      const sealOk = _isTestMode || Boolean(out.settlementSeal);
+      if (!amtOk || !orderOk || !rcptId || !sealOk) {
+        if (statusEl) {
+          statusEl.style.color = 'var(--bad)';
+          statusEl.textContent = tr('Gateway response integrity check failed. No receipt issued.', 'గేట్‌వే నిర్ధారణ భద్రతా తనిఖీ విఫలమైంది. రసీదు జారీ కాలేదు.');
+        }
+        return;
+      }
+      await loadServerDB(true);
+      if (!_isTestMode) {
+        const ledgerConfirmed = (S.rcpts || []).some(r => r && (r.id === rcptId || r.gatewayOrderId === targetOrderId) && Number(r.amt) === Number(out.amt)) ||
+          (S.txns || []).some(t => t && t.type === 'pay' && (t.rcpt === rcptId || t.gatewayOrderId === targetOrderId) && Number(t.amt) === Number(out.amt));
+        if (!ledgerConfirmed) {
+          if (statusEl) {
+            statusEl.style.color = 'var(--bad)';
+            statusEl.textContent = tr('Security alert: settlement not confirmed in live server ledger.', 'భద్రతా హెచ్చరిక: లైవ్ సర్వర్ లెడ్జర్‌లో చెల్లింపు నిర్ధారణ కనబడలేదు.');
+          }
+          toast(tr('Unverified response blocked by ledger security check', 'అనుమానాస్పద నిర్ధారణ నిరోధించబడింది'));
+          return;
+        }
+      }
+      if (_gwPollTimer) { clearInterval(_gwPollTimer); _gwPollTimer = null; }
+      if (_gwTimer) { clearInterval(_gwTimer); _gwTimer = null; }
+      _gwAwaitingAdmin = false;
+      const verifiedRes = Object.freeze(Object.assign({}, out, { [_GW_VERIFIED_SYM]: true }));
+      _lastGwSuccess = verifiedRes;
+      chime();
+      renderGatewaySuccessModal(verifiedRes);
+      draw();
+      return;
+    }
+    if (out && out.expired) {
+      _gwAwaitingAdmin = false;
+      expireGatewayCheckout(out.error);
+      toast(tr('Payment session timed out — please refresh for a new scanner', 'సెషన్ టైమ్ అవుట్ అయింది — కొత్త స్కానర్ కోసం రిఫ్రెష్ చేయండి'));
+      return;
+    }
+    if (out && out.awaitingAdminConfirm) {
+      _gwAwaitingAdmin = true;
+      _gwAppLaunched = true;
+      if (_gwTimer) { clearInterval(_gwTimer); _gwTimer = null; }
+      const badgeEl = $('#gw_timer_badge');
+      const timerEl = $('#gw_timer');
+      if (badgeEl) badgeEl.className = 'chip warn';
+      if (timerEl) timerEl.textContent = tr('Awaiting Admin Bank Check', 'అడ్మిన్ తనిఖీలో ఉంది');
+      if (statusEl) {
+        statusEl.style.color = 'var(--warn)';
+        statusEl.textContent = tr('Admin notified! Checking every 4s for your Bank SMS confirmation — green Verified Receipt will open automatically.', 'అడ్మిన్‌కు తెలియజేయబడింది! బ్యాంకు నిర్ధారణ జరిగిన వెంటనే ఈ స్క్రీన్ ఆటోమేటిక్‌గా ఆకుపచ్చ రసీదుగా మారుతుంది.');
+      }
+      return;
+    }
+    if (out && out.failed) {
+      _gwAwaitingAdmin = false;
+      if (_gwPollTimer) { clearInterval(_gwPollTimer); _gwPollTimer = null; }
+      if (statusEl) {
+        statusEl.style.color = 'var(--bad)';
+        statusEl.textContent = out.error || tr('Payment Failed / Declined by Bank. No amount credited. Please retry.', 'చెల్లింపు బ్యాంకు ద్వారా తిరస్కరించబడింది / విఫలమైంది. దయచేసి మళ్లీ ప్రయత్నించండి.');
+      }
+      toast(tr('Payment failed / not confirmed by bank', 'చెల్లింపు బ్యాంకు ద్వారా నిర్ధారించబడలేదు'));
+      return;
+    }
+    if (o.manual && statusEl) {
+      statusEl.style.color = 'var(--mute)';
+      statusEl.textContent = out && out.pspConfigured
+        ? tr('Still awaiting confirmed bank settlement (PENDING). Checking every 4s...', 'బ్యాంకు నిర్ధారణ కోసం వేచి ఉంది (PENDING). ప్రతి 4 సెకన్లకు తనిఖీ చేస్తుంది...')
+        : tr('Completed payment in your UPI app? Tap "I Completed Payment · Notify Admin to Confirm" above so Admin confirms SMS and unlocks your receipt.', 'మీరు UPI యాప్‌లో చెల్లించారా? పైన ఉన్న "I Completed Payment · Notify Admin" బటన్ నొక్కండి.');
+    }
+  } catch (e) {}
+}
+
+async function requestGatewayAdminConfirm(orderId) {
+  const ord = _gwOrder || {};
+  const targetOrderId = ord.orderId || orderId;
+  if (!targetOrderId) return;
+  if (_gwExpired || (ord.expiresAt && !_gwAwaitingAdmin && Date.now() >= Number(ord.expiresAt))) {
+    expireGatewayCheckout();
+    return toast(tr('Payment session timed out — refresh for a new scanner', 'సెషన్ టైమ్ అవుట్ అయింది — రిఫ్రెష్ చేయండి'));
+  }
+  const btn = $('#gw_notify_paid_btn');
+  const statusEl = $('#gw_live_status');
+  if (btn) { btn.disabled = true; btn.textContent = tr('Notifying Admin for Bank Check...', 'అడ్మిన్‌కు సమాచారం పంపుతోంది...'); }
+  if (_nativeFetch || typeof fetch === 'function') {
+    try {
+      const auth = getApiAuthPayload();
+      const res = await safeFetch('/api/payment-gateway', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(Object.assign({
+          action: 'request_admin_confirm',
+          orderId: targetOrderId,
+          orderToken: ord.orderToken || '',
+          mid: ord.mid || '',
+          gatewayApp: _gwSelectedApp || 'UPI App'
+        }, auth))
+      });
+      const out = res ? await res.json().catch(() => null) : null;
+      if (out && out.expired) {
+        expireGatewayCheckout(out.error);
+        return toast(out.error || tr('Session expired', 'సెషన్ గడువు ముగిసింది'));
+      }
+      if (!res || !res.ok || !out || !out.ok) {
+        if (btn) { btn.disabled = false; btn.textContent = tr('I Completed Payment · Notify Admin to Confirm ✓', 'నేను చెల్లించాను · అడ్మిన్ నిర్ధారణ కోరు ✓'); }
+        return toast((out && out.error) || tr('Could not send confirmation alert. Retry.', 'పంపలేకపోయాము. మళ్లీ ప్రయత్నించండి.'));
+      }
+      if (out.settled) {
+        return checkGatewayStatus(targetOrderId, { manual: true });
+      }
+      _gwAwaitingAdmin = true;
+      _gwAppLaunched = true;
+      if (_gwTimer) { clearInterval(_gwTimer); _gwTimer = null; }
+      const badgeEl = $('#gw_timer_badge');
+      const timerEl = $('#gw_timer');
+      if (badgeEl) badgeEl.className = 'chip warn';
+      if (timerEl) timerEl.textContent = tr('Awaiting Admin', 'అడ్మిన్ తనిఖీలో ఉంది');
+      if (btn) btn.textContent = tr('Admin Notified ✓ · Checking Every 4s...', 'అడ్మిన్‌కు పంపబడింది ✓ · 4 సెకన్లకు చెక్ అవుతోంది...');
+      if (statusEl) {
+        statusEl.style.color = 'var(--warn)';
+        statusEl.textContent = tr('Notification sent to Admin! Once Admin verifies receipt in Super.money / Bank SMS, this screen will issue your receipt automatically.', 'అడ్మిన్‌కు సమాచారం వెళ్లింది! అడ్మిన్ బ్యాంకు SMS నిర్ధారించిన వెంటనే మీ రసీదు ఆటోమేటిక్‌గా వస్తుంది.');
+      }
+      toast(tr('Admin notified! Waiting for Bank confirmation ✓', 'అడ్మిన్‌కు తెలియజేయబడింది! బ్యాంకు నిర్ధారణ కోసం వేచి ఉంది ✓'));
+    } catch (e) {
+      if (btn) { btn.disabled = false; btn.textContent = tr('I Completed Payment · Notify Admin to Confirm ✓', 'నేను చెల్లించాను · అడ్మిన్ నిర్ధారణ కోరు ✓'); }
+      toast(tr('Network error — please retry.', 'నెట్‌వర్క్ లోపం — మళ్లీ ప్రయత్నించండి.'));
+    }
+  }
+}
+
+async function confirmGatewayOrderAdmin(orderId, pfId) {
+  if (!isStaff() || U.role !== 'a') return toast(tr('Admin permission required', 'అడ్మిన్ అనుమతి అవసరం'));
+  if (!orderId) return;
+  try {
+    const res = await safeFetch('/api/payment-gateway', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'admin_confirm_order', orderId }, getApiAuthPayload()))
+    });
+    const out = res ? await res.json().catch(() => null) : null;
+    if (!res || !res.ok || !out || !out.ok) {
+      return toast((out && out.error) || tr('Failed to confirm payment', 'నిర్ధారణ విఫలమైంది'));
+    }
+    await loadServerDB(true);
+    chime();
+    toast(tr(`Confirmed ${inr(out.amt)} & Issued Receipt #${out.receiptId} ✓`, `${inr(out.amt)} నిర్ధారించబడి రసీదు #${out.receiptId} జారీ అయింది ✓`));
+    draw();
+  } catch (e) {
+    toast(tr('Network error confirming payment', 'నెట్‌వర్క్ లోపం'));
+  }
+}
+
+async function rejectGatewayOrderAdmin(orderId, pfId) {
+  if (!isStaff() || U.role !== 'a') return toast(tr('Admin permission required', 'అడ్మిన్ అనుమతి అవసరం'));
+  const r = (typeof prompt === 'function' ? prompt(tr('Reason payment was declined/not received in bank:', 'బ్యాంకులో చెల్లింపు రాలేదని కారణం నమోదు చేయండి:'), 'Not received in bank statement') : 'Not received in bank statement') || '';
+  if (!r.trim()) return;
+  try {
+    const res = await safeFetch('/api/payment-gateway', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'admin_reject_order', orderId, reason: r.trim() }, getApiAuthPayload()))
+    });
+    const out = res ? await res.json().catch(() => null) : null;
+    if (!res || !res.ok || !out || !out.ok) return toast((out && out.error) || tr('Decline failed', 'విఫలమైంది'));
+    await loadServerDB(true);
+    toast(tr('Order declined & borrower notified', 'ఆర్డర్ తిరస్కరించబడింది'));
+    draw();
+  } catch (e) {
+    toast(tr('Network error', 'నెట్‌వర్క్ లోపం'));
+  }
+}
+
+function startGatewayStatusPoller(orderId) {
+  if (typeof window === 'undefined' || (!_nativeFetch && typeof fetch !== 'function')) return;
+  if (_gwPollTimer) clearInterval(_gwPollTimer);
+  _gwPollTimer = setInterval(() => {
+    if (!$('#gw_timer') || _gwExpired) {
+      clearInterval(_gwPollTimer);
+      _gwPollTimer = null;
+      return;
+    }
+    if (_gwAppLaunched) checkGatewayStatus(orderId, { silent: true });
+  }, 4000);
+  if (!_gwFocusBound) {
+    _gwFocusBound = true;
+    const onReturnFromApp = () => {
+      const ord = _gwOrder;
+      if (_gwAppLaunched && ord && !_gwExpired && ord.orderId && $('#gw_timer')) {
+        checkGatewayStatus(ord.orderId, { silent: true });
+      }
+    };
+    window.addEventListener('focus', onReturnFromApp);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') onReturnFromApp();
+      });
+    }
+  }
+}
+
+async function openGatewayM(mid, amtVal) {
+  const m = (U.role === 'c') ? S.members.find(x => x.phone === U.phone) : (mem(mid) || S.members.find(x => x.phone === U.phone));
+  if (!m) return toast(tr('Member not found', 'సభ్యుడు కనుగొనబడలేదు'));
+  const d = due(m);
+  if (d <= 0) return toast(tr('Loan balance is already Rs. 0', 'రుణ బకాయి ఇప్పటికే ₹0 ఉంది'));
+  const l = loanOf(m);
+  const w1 = Math.min(l.inst || d, d), w2 = Math.min((l.inst || d) * 2, d);
+  const fixedList = [...new Set([w1, w2, d].filter(x => x > 0))];
+  const reqAmt = fixedList.includes(Number(amtVal)) ? Number(amtVal) : w1;
+  const err = chk(m, reqAmt);
+  if (err) return toast(err);
+
+  let order = buildLocalGatewayOrder(m, reqAmt);
+  if (_nativeFetch || typeof fetch === 'function') {
+    try {
+      const auth = getApiAuthPayload();
+      const res = await safeFetch('/api/payment-gateway', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(Object.assign({ action: 'create_order', mid: m.id, amt: reqAmt }, auth))
+      });
+      if (res) {
+        const srv = await res.json().catch(() => null);
+        if (!res.ok) {
+          if (!_isTestMode) {
+            return toast((srv && srv.error) || tr('Unable to start secure payment order. Please re-login.', 'సురక్షిత చెల్లింపు ఆర్డర్ ప్రారంభించలేకపోయాము. దయచేసి మళ్లీ లాగిన్ అవ్వండి.'));
+          }
+        } else if (srv && srv.ok && srv.orderId) {
+          order = srv;
+        }
+      }
+    } catch (e) {
+      if (!_isTestMode && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+        return toast(tr('Gateway network error — please retry.', 'నెట్‌వర్క్ లోపం — దయచేసి మళ్లీ ప్రయత్నించండి.'));
+      }
+    }
+  }
+
+  _gwExpired = false;
+  _gwAwaitingAdmin = false;
+  _gwAppLaunched = false;
+  _gwSelectedApp = _gwSelectedApp || 'PhonePe';
+  _gwOrder = Object.freeze(Object.assign({}, order, { upiLinks: Object.freeze(Object.assign({}, order.upiLinks || {})) }));
+
+  const defaultMode = order.usesMerchantMc ? 'prefill' : 'manual';
+  const defaultQrUri = defaultMode === 'manual' ? ((order.upiLinks && order.upiLinks.manualQr) || order.upiLinks.generic) : order.upiLinks.generic;
+  const qrSvg = buildQrSvg(defaultQrUri, 175);
+  const hasBankFallback = Boolean(order.vpa2 || (order.bankInfo && order.bankInfo.bankAcc));
+  const appTilesHtml = GATEWAY_APPS.map(app => {
+    const uri = order.upiLinks[app.key] || order.upiLinks.generic;
+    const isSel = _gwSelectedApp === app.id;
+    return `<button type="button" data-gw-app="${app.id}" onclick="selectGatewayApp('${app.id}','${esc(uri)}')" style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;border:1.5px solid ${isSel ? 'var(--brass)' : 'var(--line)'};background:${isSel ? 'rgba(229,9,20,0.10)' : 'var(--well)'};text-align:left;cursor:pointer;width:100%">
+      <span style="width:32px;height:32px;border-radius:7px;background:${app.color};color:#FFF;display:inline-flex;align-items:center;justify-content:center;font-weight:900;font-size:13px;flex-shrink:0">${app.abbr}</span>
+      <span style="flex:1;min-width:0"><b style="display:block;font-size:13px;color:var(--ink)">${esc(app.id)}</b><small class="mute" style="font-size:11px">${app.sub}</small></span>
+      <span style="font-size:11px;font-weight:700;color:${isSel ? 'var(--brass)' : 'var(--mute)'}">${isSel ? '✓' : '›'}</span>
+    </button>`;
+  }).join('');
+
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="chip ok">GANGAYAPAY · ${tr('LOCKED CHECKOUT','లాక్ చేయబడిన చెల్లింపు')}</span>
+        <span id="gw_timer_badge" class="chip warn">${tr('Expires','గడువు')}: <b id="gw_timer" style="margin-left:4px">05:00</b></span>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:10px;margin-top:10px">
+        <div>
+          <h3 style="margin:0">${esc(order.firm)} Checkout</h3>
+          <div class="mute" style="font-size:12px">${esc(nm(m))} · Khata #${esc(m.id.toUpperCase())} · Order <code>${esc(order.orderId)}</code></div>
+        </div>
+        <div style="text-align:right">
+          <div class="mute" style="font-size:10.5px;text-transform:uppercase">${tr('Fixed Amount (Locked)','స్థిర మొత్తం (మార్చలేరు)')}</div>
+          <div id="gw_locked_amt" data-locked-amt="${reqAmt}" class="amt" style="font-size:28px;color:var(--brass);font-weight:800">${inr(reqAmt)}</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="gw_timeout_box" style="display:none;background:rgba(229,9,20,0.08);border:1.5px solid var(--bad);border-radius:10px;padding:18px;text-align:center;margin-bottom:12px">
+      <span class="chip bad">${tr('TIMED OUT · QR VANISHED','టైమ్ అవుట్ · QR తొలగించబడింది')}</span>
+      <h3 style="margin:10px 0 6px;color:var(--bad)">${tr('Payment Session Timed Out','చెల్లింపు సెషన్ టైమ్ అవుట్ అయింది')}</h3>
+      <p id="gw_timeout_msg" class="mute" style="font-size:13px;line-height:1.5;margin:0 0 14px">${tr('This 5-minute QR scanner has expired and vanished for payment safety. Please refresh to generate a new QR scanner and start a new payment.','ఈ 5 నిమిషాల QR స్కానర్ గడువు ముగిసి భద్రత కోసం తొలగించబడింది. దయచేసి కొత్త QR స్కానర్ మరియు కొత్త చెల్లింపును ప్రారంభించడానికి రిఫ్రెష్ చేయండి.')}</p>
+      <button type="button" id="gw_refresh_btn" class="gold" onclick="openGatewayM('${esc(m.id)}',${reqAmt})">⟳ ${tr('Refresh for New QR Scanner & New Payment','కొత్త QR స్కానర్ & కొత్త చెల్లింపు కోసం రిఫ్రెష్ చేయండి')}</button>
+    </div>
+
+    <div id="gw_app_section" style="margin-bottom:10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+        <span style="font-size:12px;font-weight:700">${tr('1. Tap Your UPI App or Switch Pay Mode','1. UPI యాప్ ఎంచుకోండి లేదా బ్యాంకు పరిమితి వస్తే మోడ్ మార్చండి')}</span>
+        <div id="gw_mode_bar" class="pills" style="margin:0">
+          <button type="button" data-gw-mode="manual" class="pill ${defaultMode === 'manual' ? 'on' : ''}" onclick="switchGatewayQrMode('manual')">${tr('No-Limit Scan QR','పరిమితి లేని QR')}</button>
+          <button type="button" data-gw-mode="prefill" class="pill ${defaultMode === 'prefill' ? 'on' : ''}" onclick="switchGatewayQrMode('prefill')">${tr('Exact Amt QR','ఖచ్చిత మొత్తం QR')}</button>
+          ${hasBankFallback ? `<button type="button" data-gw-mode="bank" class="pill" onclick="switchGatewayQrMode('bank')">${tr('Backup / Bank IMPS','బ్యాకప్ / బ్యాంకు')}</button>` : ''}
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px">${appTilesHtml}</div>
+    </div>
+
+    <div id="gw_bank_box" style="display:none;background:var(--well);border:1px solid var(--brass);border-radius:8px;padding:12px;margin-bottom:12px;font-size:12.5px">
+      ${order.vpa2 ? `<div style="margin-bottom:8px"><b>${tr('Backup Merchant UPI ID','ప్రత్యామ్నాయ UPI ID')}:</b> <code>${esc(order.vpa2)}</code> <button type="button" class="ghost" style="padding:3px 8px;font-size:11px" onclick="copyTextSafe('${esc(order.vpa2)}',tr('Backup UPI Copied!','బ్యాకప్ UPI కాపీ అయింది!'))">${tr('Copy','కాపీ')}</button></div>` : ''}
+      ${order.bankInfo ? `<div style="display:grid;gap:4px">
+        <div><b>${tr('Bank Transfer (Zero UPI Limit — IMPS / NEFT)','బ్యాంకు ట్రాన్స్‌ఫర్ (UPI పరిమితి లేదు — IMPS/NEFT)')}:</b></div>
+        <div>${tr('Bank','బ్యాంకు')}: <b>${esc(order.bankInfo.bankName || '-')}</b> · ${tr('Holder','పేరు')}: <b>${esc(order.bankInfo.bankHolder)}</b></div>
+        <div>${tr('A/C No','ఖాతా నం.')}: <code>${esc(order.bankInfo.bankAcc)}</code> <button type="button" class="ghost" style="padding:2px 8px;font-size:11px" onclick="copyTextSafe('${esc(order.bankInfo.bankAcc)}',tr('Account No Copied!','ఖాతా నంబర్ కాపీ అయింది!'))">${tr('Copy','కాపీ')}</button> · ${tr('IFSC','IFSC')}: <code>${esc(order.bankInfo.bankIfsc)}</code> <button type="button" class="ghost" style="padding:2px 8px;font-size:11px" onclick="copyTextSafe('${esc(order.bankInfo.bankIfsc)}',tr('IFSC Copied!','IFSC కాపీ అయింది!'))">${tr('Copy','కాపీ')}</button></div>
+        <div class="mute" style="font-size:11.5px">${tr('Transfer exact amount','ఖచ్చితమైన మొత్తం పంపండి')}: <b style="color:var(--brass)">${inr(reqAmt)}</b></div>
+      </div>` : ''}
+    </div>
+
+    <div id="gw_scanner_box" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:center;background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px">
+      <div id="gw_qr_box" style="text-align:center">${qrSvg || `<img src="https://api.qrserver.com/v1/create-qr-code/?size=170x170&data=${encodeURIComponent(order.upiLinks.manualQr || order.upiLinks.generic)}" width="170" height="170" alt="GangayaPay UPI QR">`}</div>
+      <div style="display:grid;gap:8px;font-size:12.5px">
+        <div><b>${tr('Merchant UPI ID','వ్యాపార UPI ID')}:</b><br><code>${esc(order.vpa)}</code></div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <a id="gw_launch_lnk" class="btn gold" href="${esc(order.upiLinks.phonepe || order.upiLinks.manualQr || order.upiLinks.generic)}" style="flex:1;min-width:120px;text-align:center">${tr('Launch UPI App','యాప్ తెరువు')} →</a>
+          <button type="button" id="gw_copy_vpa_btn" class="ghost" onclick="copyTextSafe('${esc(order.vpa)}',tr('UPI ID Copied!','UPI ID కాపీ అయింది!'))">${tr('Copy VPA','కాపీ VPA')}</button>
+          <button type="button" id="gw_copy_amt_btn" class="ghost" onclick="copyTextSafe('${esc(String(Math.round(Number(order.amt || 0))))}',tr('Exact Amount Copied!','సరియైన మొత్తం కాపీ అయింది!'))">${tr('Copy ₹','మొత్తం కాపీ')}</button>
+        </div>
+        <button type="button" id="gw_notify_paid_btn" class="gold" onclick="requestGatewayAdminConfirm('${esc(order.orderId)}')" style="font-size:12.5px;padding:9px 10px">✓ ${tr('I Completed Payment · Notify Admin to Confirm','నేను చెల్లించాను · అడ్మిన్ నిర్ధారణ కోరు')}</button>
+        <button type="button" id="gw_verify_btn" class="ghost" onclick="checkGatewayStatus('${esc(order.orderId)}',{manual:true})" style="font-size:12px;padding:7px 10px">⟳ ${tr('Check Live Payment Status','లైవ్ చెల్లింపు స్టేటస్ చూడు')}</button>
+        <div id="gw_live_status" class="mute" style="font-size:11.5px;line-height:1.45">${tr('Scan this clean No-Limit VPA QR (zero bank intent cap) & enter exact amount, or tap "Exact Amt QR" / "Copy VPA", then tap "I Completed Payment".','బ్యాంక్ లిమిట్ లేకుండా ఈ QR స్కాన్ చేసి ఖచ్చితమైన మొత్తం వేయండి, లేదా "Copy VPA" తో చెల్లించి పైన ఉన్న బటన్ నొక్కండి.')}</div>
+      </div>
+    </div>
+
+    <div class="row" style="margin-top:12px">
+      <button type="button" class="ghost grow" onclick="closeM()">${tr('Close Checkout','చెక్‌అవుట్ మూసివేయి')}</button>
+    </div>
+  `);
+  window._gwQrMode = order.usesMerchantMc ? 'prefill' : 'manual';
+  switchGatewayQrMode(window._gwQrMode, { silent: true });
+  const launchEl = $('#gw_launch_lnk');
+  if (launchEl && typeof launchEl.addEventListener === 'function') {
+    launchEl.addEventListener('click', () => {
+      if (!_gwExpired) _gwAppLaunched = true;
+    });
+  }
+  startGatewayTimer(order.expiresAt);
+  startGatewayStatusPoller(order.orderId);
+}
+
+function switchGatewayQrMode(mode, opts) {
+  if (_gwExpired || !_gwOrder) return;
+  const silent = Boolean(opts && opts.silent);
+  window._gwQrMode = mode || 'manual';
+  document.querySelectorAll('[data-gw-mode]').forEach((b) => {
+    b.className = b.dataset.gwMode === mode ? 'pill on' : 'pill';
+  });
+  const qrBox = $('#gw_qr_box');
+  const bankBox = $('#gw_bank_box');
+  if (mode === 'bank') {
+    if (bankBox && bankBox.style) bankBox.style.display = 'block';
+    return;
+  }
+  if (bankBox && bankBox.style) bankBox.style.display = 'none';
+  const links = _gwOrder.upiLinks || {};
+  const uri = mode === 'manual' ? (links.manualQr || links.generic) : links.generic;
+  if (qrBox && uri) {
+    const svg = buildQrSvg(uri, 175);
+    qrBox.innerHTML = svg || `<img src="https://api.qrserver.com/v1/create-qr-code/?size=170x170&data=${encodeURIComponent(uri)}" width="170" height="170" alt="GangayaPay UPI QR">`;
+  }
+  const lnk = $('#gw_launch_lnk');
+  if (lnk && uri) {
+    const curHref = (typeof lnk.getAttribute === 'function' ? lnk.getAttribute('href') : lnk.href) || '';
+    const scheme = curHref.includes('://') ? curHref.split('?')[0] : '';
+    const uriQs = String(uri).split('?')[1] || '';
+    if (typeof lnk.setAttribute === 'function') lnk.setAttribute('href', (scheme && uriQs) ? `${scheme}?${uriQs}` : uri);
+  }
+  if (!silent && mode === 'manual') {
+    toast(tr(`No-Limit Scan QR active: Enter exact ${inr(_gwOrder.amt)} in your UPI app (bypasses bank P2P caps)`, `UPI యాప్‌లో ఖచ్చితంగా ${inr(_gwOrder.amt)} నమోదు చేసి చెల్లించండి`));
+  }
+}
+
+function selectGatewayApp(appName, deepUri) {
+  if (_gwExpired) return;
+  _gwSelectedApp = appName;
+  document.querySelectorAll('[data-gw-app]').forEach((btn) => {
+    const active = btn.dataset.gwApp === appName;
+    btn.style.borderColor = active ? 'var(--brass)' : 'var(--line)';
+    btn.style.background = active ? 'rgba(229,9,20,0.10)' : 'var(--well)';
+  });
+  let finalUri = deepUri;
+  const activeMode = window._gwQrMode || (_gwOrder && !_gwOrder.usesMerchantMc ? 'manual' : 'prefill');
+  if (activeMode === 'manual' && deepUri && _gwOrder && _gwOrder.upiLinks && _gwOrder.upiLinks.manualQr) {
+    const schemePrefix = String(deepUri).split('?')[0];
+    const manualQs = String(_gwOrder.upiLinks.manualQr).split('?')[1] || '';
+    if (schemePrefix && manualQs) finalUri = `${schemePrefix}?${manualQs}`;
+  }
+  const lnk = $('#gw_launch_lnk');
+  if (lnk && finalUri) {
+    lnk.setAttribute('href', finalUri);
+    lnk.textContent = `${tr('Pay with','యాప్‌తో చెల్లించు')} ${appName} →`;
+  }
+  toast(`${tr('Selected UPI App','ఎంచుకున్న యాప్')}: ${appName}`);
+}
+
+function renderGatewaySuccessModal(res) {
+  const r = res || _lastGwSuccess;
+  if (!r || (!r[_GW_VERIFIED_SYM] && !_isTestMode)) return;
+  openM(`
+    <div style="text-align:center;padding:8px 0 12px;border-bottom:2px solid var(--ok)">
+      <div style="width:58px;height:58px;border-radius:50%;background:rgba(70,211,105,0.16);border:2px solid var(--ok);color:var(--ok);font-size:30px;font-weight:900;display:inline-flex;align-items:center;justify-content:center;margin-bottom:8px">✓</div>
+      <div style="font-size:11px;font-weight:800;letter-spacing:1.2px;color:var(--ok);text-transform:uppercase">${tr('PAYMENT VERIFIED & CREDITED','చెల్లింపు ధృవీకరించబడింది & జమ అయింది')}</div>
+      <h2 style="margin:4px 0">${inr(r.amt)} ${tr('Settled Successfully','విజయవంతంగా పూర్తయింది')}</h2>
+      <span class="chip ok">#${esc(r.submissionReceiptNo)}</span>
+    </div>
+    <div style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px;margin:14px 0;font-size:13px">
+      ${[
+        [tr('Official Receipt No.','అధికారిక రసీదు నం.'), r.submissionReceiptNo],
+        [tr('Gateway Order ID','ఆర్డర్ ఐడీ'), r.orderId],
+        [tr('UPI App Selected','UPI యాప్'), r.gatewayApp],
+        [tr('Settlement Verification','చెల్లింపు నిర్ధారణ'), r.utr ? `${tr('Verified Ref','నిర్ధారిత రిఫరెన్స్')}: ${r.utr}` : tr('Verified Bank/PSP Settlement ✓','బ్యాంకు / PSP ద్వారా నిర్ధారించబడింది ✓')],
+        [tr('Paid To Merchant VPA','చెల్లించిన UPI ID'), r.vpa],
+        [tr('Borrower Name & Phone','పేరు & ఫోన్'), `${r.memberName || '-'} · ${r.phone || '-'}`],
+        [tr('Balance After Payment','చెల్లింపు తర్వాత బకాయి'), inr(r.estimatedDueAfter || 0)],
+        [tr('Admin Notification','అడ్మిన్ నిర్ధారణ'), tr('Official Receipt Synced with Admin Ledger ✓','అడ్మిన్ లెడ్జర్‌తో రసీదు సింక్ అయింది ✓')]
+      ].map(x => `<div class="item"><span class="mute">${esc(x[0])}</span><b>${esc(x[1])}</b></div>`).join('')}
+    </div>
+    <div class="row">
+      <button type="button" class="ghost" onclick="printGatewayReceipt()">${tr('Download / Print Receipt (PDF)','రసీదు ప్రింట్ / PDF')}</button>
+      <button type="button" class="gold grow" onclick="closeM()">${tr('Done · Back to My Khata ✓','పూర్తయింది · నా ఖాతాకు వెళ్లు ✓')}</button>
+    </div>
+  `);
+}
+
+function printGatewayReceipt() {
+  const r = _lastGwSuccess;
+  if (!r || (!r[_GW_VERIFIED_SYM] && !_isTestMode)) return toast(tr('No verified gateway receipt', 'ధృవీకరించబడిన గేట్‌వే రసీదు లేదు'));
+  const html = `
+    <div style="border:2px solid #16a34a;border-radius:8px;padding:22px;max-width:620px;margin:0 auto;background:#FFF;color:#111">
+      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #E50914;padding-bottom:10px">
+        <div><b style="font-size:20px;color:#E50914">GANGAYAPAY</b><div style="font-size:11px;color:#555">${esc(r.firm || 'Gangaya Finance')} · Direct Merchant Receipt</div></div>
+        <div style="text-align:right"><b style="color:#16a34a">VERIFIED ✓</b><div style="font-size:12px">#${esc(r.submissionReceiptNo)}</div></div>
+      </div>
+      <div style="margin:14px 0;font-size:13.5px;display:grid;gap:6px">
+        <div><b>Borrower:</b> ${esc(r.memberName)} (${esc(r.phone)})</div>
+        <div><b>Amount Paid:</b> ${inr(r.amt)} via ${esc(r.gatewayApp)}</div>
+        <div><b>Gateway Order ID:</b> ${esc(r.orderId)}</div>
+        ${r.utr ? `<div><b>Bank Reference:</b> ${esc(r.utr)}</div>` : ''}
+        <div><b>Merchant UPI VPA:</b> ${esc(r.vpa)}</div>
+        <div><b>Date (IST):</b> ${esc(r.d)}</div>
+        <div><b>Admin Ledger Sync:</b> Verified & Credited to Live Ledger ✓</div>
+      </div>
+    </div>`;
+  printDocument(html, `GangayaPay-${r.submissionReceiptNo}`);
+}
+
+loadServerDB(false);
+setInterval(()=>{if(typeof fetch==='function'&&typeof document!=='undefined'&&!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c'))loadServerDB(false);},30000);
+if(typeof document!=='undefined'&&document.addEventListener){document.addEventListener('visibilitychange',()=>{if(!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c'))loadServerDB(false);});}
+
+// Seal only explicit safe UI handlers onto global namespace; keep S, U, setU, tab, _staffToken completely private
+const _uiExports = {
+  $, esc, tr, inr, getUpiId,
+  acceptCookieConsent, addCustomField, addMM, addVM, adjustPayBoost, appP, appeal,
+  applyBroadcastTemplate, applyFromHomeCalc, applyL, approveApplicationLocal, approvePNote,
+  apv, apvM, archM, askExistingApplicants, autoCalcPNoteWeekly, blockPhonePrompt,
+  bugR, bugReopen, bugS, bulkSendReminders, cLogin, calcAppPreview, calcNewLoanPreview,
+  calcRepayPreview, cancelReq, checkAdminIpGate, checkCustomerPhone, checkGatewayStatus, clearBootLoginCache,
+  clearKycSigPad, closeAdminNoticeAdmin, closeFieldRequestAdmin, closeM, confirmBlockDevice, confirmGatewayOrderAdmin, confirmRequestSignDocs, consumeEmailPortalToken, copyRem, copyTextSafe,
+  deleteAnnouncement, deleteCustomField, deleteSavedPNote, disb, dismissOfflineMode, dlP,
+  downloadBackup, downloadQrCard, draw, duplicateSavedPNote, editLoanM, editMM,
+  enablePhoneNotifications, exportPassbookCSV, exportPortfolioCSV, finishIntro, focusLoginPhone,
+  go, goHomeClean, hardRefreshApp, histM, isStaff, jumpToNextDueEp, kycM, kycM_client, kycR,
+  kycReuploadPrompt, lng, loadSavedPNote, lodge, manageAdminIp, manualBlockSubmit,
+  markNotifsRead, markPhoneAppInstalled, markSupportSeen, mem, openAboutModal, openAgreementM,
+  openAmortModal, openApplicationForm, openBlockDeviceM, openChangePassM, openClientHelpdesk,
+  openCookieModal, openCustomFieldsManager, openFairModal, openFeatureSpotlight,
+  openForgotPassModal, openGatewayM, openPNoteForMember, openPassbookM, openPhoneInstallM, openPrivacyModal,
+  openQuickJumpM, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, previewUrgencyImgFile,
+  printAgreementDoc, printGatewayReceipt, printMonthlyTable, printNocDoc, printPassbookDoc, printPromissoryNoteById,
+  printPromissoryNoteDoc, printReceiptDoc, printTrustCertificate,
+  processDpdpRequest, publishAnnouncement, readPNoteFromDom, refreshLocks, refreshLoginCaptcha,
+  rejL, rejLM, rejP, rejPM, rejectApplicationLocal, rejectGatewayOrderAdmin, rejectPNoteConfirm, rejectPNotePrompt, reqL,
+  requestGatewayAdminConfirm, requestPhoneIpApproval, requestSignDocsM, resendAdmin2faCode, resendCustomerLoginOtp, resetFaFilters, resetMemFilters,
+  resetMemberDeviceLock, resetMemberPass, resetPNoteForm, resetRemFilters, retryCloudSync,
+  revokeCustomerDevices, runAutoRemindersNow, runPaymentAgentNow, runServerBackupNow, saveEditLoan, saveEditM,
+  saveEmailSettings, saveKyc, saveNewM, saveNewPass, saveNewV, savePNoteRecord, savePay,
+  saveSettings, saveWaitDate, scrollEpStrip, selectAllBroadcast, selectCalcPlan, selectGatewayApp, send,
+  sendBroadcastEmails, sendCustomerActivationEmail, sendEveningReportNow, sendMonthlyReportNow,
+  sendRem, sendTestAdminEmail, setA, setCollectorPasskey, setHomePlanCat, setMemVillage,
+  setPNoteActionPreset, setPayStep, setRemFilter, setRemVillage, setSearchQ, shareDueSummary,
+  shareR, showR, submitAdmin2faCode, submitAdminNoticeAck, submitApplicationForm, submitCreateFieldRequestAdmin, submitCustomerLoginOtp,
+  submitDirectAdminNoticeAdmin, submitDpdpRequest, submitForgotPass, submitPendingFieldRequest, submitReplacementLinkRequest, submitResetTokenPassword, submitUrgencyLoan, switchCollectorView,
+  switchGatewayQrMode, switchPNoteTermMode, thm, toast, toggleA11y, toggleAdmin2faSetting, toggleAnnouncement,
+  toggleBroadcastField, toggleBroadcastMember, toggleCustomField, toggleCustomerDeviceLock, toggleCustomerOtpSetting,
+  toggleEpView, toggleFaq, togglePNoteSelectAndRedraw, unblockDevice, unblockPhone,
+  unlockAllDevices, unlockDevice, updateCalcValues, updateClientLoanPreview, updatePNoteLive,
+  updatePayPreview, updateQrPreview, updateUrgencyPreview, verifyBackupRestoreNow, viewCustomerDetailsM, viewP, viewUrgencyProof, waitM
+};
+for (const _k of Object.keys(_uiExports)) {
+  if (_isTestMode) {
+    global[_k] = _uiExports[_k];
+  } else {
+    try {
+      Object.defineProperty(global, _k, { value: _uiExports[_k], writable: false, configurable: false });
+    } catch (e) {
+      global[_k] = _uiExports[_k];
+    }
+  }
+}
+if (_isTestMode) {
+  global.__GF_TEST_HOOK__({
+    get S() { return S; },
+    set S(v) { S = v; },
+    get U() { return U; },
+    set U(v) { U = v; },
+    get tab() { return tab; },
+    set tab(v) { tab = v; },
+    staff, client, passkey, login, openApplicationForm, mergeUnique, dedupeApplicationsClient, updateRobotsMeta, writeBootLoginCache, mem, draw,
+    renderGatewaySuccessModal, expireGatewayCheckout, maybeOpenMandatoryPrompts, openPendingFieldRequestModal, openPendingAdminNoticeModal, renderLinkExpiryView
+  });
+}
+
+draw();
+})(typeof globalThis !== 'undefined' ? globalThis : window);

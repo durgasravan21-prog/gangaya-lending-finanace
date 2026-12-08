@@ -1,0 +1,2469 @@
+// Serverless Persistent Cloud Database Endpoint (Supabase + Local Fallback)
+const crypto = require('crypto');
+const { reqMeta, clientIpOf, loadDb, saveDb, normalizeIp, dedupeApplications, appendAuditLog } = require('../lib/store');
+const {
+  BASE_URL, safeEqual, isValidAdminHash, isAdminRequest, inr,
+  isValidEmail, isValidPhone, parseJsonBody, setApiHeaders, checkRateLimit,
+  checkRateLimitAsync, verifyTurnstileToken, setHttpOnlySessionCookie, clearHttpOnlySessionCookie,
+  hashPasswordSha256, hashPasswordScrypt, verifyStoredPassword, sanitizeImageUpload,
+  isValidPositiveRupees, parseValidDob, validateStrongPassword,
+  istDate, getIstQuarterInfo, sanitizeUrgencyLoanFields
+} = require('../lib/security');
+const {
+  signActionToken, verifyActionToken, sendCustomerEmail,
+  sendAccountActivationEmail, sendPasswordResetEmail, notifyAdminEvent,
+  sendCustomerLoginOtpEmail
+} = require('../lib/mailer');
+const {
+  getStaffSession, extractCustomerTokenFromReq, verifyCustomerTokenWithDb, verifyLoginCaptcha, touchSessionActivity
+} = require('../lib/session');
+const {
+  calculateLoanMetricsPaise, computeBorrowerBalancesPaise, isReasonableLedgerDate
+} = require('../lib/ledgerMath');
+const { captureException } = require('../lib/monitor');
+const portalLinkHandler = require('../lib/portalLinkHandler');
+
+function sanitizeImageData(src) {
+  return sanitizeImageUpload(src, 2 * 1024 * 1024);
+}
+
+function isStaffRequest(req, body, db) {
+  return getStaffSession(req, body, db).ok;
+}
+
+function maskPublicName(name) {
+  const s = String(name || 'Borrower').trim();
+  if (s.length <= 2) return s.charAt(0) + '*';
+  return s.charAt(0) + '***' + s.charAt(s.length - 1);
+}
+
+function issueCustomerToken(m, db) {
+  const tok = signActionToken({
+    act: 'cust_session',
+    mid: m.id,
+    phone: m.phone,
+    secVer: Number(m.secVer || 1)
+  }, 30 * 86400 * 1000);
+  if (db) touchSessionActivity(db, tok);
+  return tok;
+}
+
+function verifyCustomerToken(token, db) {
+  const res = verifyCustomerTokenWithDb(token, db);
+  return res ? res.member : null;
+}
+
+function doesTargetMatchMember(item, member) {
+  if (!item || !member) return false;
+  if (item.targetMode === 'all') return true;
+  if (item.targetMode === 'village') return Boolean(item.targetVid && member.vid === item.targetVid);
+  if (item.targetMode === 'member') {
+    if (item.targetMid && item.targetMid === member.id) return true;
+    if (Array.isArray(item.targetMids) && item.targetMids.includes(member.id)) return true;
+  }
+  return false;
+}
+
+const STANDARD_FIELD_CATALOG = {
+  email: { key: 'email', stdKey: 'email', label: 'Email Address', te: 'ఈమెయిల్ చిరునామా', type: 'email', placeholder: 'name@gmail.com', required: true },
+  dob: { key: 'dob', stdKey: 'dob', label: 'Date of Birth (18+)', te: 'పుట్టిన తేదీ (DOB)', type: 'date', required: true },
+  address: { key: 'address', stdKey: 'address', label: 'Complete Residential Address', te: 'పూర్తి నివాస చిరునామా', type: 'textarea', placeholder: 'House No, Street, Village, Mandal', required: true },
+  occupation: { key: 'occupation', stdKey: 'occupation', label: 'Occupation / Business', te: 'వృత్తి / వ్యాపారం', type: 'text', placeholder: 'e.g. Kirana Shop, Agriculture', required: true },
+  income: { key: 'income', stdKey: 'income', label: 'Monthly Income (Rs.)', te: 'నెలవారీ ఆదాయం (₹)', type: 'number', placeholder: '15000', required: true },
+  aadhaarLast4: { key: 'aadhaarLast4', stdKey: 'aadhaarLast4', label: 'Last 4 Aadhaar Digits', te: 'చివరి 4 ఆధార్ అంకెలు', type: 'number', placeholder: '1234', required: true }
+};
+
+function resolveFieldDefinitionsServer(rawFields, dbCustomFields) {
+  const list = Array.isArray(rawFields) ? rawFields : [];
+  const cfMap = new Map((Array.isArray(dbCustomFields) ? dbCustomFields : []).filter(Boolean).map((f) => [f.id, f]));
+  const out = [];
+  const seen = new Set();
+  for (const rf of list.slice(0, 12)) {
+    const rawKey = typeof rf === 'string' ? rf : String((rf && (rf.key || rf.id)) || '').trim();
+    if (!rawKey) continue;
+    const normStd = rawKey.startsWith('std:') ? rawKey.slice(4) : rawKey;
+    if (STANDARD_FIELD_CATALOG[normStd] && !seen.has('std:' + normStd)) {
+      const def = Object.assign({}, STANDARD_FIELD_CATALOG[normStd], { key: 'std:' + normStd });
+      out.push(def);
+      seen.add(def.key);
+      continue;
+    }
+    const cfId = rawKey.startsWith('custom:') ? rawKey.slice(7) : rawKey;
+    const cf = cfMap.get(cfId);
+    if (cf && !seen.has('custom:' + cf.id)) {
+      const def = {
+        key: 'custom:' + cf.id,
+        customId: cf.id,
+        label: String(cf.label || cf.id).slice(0, 60),
+        te: String(cf.te || cf.label || cf.id).slice(0, 60),
+        type: ['text', 'number', 'select', 'date', 'textarea', 'email'].includes(cf.type) ? cf.type : 'text',
+        placeholder: String(cf.placeholder || '').slice(0, 80),
+        options: Array.isArray(cf.options) ? cf.options.map((x) => String(x || '').trim()).filter(Boolean) : [],
+        required: true
+      };
+      out.push(def);
+      seen.add(def.key);
+    }
+  }
+  return out;
+}
+
+function computePendingFieldRequests(db, member) {
+  if (!db || !member || !Array.isArray(db.fieldRequests)) return [];
+  return db.fieldRequests
+    .filter((r) => r && r.active !== false && doesTargetMatchMember(r, member))
+    .filter((r) => !(r.fulfilledBy && r.fulfilledBy[member.id]))
+    .map((r) => ({
+      id: r.id,
+      title: String(r.title || 'Additional Details Requested').slice(0, 120),
+      titleTe: String(r.titleTe || r.title || 'అదనపు వివరాలు అవసరం').slice(0, 120),
+      reason: String(r.reason || '').slice(0, 300),
+      createdAt: Number(r.createdAt || Date.now()),
+      fields: resolveFieldDefinitionsServer(r.fields, db.customFields)
+    }))
+    .filter((r) => r.fields.length > 0);
+}
+
+function computePendingAdminNotices(db, member) {
+  if (!db || !member || !Array.isArray(db.adminNotices)) return [];
+  return db.adminNotices
+    .filter((n) => n && n.active !== false && n.requireAck !== false && doesTargetMatchMember(n, member))
+    .filter((n) => !(n.acknowledgedBy && n.acknowledgedBy[member.id] && n.acknowledgedBy[member.id].confirmed))
+    .map((n) => ({
+      id: n.id,
+      title: String(n.title || 'Official Notice from Admin').slice(0, 140),
+      titleTe: String(n.titleTe || n.title || 'అడ్మిన్ నుండి ముఖ్య నోటీసు').slice(0, 140),
+      message: String(n.message || '').slice(0, 1000),
+      messageTe: String(n.messageTe || n.message || '').slice(0, 1000),
+      tone: ['urgent', 'warn', 'ok', 'info'].includes(n.tone) ? n.tone : 'urgent',
+      createdAt: Number(n.createdAt || Date.now())
+    }));
+}
+
+function validateAndNormalizeFieldValue(field, rawVal) {
+  const valStr = String(rawVal ?? '').trim();
+  const label = field.label || 'Field';
+  if (!valStr) {
+    return { ok: false, error: `${label} is required` };
+  }
+  if (field.stdKey === 'email' || field.type === 'email') {
+    const clean = valStr.toLowerCase().slice(0, 120);
+    if (!isValidEmail(clean)) return { ok: false, error: `Enter a valid ${label}` };
+    return { ok: true, value: clean };
+  }
+  if (field.stdKey === 'dob') {
+    const d = parseValidDob(valStr);
+    if (!d) return { ok: false, error: 'Enter a valid Date of Birth (18+ years required)' };
+    return { ok: true, value: d.dob };
+  }
+  if (field.stdKey === 'address') {
+    if (valStr.length < 4) return { ok: false, error: 'Enter complete residential address (min 4 characters)' };
+    return { ok: true, value: valStr.slice(0, 240) };
+  }
+  if (field.stdKey === 'occupation') {
+    if (valStr.length < 2) return { ok: false, error: 'Enter occupation or business (min 2 characters)' };
+    return { ok: true, value: valStr.slice(0, 80) };
+  }
+  if (field.stdKey === 'income') {
+    const n = Math.round(Number(valStr));
+    if (!Number.isFinite(n) || n < 0 || n > 10000000) return { ok: false, error: 'Enter a valid Monthly Income' };
+    return { ok: true, value: n };
+  }
+  if (field.stdKey === 'aadhaarLast4') {
+    const digits = valStr.replace(/\D+/g, '');
+    if (!/^\d{4}$/.test(digits)) return { ok: false, error: 'Enter exact 4 last Aadhaar digits' };
+    return { ok: true, value: digits };
+  }
+  if (field.type === 'select') {
+    if (!Array.isArray(field.options) || !field.options.includes(valStr)) {
+      return { ok: false, error: `Select a valid option for ${label}` };
+    }
+    return { ok: true, value: valStr };
+  }
+  if (field.type === 'number') {
+    const n = Number(valStr);
+    if (!Number.isFinite(n)) return { ok: false, error: `Enter a valid numeric value for ${label}` };
+    return { ok: true, value: valStr.slice(0, 60) };
+  }
+  if (field.type === 'date') {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(valStr)) return { ok: false, error: `Enter a valid date (YYYY-MM-DD) for ${label}` };
+    return { ok: true, value: valStr };
+  }
+  return { ok: true, value: valStr.slice(0, 300) };
+}
+
+function sanitizeDbForResponse(db, opts) {
+  const isAdmin = Boolean(opts && opts.isAdmin);
+  const staffRole = (opts && opts.staffRole) || (isAdmin ? 'a' : '');
+  const isAdminOnly = isAdmin && staffRole === 'a';
+  const custMember = !isAdmin ? (opts && opts.custMember) || null : null;
+  const devId = String((opts && opts.devId) || '').trim();
+  const lite = Boolean(opts && opts.lite);
+  const stripHeavyImg = lite || !isAdmin;
+
+  const redactSettings = () => {
+    const s = Object.assign({}, db.settings || {});
+    delete s.collectorPassHash;
+    if (!isAdminOnly) {
+      delete s.allowedAdminIps;
+      delete s.adminIpLock;
+      delete s.adminEmail;
+      if (!custMember) {
+        delete s.adminPhone;
+        delete s.upiId2;
+        delete s.bankName;
+        delete s.bankHolder;
+        delete s.bankAcc;
+        delete s.bankIfsc;
+      }
+    }
+    s.hasDedicatedCollectorKey = Boolean(db && db.settings && db.settings.collectorPassHash);
+    return s;
+  };
+
+  const scrubSecMap = (obj) => {
+    const out = {};
+    if (!obj || typeof obj !== 'object') return out;
+    for (const [k, v] of Object.entries(obj)) {
+      if (!v || typeof v !== 'object') continue;
+      if (isAdmin) {
+        out[k] = v;
+      } else if (devId && k === devId) {
+        out[k] = {
+          ts: v.ts,
+          appeal: v.appeal || '',
+          appealWho: v.appealWho || '',
+          appealTs: v.appealTs,
+          reason: v.reason || ''
+        };
+      }
+    }
+    return out;
+  };
+
+  // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
+  if (!isAdmin && !custMember) {
+    return {
+      appVer: 'v28',
+      _rev: Number(db._rev || 1),
+      scope: 'public',
+      villages: Array.isArray(db.villages) ? db.villages : [],
+      members: [],
+      txns: [],
+      proofs: [],
+      notifs: [],
+      locks: scrubSecMap(db.locks),
+      blocked: scrubSecMap(db.blocked),
+      blockedPhones: {},
+      reqs: [],
+      chats: {},
+      bugs: [],
+      rcpts: [],
+      kyc: {},
+      pnotes: [],
+      announcements: Array.isArray(db.announcements)
+        ? db.announcements.filter((a) => a && a.active !== false && a.showPublic)
+        : [],
+      customFields: Array.isArray(db.customFields)
+        ? db.customFields.filter((f) => f && f.active !== false)
+        : [],
+      pendingFieldRequests: [],
+      pendingAdminNotices: [],
+      fieldRequests: [],
+      adminNotices: [],
+      applications: [],
+      agentRuns: [],
+      auditLogs: [],
+      mailLogs: [],
+      settings: redactSettings()
+    };
+  }
+
+  // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
+  if (!isAdmin && custMember) {
+    const mid = custMember.id;
+    const selfCopy = Object.assign({}, custMember);
+    selfCopy.hasPass = Boolean(selfCopy.pass || selfCopy.hasPass);
+    selfCopy.hasDob = Boolean(selfCopy.dob);
+    delete selfCopy.dob;
+    delete selfCopy.pass;
+
+    const proofs = (Array.isArray(db.proofs) ? db.proofs : [])
+      .filter((p) => p && p.mid === mid)
+      .map((p) => {
+        const copy = Object.assign({}, p);
+        const hasImg = Boolean(copy.img || copy.hasImg);
+        if (stripHeavyImg) {
+          delete copy.img;
+          if (hasImg) copy.hasImg = true;
+        }
+        return copy;
+      });
+
+    const kycOut = {};
+    if (db.kyc && db.kyc[mid] && typeof db.kyc[mid] === 'object') {
+      const kc = Object.assign({}, db.kyc[mid]);
+      const hasAadhar = Boolean(kc.aadharPhoto || kc.photo || kc.hasAadhar);
+      const hasXerox = Boolean(kc.xeroxPhoto || kc.hasXerox);
+      const hasSign = Boolean(kc.digSign || kc.hasSign);
+      if (stripHeavyImg) {
+        delete kc.photo;
+        delete kc.aadharPhoto;
+        delete kc.xeroxPhoto;
+        delete kc.digSign;
+        if (hasAadhar) kc.hasAadhar = true;
+        if (hasXerox) kc.hasXerox = true;
+        if (hasSign) kc.hasSign = true;
+      }
+      if (kc.aadhaar) kc.aadhaar = String(kc.aadhaar).slice(-4);
+      kycOut[mid] = kc;
+    }
+
+    return {
+      _rev: Number(db._rev || 1),
+      scope: 'customer',
+      villages: Array.isArray(db.villages) ? db.villages : [],
+      members: [selfCopy],
+      txns: (Array.isArray(db.txns) ? db.txns : []).filter((t) => t && t.mid === mid),
+      proofs,
+      notifs: (Array.isArray(db.notifs) ? db.notifs : []).filter((n) => n && n.mid === mid),
+      locks: scrubSecMap(db.locks),
+      blocked: scrubSecMap(db.blocked),
+      blockedPhones: {},
+      reqs: (Array.isArray(db.reqs) ? db.reqs : [])
+        .filter((r) => r && r.mid === mid)
+        .map((r) => {
+          const copy = Object.assign({}, r);
+          const hasP1 = Boolean(copy.urgencyProofImg || copy.hasUrgencyProof);
+          const hasP2 = Boolean(copy.urgencyProofImg2 || copy.hasUrgencyProof2);
+          if (stripHeavyImg) {
+            delete copy.urgencyProofImg;
+            delete copy.urgencyProofImg2;
+            if (hasP1) copy.hasUrgencyProof = true;
+            if (hasP2) copy.hasUrgencyProof2 = true;
+          }
+          return copy;
+        }),
+      chats: (db.chats && Array.isArray(db.chats[mid])) ? { [mid]: db.chats[mid] } : {},
+      bugs: (Array.isArray(db.bugs) ? db.bugs : []).filter((b) => b && b.mid === mid),
+      rcpts: (Array.isArray(db.rcpts) ? db.rcpts : []).filter((r) => r && r.mid === mid),
+      kyc: kycOut,
+      pnotes: (Array.isArray(db.pnotes) ? db.pnotes : []).filter((pn) => pn && pn.mid === mid),
+      announcements: Array.isArray(db.announcements)
+        ? db.announcements.filter((a) => a && a.active !== false && (a.vid === 'all' || a.vid === custMember.vid))
+        : [],
+      customFields: Array.isArray(db.customFields)
+        ? db.customFields.filter((f) => f && f.active !== false)
+        : [],
+      pendingFieldRequests: computePendingFieldRequests(db, custMember),
+      pendingAdminNotices: computePendingAdminNotices(db, custMember),
+      fieldRequests: [],
+      adminNotices: [],
+      applications: [],
+      agentRuns: [],
+      auditLogs: [],
+      mailLogs: [],
+      settings: redactSettings()
+    };
+  }
+
+  const members = Array.isArray(db.members) ? db.members.map((m) => {
+    if (!m || typeof m !== 'object') return m;
+    const copy = Object.assign({}, m);
+    copy.hasPass = Boolean(copy.pass || copy.hasPass);
+    copy.hasDob = Boolean(copy.dob);
+    delete copy.pass;
+    return copy;
+  }) : [];
+
+  const proofs = Array.isArray(db.proofs) ? db.proofs.map((p) => {
+    if (!p || typeof p !== 'object') return p;
+    const copy = Object.assign({}, p);
+    const hasImg = Boolean(copy.img || copy.hasImg);
+    if (stripHeavyImg) {
+      delete copy.img;
+      if (hasImg) copy.hasImg = true;
+    }
+    return copy;
+  }) : [];
+
+  const kycOut = {};
+  if (db.kyc && typeof db.kyc === 'object') {
+    for (const [mid, k] of Object.entries(db.kyc)) {
+      if (!k || typeof k !== 'object') continue;
+      const kc = Object.assign({}, k);
+      const hasAadhar = Boolean(kc.aadharPhoto || kc.photo || kc.hasAadhar);
+      const hasXerox = Boolean(kc.xeroxPhoto || kc.hasXerox);
+      const hasSign = Boolean(kc.digSign || kc.hasSign);
+      if (stripHeavyImg) {
+        delete kc.photo;
+        delete kc.aadharPhoto;
+        delete kc.xeroxPhoto;
+        delete kc.digSign;
+        if (hasAadhar) kc.hasAadhar = true;
+        if (hasXerox) kc.hasXerox = true;
+        if (hasSign) kc.hasSign = true;
+      }
+      kycOut[mid] = kc;
+    }
+  }
+
+  const reqsOut = Array.isArray(db.reqs) ? db.reqs.map((r) => {
+    if (!r || typeof r !== 'object') return r;
+    const copy = Object.assign({}, r);
+    const hasP1 = Boolean(copy.urgencyProofImg || copy.hasUrgencyProof);
+    const hasP2 = Boolean(copy.urgencyProofImg2 || copy.hasUrgencyProof2);
+    if (stripHeavyImg) {
+      delete copy.urgencyProofImg;
+      delete copy.urgencyProofImg2;
+      if (hasP1) copy.hasUrgencyProof = true;
+      if (hasP2) copy.hasUrgencyProof2 = true;
+    }
+    return copy;
+  }) : [];
+
+  return {
+    appVer: 'v28',
+    _rev: Number(db._rev || 1),
+    scope: isAdminOnly ? 'staff' : 'collector',
+    staffRole,
+    villages: Array.isArray(db.villages) ? db.villages : [],
+    members,
+    txns: Array.isArray(db.txns) ? db.txns : [],
+    proofs,
+    notifs: Array.isArray(db.notifs) ? db.notifs : [],
+    locks: scrubSecMap(db.locks),
+    blocked: scrubSecMap(db.blocked),
+    blockedPhones: db.blockedPhones || {},
+    reqs: reqsOut,
+    chats: db.chats && typeof db.chats === 'object' ? db.chats : {},
+    bugs: Array.isArray(db.bugs) ? db.bugs : [],
+    rcpts: Array.isArray(db.rcpts) ? db.rcpts : [],
+    kyc: kycOut,
+    pnotes: Array.isArray(db.pnotes) ? db.pnotes : [],
+    announcements: Array.isArray(db.announcements) ? db.announcements : [],
+    customFields: Array.isArray(db.customFields) ? db.customFields : [],
+    fieldRequests: isAdminOnly && Array.isArray(db.fieldRequests) ? db.fieldRequests : [],
+    adminNotices: isAdminOnly && Array.isArray(db.adminNotices) ? db.adminNotices : [],
+    applications: isAdminOnly ? dedupeApplications(Array.isArray(db.applications) ? db.applications : []) : [],
+    agentRuns: isAdminOnly && Array.isArray(db.agentRuns) ? db.agentRuns : [],
+    auditLogs: isAdminOnly && Array.isArray(db.auditLogs) ? db.auditLogs : [],
+    mailLogs: isAdminOnly && Array.isArray(db.mailLogs) ? db.mailLogs : [],
+    dpdpRequests: isAdminOnly && Array.isArray(db.dpdpRequests) ? db.dpdpRequests : [],
+    lastMonthlyReportKey: db.lastMonthlyReportKey || '',
+    lastEveningReportKey: db.lastEveningReportKey || '',
+    settings: redactSettings()
+  };
+}
+
+function mergeMemberMediaBack(incoming, cloudDb) {
+  const prevMemMap = new Map((cloudDb.members || []).filter(Boolean).map((m) => [m.id, m]));
+  if (Array.isArray(incoming.members)) {
+    incoming.members = incoming.members.map((m) => {
+      if (!m || typeof m !== 'object') return m;
+      const oldM = prevMemMap.get(m.id);
+      const copy = Object.assign({}, m);
+      if (!copy.pass && copy.hasPass !== false && oldM && oldM.pass) {
+        copy.pass = oldM.pass;
+      }
+      if (!copy.dob && oldM && oldM.dob) copy.dob = oldM.dob;
+      if (oldM && oldM.activated && !copy.activated) copy.activated = true;
+      if (oldM && oldM.emailVerified && !copy.emailVerified) copy.emailVerified = true;
+      if (oldM && oldM.activatedAt && !copy.activatedAt) copy.activatedAt = oldM.activatedAt;
+      copy.hasPass = Boolean(copy.pass);
+      copy.hasDob = Boolean(copy.dob);
+      return copy;
+    });
+  }
+
+  const prevProofs = new Map((cloudDb.proofs || []).filter(Boolean).map((p) => [p.id, p]));
+  if (Array.isArray(incoming.proofs)) {
+    incoming.proofs = incoming.proofs.map((p) => {
+      if (!p || typeof p !== 'object') return p;
+      const prev = prevProofs.get(p.id);
+      const copy = Object.assign({}, p);
+      if (copy.img) copy.img = sanitizeImageData(copy.img);
+      if (!copy.img && prev && prev.img) {
+        copy.img = prev.img;
+      }
+      if (prev && Number(prev.updatedAt || 0) > Number(copy.updatedAt || 0)) {
+        Object.assign(copy, prev, copy.img ? { img: copy.img } : {});
+      }
+      delete copy.hasImg;
+      return copy;
+    });
+  }
+
+  const prevReqs = new Map((cloudDb.reqs || []).filter(Boolean).map((r) => [r.id, r]));
+  if (Array.isArray(incoming.reqs)) {
+    incoming.reqs = incoming.reqs.map((r) => {
+      if (!r || typeof r !== 'object') return r;
+      const prev = prevReqs.get(r.id);
+      const copy = Object.assign({}, r);
+      if (copy.urgencyProofImg) copy.urgencyProofImg = sanitizeImageData(copy.urgencyProofImg);
+      if (copy.urgencyProofImg2) copy.urgencyProofImg2 = sanitizeImageData(copy.urgencyProofImg2);
+      if (!copy.urgencyProofImg && prev && prev.urgencyProofImg) copy.urgencyProofImg = prev.urgencyProofImg;
+      if (!copy.urgencyProofImg2 && prev && prev.urgencyProofImg2) copy.urgencyProofImg2 = prev.urgencyProofImg2;
+      if (prev && prev.quarterKey && !copy.quarterKey) copy.quarterKey = prev.quarterKey;
+      if (prev && prev.urgency && !copy.urgency) copy.urgency = prev.urgency;
+      delete copy.hasUrgencyProof;
+      delete copy.hasUrgencyProof2;
+      return copy;
+    });
+  }
+
+  const prevKyc = (cloudDb.kyc && typeof cloudDb.kyc === 'object') ? cloudDb.kyc : {};
+  if (incoming.kyc && typeof incoming.kyc === 'object') {
+    const mergedKyc = Object.assign({}, prevKyc);
+    for (const [mid, k] of Object.entries(incoming.kyc)) {
+      if (!k || typeof k !== 'object') continue;
+      const old = prevKyc[mid] || {};
+      const copy = Object.assign({}, old, k);
+      if (k.photo) copy.photo = sanitizeImageData(k.photo);
+      if (k.aadharPhoto) copy.aadharPhoto = sanitizeImageData(k.aadharPhoto);
+      if (k.xeroxPhoto) copy.xeroxPhoto = sanitizeImageData(k.xeroxPhoto);
+      if (k.digSign) copy.digSign = sanitizeImageData(k.digSign);
+      if (!copy.photo && old.photo) copy.photo = old.photo;
+      if (!copy.aadharPhoto && old.aadharPhoto) copy.aadharPhoto = old.aadharPhoto;
+      if (!copy.xeroxPhoto && old.xeroxPhoto) copy.xeroxPhoto = old.xeroxPhoto;
+      if (!copy.digSign && old.digSign) copy.digSign = old.digSign;
+      delete copy.hasAadhar;
+      delete copy.hasXerox;
+      delete copy.hasSign;
+      mergedKyc[mid] = copy;
+    }
+    incoming.kyc = mergedKyc;
+  }
+}
+
+function verifyCustomerWriteAuth(auth, cloudDb) {
+  if (!auth || auth.role !== 'c') return null;
+  if (auth.custToken) {
+    const tokMember = verifyCustomerToken(auth.custToken, cloudDb);
+    if (tokMember) return tokMember;
+  }
+  if (!auth.phone) return null;
+  const phone = String(auth.phone).trim();
+  if (cloudDb.blockedPhones && cloudDb.blockedPhones[phone]) return null;
+  const target = (cloudDb.members || []).find((m) => m && m.phone === phone && !m.arch);
+  if (!target || target.blocked) return null;
+  if (!target.pass) return null;
+  if (!verifyStoredPassword(auth.password || auth.oldPassword, auth.oldPassHash || auth.passHash, target.pass)) {
+    return null;
+  }
+  if (target.secVer && auth.secVer && Number(auth.secVer) !== Number(target.secVer)) {
+    return null;
+  }
+  return target;
+}
+
+function applyScopedCustomerUpdate(cloudDb, member, incoming, callerIp) {
+  const mid = member.id;
+  const incMem = Array.isArray(incoming.members) ? incoming.members.find((m) => m && m.id === mid) : null;
+  if (incMem) {
+    if (incMem.consent && !member.consent) member.consent = incMem.consent;
+    if (typeof incMem.deviceLock === 'boolean') member.deviceLock = incMem.deviceLock;
+    if (Array.isArray(incMem.trustedDevices)) {
+      member.trustedDevices = incMem.trustedDevices
+        .filter((d) => typeof d === 'string' && d.trim().length > 0 && d.trim().length <= 40)
+        .map((d) => d.trim())
+        .slice(-5);
+    }
+    if (incMem.lastLogin && typeof incMem.lastLogin === 'object') {
+      member.lastLogin = {
+        ts: Number(incMem.lastLogin.ts) || Date.now(),
+        ip: String(incMem.lastLogin.ip || callerIp || '').slice(0, 64),
+        device: String(incMem.lastLogin.device || '').slice(0, 40)
+      };
+    }
+  }
+
+  if (Array.isArray(incoming.proofs)) {
+    cloudDb.proofs = Array.isArray(cloudDb.proofs) ? cloudDb.proofs : [];
+    const existingIds = new Set(cloudDb.proofs.map((p) => p && p.id));
+    const usedUtrs = new Set([
+      ...(cloudDb.txns || []).filter((t) => t && t.utr).map((t) => String(t.utr)),
+      ...cloudDb.proofs.filter((p) => p && p.status !== 'rejected' && p.utr).map((p) => String(p.utr))
+    ]);
+    for (const p of incoming.proofs) {
+      if (p && p.mid === mid && p.id && !existingIds.has(p.id)) {
+        const amtNum = Number(p.amt);
+        const utrStr = String(p.utr || '').trim();
+        const imgClean = sanitizeImageData(p.img);
+        if (!isValidPositiveRupees(amtNum, 5000000)) continue;
+        if (!/^\d{12}$/.test(utrStr) || usedUtrs.has(utrStr)) continue;
+        if (!imgClean) continue;
+        const cleanProof = Object.assign({}, p, {
+          amt: amtNum,
+          utr: utrStr,
+          status: 'pending',
+          img: imgClean,
+          ts: Number(p.ts || Date.now()),
+          updatedAt: Date.now()
+        });
+        delete cleanProof.hasImg;
+        cloudDb.proofs.push(cleanProof);
+        existingIds.add(p.id);
+        usedUtrs.add(utrStr);
+        appendAuditLog(cloudDb, { actor: member.name || mid, ip: callerIp, action: 'proof_submit', targetId: p.id, details: `UPI Rs.${amtNum} UTR ${utrStr}` });
+      }
+    }
+  }
+
+  if (incoming.kyc && incoming.kyc[mid] && typeof incoming.kyc[mid] === 'object') {
+    cloudDb.kyc = cloudDb.kyc && typeof cloudDb.kyc === 'object' ? cloudDb.kyc : {};
+    const curK = cloudDb.kyc[mid] || {};
+    if (!(curK.locked && !curK.redo)) {
+      const incK = incoming.kyc[mid];
+      const nextK = Object.assign({}, curK);
+      if (typeof incK.addr === 'string' && incK.addr.trim()) nextK.addr = incK.addr.trim().slice(0, 240);
+      if (typeof incK.aadhaar === 'string') {
+        const aad = incK.aadhaar.replace(/\D+/g, '').slice(-4);
+        if (/^\d{4}$/.test(aad)) nextK.aadhaar = aad;
+      }
+      if (incK.photo) { const s = sanitizeImageData(incK.photo); if (s) nextK.photo = s; }
+      if (incK.aadharPhoto) { const s = sanitizeImageData(incK.aadharPhoto); if (s) nextK.aadharPhoto = s; }
+      if (incK.xeroxPhoto) { const s = sanitizeImageData(incK.xeroxPhoto); if (s) nextK.xeroxPhoto = s; }
+      if (incK.digSign) { const s = sanitizeImageData(incK.digSign); if (s) nextK.digSign = s; }
+      if (incK.consent && !curK.consent) nextK.consent = Number(incK.consent) || Date.now();
+      nextK.status = (curK.status === 'verified' && !curK.redo) ? 'verified' : 'submitted';
+      nextK.locked = false;
+      cloudDb.kyc[mid] = nextK;
+    }
+  }
+
+  const appendOwnNew = (key, defaultStatus) => {
+    if (!Array.isArray(incoming[key])) return;
+    cloudDb[key] = Array.isArray(cloudDb[key]) ? cloudDb[key] : [];
+    const seen = new Set(cloudDb[key].map((x) => x && x.id));
+    for (const item of incoming[key]) {
+      if (item && item.mid === mid && item.id && !seen.has(item.id)) {
+        if (key === 'reqs') {
+          if (!isValidPositiveRupees(item.amt, 500000)) {
+            continue;
+          }
+          if (item.isUrgent || item.kind === 'urgency') {
+            const curQ = getIstQuarterInfo(istDate());
+            const usedThisQuarter = cloudDb.reqs.some((r) => (
+              r && r.mid === mid && (r.isUrgent || r.kind === 'urgency') &&
+              r.quarterKey === curQ.key && r.status !== 'rejected'
+            ));
+            if (usedThisQuarter) {
+              continue;
+            }
+            const uCheck = sanitizeUrgencyLoanFields(item, sanitizeImageData, curQ.ymd);
+            if (!uCheck.ok) {
+              continue;
+            }
+            const uTenure = Math.max(4, Math.min(52, Math.round(Number(item.tenure || 10) || 10)));
+            const uMetrics = calculateLoanMetricsPaise(Number(item.amt), uTenure);
+            const cleanReq = {
+              id: String(item.id).slice(0, 40),
+              mid,
+              amt: Number(item.amt),
+              repay: uMetrics.repayRs,
+              inst: uMetrics.instRs,
+              tenure: uTenure,
+              by: 'Borrower (Urgent)',
+              status: defaultStatus || 'pending',
+              d: curQ.ymd,
+              ts: Number(item.ts) || Date.now(),
+              isUrgent: true,
+              kind: 'urgency',
+              priority: 'urgent',
+              quarterKey: uCheck.qInfo.key,
+              quarterLabel: uCheck.qInfo.label,
+              urgency: Object.assign({}, uCheck.urgency, { callerIp: String(callerIp || '').slice(0, 64) }),
+              urgencyProofImg: uCheck.urgencyProofImg,
+              urgencyProofImg2: uCheck.urgencyProofImg2
+            };
+            cloudDb.reqs.push(cleanReq);
+            seen.add(item.id);
+            appendAuditLog(cloudDb, {
+              actor: member.name || mid,
+              ip: callerIp,
+              action: 'urgency_loan_submit',
+              targetId: cleanReq.id,
+              details: `${uCheck.qInfo.key} cat=${uCheck.urgency.category} amt=${cleanReq.amt} ref=${uCheck.urgency.docRef}`
+            });
+            continue;
+          }
+          const bal = computeBorrowerBalancesPaise(cloudDb, mid);
+          const hasPending = cloudDb.reqs.some((r) => r && r.mid === mid && (r.status === 'pending' || r.status === 'waiting'));
+          if (bal.dueRs > 0 || hasPending) {
+            continue;
+          }
+          const weeks = Math.max(4, Math.min(104, Math.round(Number(item.tenure || item.weeks || 20) || 20)));
+          const metrics = calculateLoanMetricsPaise(Number(item.amt), weeks);
+          cloudDb.reqs.push({
+            id: String(item.id).slice(0, 40),
+            mid,
+            amt: Number(item.amt),
+            repay: metrics.repayRs,
+            inst: metrics.instRs,
+            tenure: weeks,
+            by: 'Borrower',
+            status: 'pending',
+            d: istDate(),
+            ts: Date.now()
+          });
+          seen.add(item.id);
+          continue;
+        }
+        if (key === 'bugs') {
+          const cleanText = String(item.text || '').trim().slice(0, 500);
+          if (!cleanText) continue;
+          cloudDb.bugs.push({
+            id: String(item.id).slice(0, 40),
+            mid,
+            text: cleanText,
+            status: 'open',
+            reply: '',
+            ts: Date.now()
+          });
+          seen.add(item.id);
+        }
+      }
+    }
+  };
+  appendOwnNew('reqs', 'pending');
+  appendOwnNew('bugs', 'open');
+
+  if (incoming.chats && Array.isArray(incoming.chats[mid])) {
+    cloudDb.chats = cloudDb.chats && typeof cloudDb.chats === 'object' ? cloudDb.chats : {};
+    const curChat = Array.isArray(cloudDb.chats[mid]) ? cloudDb.chats[mid] : [];
+    const curKeys = new Set(curChat.filter(Boolean).map((c) => `${Number(c.ts) || 0}|${String(c.t || '')}`));
+    const appended = [];
+    for (const c of incoming.chats[mid].slice(-30)) {
+      if (!c || typeof c !== 'object') continue;
+      const txt = String(c.t || '').trim().slice(0, 500);
+      if (!txt) continue;
+      const ts = Number(c.ts) || Date.now();
+      const key = `${ts}|${txt}`;
+      if (!curKeys.has(key)) {
+        curKeys.add(key);
+        appended.push({ f: 'm', t: txt, ts, seenByAdmin: false });
+      }
+    }
+    if (appended.length) {
+      cloudDb.chats[mid] = curChat.concat(appended).slice(-120);
+    }
+  }
+
+  if (Array.isArray(incoming.notifs) && Array.isArray(cloudDb.notifs)) {
+    const readIds = new Set(incoming.notifs.filter((n) => n && n.mid === mid && n.read).map((n) => n.id));
+    cloudDb.notifs.forEach((n) => {
+      if (n && n.mid === mid && readIds.has(n.id)) n.read = true;
+    });
+  }
+
+  return cloudDb;
+}
+
+module.exports = async (req, res) => {
+  if (req && req.query && req.query.subroute === 'portal-link') {
+    return portalLinkHandler(req, res);
+  }
+  setApiHeaders(res, 'GET, POST, OPTIONS', req);
+
+  if (req.method === 'OPTIONS') {
+    return res.status(200).end();
+  }
+
+  if (req.method === 'GET') {
+    const q = req.query || {};
+    if (q.blockedPath === '1') {
+      return res.status(404).json({ ok: false, error: 'Not found' });
+    }
+    const db = await loadDb();
+    const h = req.headers || {};
+    const explicitCustHdr = Boolean(h['x-cust-token'] || q.role === 'c');
+    const explicitStaffHdr = Boolean(h['x-staff-token'] || h.authorization || h.Authorization);
+    const staffSess = (explicitCustHdr && !explicitStaffHdr) ? { ok: false } : getStaffSession(req, null, db);
+    const isAdmin = Boolean(staffSess.ok);
+    const tokStr = extractCustomerTokenFromReq(req);
+    const custMember = !isAdmin && tokStr ? verifyCustomerToken(tokStr, db) : null;
+    const lite = q.lite === '1';
+
+    if (q.verifyReceipt) {
+      const rid = String(q.verifyReceipt || '').trim();
+      const rcpt = (db.rcpts || []).find((r) => r && r.id === rid);
+      if (!rcpt) return res.status(404).json({ ok: false, error: 'Receipt not found' });
+      const m = (db.members || []).find((x) => x && x.id === rcpt.mid);
+      return res.status(200).json({
+        ok: true,
+        id: rcpt.id,
+        maskedName: maskPublicName(m && m.name),
+        amt: Number(rcpt.amt || 0),
+        mode: rcpt.mode || 'cash',
+        d: rcpt.d || '',
+        verified: true
+      });
+    }
+
+    if (q.media === 'proof' && q.id) {
+      const pf = (db.proofs || []).find((x) => x && x.id === String(q.id));
+      if (!pf) return res.status(404).json({ ok: false, error: 'Proof not found' });
+      const isOwnerCustomer = Boolean(custMember && custMember.id === pf.mid);
+      if (!isAdmin && !isOwnerCustomer) {
+        return res.status(403).json({ ok: false, error: 'Authentication required to view proof media' });
+      }
+      return res.status(200).json({ ok: true, id: pf.id, img: sanitizeImageData(pf.img) });
+    }
+
+    if (q.media === 'urgency' && q.id) {
+      const rq = (db.reqs || []).find((x) => x && x.id === String(q.id));
+      if (!rq) return res.status(404).json({ ok: false, error: 'Urgency loan request not found' });
+      const isOwnerCustomer = Boolean(custMember && custMember.id === rq.mid);
+      if (!isAdmin && !isOwnerCustomer) {
+        return res.status(403).json({ ok: false, error: 'Authentication required to view urgency proof media' });
+      }
+      return res.status(200).json({
+        ok: true,
+        id: rq.id,
+        proofImg: sanitizeImageData(rq.urgencyProofImg),
+        proofImg2: sanitizeImageData(rq.urgencyProofImg2),
+        urgency: rq.urgency || null,
+        quarterKey: rq.quarterKey || ''
+      });
+    }
+
+    if (q.media === 'kyc' && q.mid) {
+      const k = db.kyc && db.kyc[String(q.mid)];
+      if (!k) return res.status(404).json({ ok: false, error: 'KYC not found' });
+      const isOwnerCustomer = Boolean(custMember && custMember.id === String(q.mid));
+      if (!isAdmin && !isOwnerCustomer) {
+        return res.status(403).json({ ok: false, error: 'Authentication required to view KYC media' });
+      }
+      return res.status(200).json({ ok: true, mid: String(q.mid), kyc: k });
+    }
+
+    return res.status(200).json(sanitizeDbForResponse(db, { isAdmin, staffRole: staffSess.role || '', custMember, devId: q.dev || '', lite }));
+  }
+
+  if (req.method === 'POST') {
+    try {
+      const parsed = parseJsonBody(req);
+      if (!parsed.ok) return res.status(parsed.status).json({ ok: false, error: parsed.error });
+      const body = parsed.body;
+      const callerIp = clientIpOf(req) || 'local';
+      if (body && typeof body === 'object') {
+        if (body.action === 'submit_application') {
+          const rl = checkRateLimit(`submit_app:${callerIp}`, 10, 10 * 60 * 1000);
+          if (!rl.allowed) {
+            res.setHeader('Retry-After', String(rl.retryAfterSec));
+            return res.status(429).json({ ok: false, error: `Too many applications from this connection. Please wait ${rl.retryAfterSec}s.` });
+          }
+          const appIn = (body.application && typeof body.application === 'object') ? body.application : body;
+          const name = String(appIn.name || '').trim().slice(0, 80);
+          const te = String(appIn.te || name).trim().slice(0, 80);
+          const phone = String(appIn.phone || '').trim();
+          const email = String(appIn.email || '').trim().toLowerCase().slice(0, 120);
+          const dobParsed = parseValidDob(appIn.dob);
+          const dob = dobParsed ? dobParsed.dob : '';
+          const vid = String(appIn.vid || '').trim();
+          const address = String(appIn.address || '').trim().slice(0, 240);
+          const occupation = String(appIn.occupation || '').trim().slice(0, 80);
+          const purpose = String(appIn.purpose || occupation).trim().slice(0, 120);
+          const income = Math.max(0, Number(appIn.income || 0) || 0);
+          let amt = Math.max(0, Math.round(Number(appIn.amt || 0) || 0));
+          const weeks = Math.max(1, Math.min(104, Math.round(Number(appIn.weeks || 20) || 20)));
+          const aadhaarDigits = String(appIn.aadhaar || '').replace(/\D+/g, '');
+          const aadhaar = aadhaarDigits.length >= 4 ? aadhaarDigits.slice(-4) : '';
+          let isLoanRequest = Boolean(appIn.isLoanRequest && amt > 0);
+          const customData = {};
+          if (appIn.customData && typeof appIn.customData === 'object' && !Array.isArray(appIn.customData)) {
+            for (const [ck, cv] of Object.entries(appIn.customData)) {
+              const key = String(ck || '').trim().slice(0, 60);
+              if (key) customData[key] = String(cv ?? '').trim().slice(0, 300);
+            }
+          }
+
+          if (!name || name.length < 2) return res.status(400).json({ ok: false, error: 'Enter applicant full name' });
+          if (!isValidPhone(phone)) return res.status(400).json({ ok: false, error: 'Enter a valid 10-digit mobile number' });
+          if (!isValidEmail(email)) return res.status(400).json({ ok: false, error: 'Enter a valid email address for notifications' });
+          if (!dob) return res.status(400).json({ ok: false, error: 'Valid Date of Birth (18+ years) is mandatory' });
+          if (!address || address.length < 4) return res.status(400).json({ ok: false, error: 'Enter complete residential address' });
+          if (amt > 500000) return res.status(400).json({ ok: false, error: 'Requested principal cannot exceed Rs. 5,00,000' });
+
+          const db = await loadDb();
+          if (db.blockedPhones && db.blockedPhones[phone]) {
+            return res.status(403).json({ ok: false, error: 'This mobile number is restricted by Administrator' });
+          }
+          const village = (db.villages || []).find((v) => v && v.id === vid);
+          if (!village) {
+            return res.status(400).json({ ok: false, error: 'Please select an active village from the list' });
+          }
+
+          db.applications = dedupeApplications(Array.isArray(db.applications) ? db.applications : []);
+          const existingM = (db.members || []).find((m) => m && m.phone === phone && !m.arch);
+          if (existingM) {
+            const balInfo = computeBorrowerBalancesPaise(db, existingM.id);
+            const hasOpenLoan = balInfo.dueRs > 0;
+            const hasPendingReq = (db.reqs || []).some((r) => r && r.mid === existingM.id && (r.status === 'pending' || r.status === 'waiting'));
+            if (hasOpenLoan || hasPendingReq) {
+              isLoanRequest = false;
+              amt = 0;
+            }
+          }
+          const loanMetrics = (isLoanRequest && amt > 0) ? calculateLoanMetricsPaise(amt, weeks) : { repayRs: 0, instRs: 0 };
+          const repay = loanMetrics.repayRs;
+          const inst = loanMetrics.instRs;
+          const prevApp = db.applications.find((a) => a && a.phone === phone);
+          const isFieldUpdateOnly = Boolean((prevApp || (existingM && existingM.appSubmitted)) && !isLoanRequest);
+          const shouldSendEmail = !isFieldUpdateOnly || Boolean(appIn.sendUpdateEmail);
+          const appId = prevApp ? prevApp.id : ('GFAPP' + Date.now().toString(36).slice(-4).toUpperCase() + crypto.randomBytes(2).toString('hex').toUpperCase());
+          const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+          const appEntry = {
+            id: appId,
+            mid: existingM ? existingM.id : (prevApp ? prevApp.mid : ''),
+            existingMember: Boolean(existingM),
+            name,
+            te,
+            phone,
+            email,
+            dob,
+            vid,
+            address,
+            occupation,
+            purpose,
+            income,
+            amt: amt || (prevApp ? Number(prevApp.amt || 0) : 0),
+            weeks,
+            repay,
+            inst,
+            aadhaar,
+            customData: Object.assign({}, prevApp && prevApp.customData ? prevApp.customData : {}, customData),
+            isLoanRequest,
+            d: todayIst,
+            ts: prevApp ? prevApp.ts : Date.now(),
+            updatedAt: Date.now(),
+            status: (existingM && !isLoanRequest) ? 'completed' : 'pending'
+          };
+          if (prevApp) {
+            Object.assign(prevApp, appEntry);
+          } else {
+            db.applications.push(appEntry);
+          }
+
+          if (existingM) {
+            const rawCustTok = extractCustomerTokenFromReq(req, body) || (body._auth && body._auth.custToken) || '';
+            const custTokM = rawCustTok ? verifyCustomerToken(rawCustTok, db) : null;
+            const hasPassMatch = Boolean(body._auth && existingM.pass && body._auth.passHash && safeEqual(body._auth.passHash, existingM.pass));
+            const staffAppSess = getStaffSession(req, body, db);
+            const safeToUpdate = (!existingM.email || !existingM.appSubmitted) || Boolean(custTokM && custTokM.id === existingM.id) || hasPassMatch || Boolean(staffAppSess.ok && staffAppSess.role === 'a');
+            if (safeToUpdate) {
+              const emailChanged = Boolean(existingM.email && existingM.email !== email);
+              existingM.name = name;
+              existingM.te = te;
+              existingM.vid = vid;
+              existingM.email = email;
+              existingM.dob = dob;
+              existingM.address = address;
+              existingM.occupation = occupation;
+              existingM.income = income;
+              if (aadhaar) existingM.aadhaarLast4 = aadhaar;
+              if (Object.keys(customData).length) {
+                existingM.customData = Object.assign({}, existingM.customData || {}, customData);
+              }
+              if (emailChanged) {
+                existingM.emailVerified = false;
+                existingM.activated = false;
+              }
+              existingM.appSubmitted = true;
+              existingM.appUpdatedAt = Date.now();
+              if (!existingM.consent) existingM.consent = { ts: Date.now(), by: 'application' };
+              if (db.kyc && db.kyc[existingM.id] && !(db.kyc[existingM.id].locked && !db.kyc[existingM.id].redo)) {
+                db.kyc[existingM.id].addr = address;
+                if (aadhaar) db.kyc[existingM.id].aadhaar = aadhaar;
+              }
+            }
+            if (isLoanRequest) {
+              db.reqs = Array.isArray(db.reqs) ? db.reqs : [];
+              db.reqs.push({
+                id: crypto.randomBytes(4).toString('hex'),
+                mid: existingM.id,
+                amt,
+                repay,
+                inst,
+                d: todayIst,
+                ts: Date.now(),
+                by: 'Online Application',
+                status: 'pending'
+              });
+            }
+            if (!isFieldUpdateOnly) {
+              db.notifs = Array.isArray(db.notifs) ? db.notifs : [];
+              db.notifs.push({
+                id: crypto.randomBytes(4).toString('hex'),
+                mid: existingM.id,
+                ts: Date.now(),
+                read: false,
+                en: `Application #${appId} received & email (${email}) enabled for notifications.`,
+                te: `దరఖాస్తు #${appId} స్వీకరించబడింది & ఈమెయిల్ (${email}) నోటిఫికేషన్లు ఆన్ అయ్యాయి.`
+              });
+            }
+          }
+
+          let custEmailRes = { ok: false, code: 'SKIPPED_FIELD_UPDATE' };
+          let adminEmailRes = { ok: false };
+          if (shouldSendEmail) {
+            custEmailRes = await sendCustomerEmail(email, {
+              badge: 'APPLICATION RECEIVED ✓',
+              title: `Thank You, ${name}! Application #${appId} Received`,
+              subtitle: 'Gangaya Finance · Official Applicant Confirmation',
+              subject: `[Gangaya Finance] Application #${appId} Received (${village.name})`,
+              pairs: [
+                ['Application ID', appId],
+                ['Applicant Name', name],
+                ['Date of Birth', dob],
+                ['Village', village.name],
+                ['Mobile Number', phone],
+                ['Notification Email', email],
+                ['Requested Amount', amt > 0 ? `Rs. ${amt.toLocaleString('en-IN')} (${weeks} wks · Est. Rs. ${inst.toLocaleString('en-IN')}/wk)` : 'Profile & Email Registration'],
+                ['Current Status', appEntry.status === 'completed' ? 'Profile Updated & Active ✓' : 'Submitted · Pending Admin Review']
+              ],
+              ctaLabel: existingM && !existingM.activated
+                ? 'Activate My Account & Enable Email ✓'
+                : 'Open Gangaya Finance Portal →',
+              ctaUrl: existingM && !existingM.activated
+                ? `${BASE_URL}/api/mail-action?token=${encodeURIComponent(signActionToken({ act: 'cust_activate', mid: existingM.id, phone, email }, 7 * 86400 * 1000))}`
+                : `${BASE_URL}/`
+            }, db).catch(() => ({ ok: false }));
+
+            adminEmailRes = await notifyAdminEvent('new_application', appEntry, db).catch(() => ({ ok: false }));
+          }
+          await saveDb(db);
+          let sanitizedMem = null;
+          let freshCustToken = '';
+          if (existingM) {
+            sanitizedMem = Object.assign({}, existingM);
+            sanitizedMem.hasPass = Boolean(sanitizedMem.pass || sanitizedMem.hasPass);
+            delete sanitizedMem.pass;
+            freshCustToken = issueCustomerToken(existingM);
+            setHttpOnlySessionCookie(res, 'gf_cust_sess', freshCustToken, 30 * 86400, req);
+          }
+          return res.status(200).json({
+            ok: true,
+            applicationId: appId,
+            existingMember: Boolean(existingM),
+            member: sanitizedMem,
+            custToken: freshCustToken || undefined,
+            status: appEntry.status,
+            customerEmailSent: Boolean(custEmailRes && custEmailRes.ok),
+            customerEmailCode: (custEmailRes && custEmailRes.code) || '',
+            adminEmailSent: Boolean(adminEmailRes && adminEmailRes.ok)
+          });
+        }
+
+        if (body.action === 'ask_existing_applicants') {
+          const db = await loadDb();
+          const sess = getStaffSession(req, body, db);
+          if (!sess.ok || sess.role !== 'a') {
+            return res.status(403).json({ ok: false, error: 'Unauthorized: Admin authentication required' });
+          }
+          db.notifs = Array.isArray(db.notifs) ? db.notifs : [];
+          db.fieldRequests = Array.isArray(db.fieldRequests) ? db.fieldRequests : [];
+          let askedCount = 0;
+          const targetMids = [];
+          for (const m of (db.members || [])) {
+            if (!m || m.arch) continue;
+            if (!m.email || !m.appSubmitted) {
+              askedCount++;
+              targetMids.push(m.id);
+              db.notifs.push({
+                id: crypto.randomBytes(4).toString('hex'),
+                mid: m.id,
+                ts: Date.now(),
+                read: false,
+                en: 'Action Needed: Please submit your full Application Details & Email ID from your portal so all loan & receipt notifications reach your email.',
+                te: 'గమనిక: అన్ని రుణ & రసీదు వివరాలు మీ ఈమెయిల్‌కు రావడానికి దయచేసి మీ పూర్తి దరఖాస్తు & ఈమెయిల్‌ను నమోదు చేయండి.'
+              });
+            }
+          }
+          if (targetMids.length) {
+            db.fieldRequests = db.fieldRequests.filter((r) => !(r && r.autoMissingApp));
+            db.fieldRequests.unshift({
+              id: 'freq_' + crypto.randomBytes(4).toString('hex'),
+              autoMissingApp: true,
+              title: 'Complete Your Profile & Email Details',
+              titleTe: 'మీ పూర్తి వివరాలు & ఈమెయిల్ నమోదు చేయండి',
+              reason: 'Requested by Gangaya Finance Admin to enable digital receipts and notifications.',
+              targetMode: 'member',
+              targetVid: '',
+              targetMid: '',
+              targetMids,
+              fields: resolveFieldDefinitionsServer(['std:email', 'std:dob', 'std:occupation', 'std:address'], db.customFields),
+              active: true,
+              createdAt: Date.now(),
+              createdBy: 'Admin',
+              fulfilledBy: {}
+            });
+          }
+          await saveDb(db);
+          return res.status(200).json({ ok: true, askedCount });
+        }
+
+        if (body.action === 'create_field_request') {
+          const db = await loadDb();
+          const sess = getStaffSession(req, body, db);
+          if (!sess.ok || sess.role !== 'a') {
+            return res.status(403).json({ ok: false, error: 'Unauthorized: Admin authentication required' });
+          }
+          const title = String(body.title || '').trim().slice(0, 120) || 'Required Customer Information';
+          const titleTe = String(body.titleTe || title).trim().slice(0, 120);
+          const reason = String(body.reason || '').trim().slice(0, 300);
+          const targetMode = ['all', 'village', 'member'].includes(body.targetMode) ? body.targetMode : 'all';
+          const targetVid = targetMode === 'village' ? String(body.targetVid || '').trim() : '';
+          const targetMids = targetMode === 'member'
+            ? (Array.isArray(body.targetMids) ? body.targetMids : (body.targetMid ? [body.targetMid] : [])).map((x) => String(x || '').trim()).filter(Boolean)
+            : [];
+          if (targetMode === 'village' && !(db.villages || []).some((v) => v && v.id === targetVid)) {
+            return res.status(400).json({ ok: false, error: 'Select a valid target village' });
+          }
+          if (targetMode === 'member') {
+            const validMids = targetMids.filter((id) => (db.members || []).some((m) => m && m.id === id && !m.arch));
+            if (!validMids.length) return res.status(400).json({ ok: false, error: 'Select at least one valid active borrower' });
+          }
+          const fields = resolveFieldDefinitionsServer(body.fields, db.customFields);
+          if (!fields.length) {
+            return res.status(400).json({ ok: false, error: 'Select at least one valid field to request' });
+          }
+          db.fieldRequests = Array.isArray(db.fieldRequests) ? db.fieldRequests : [];
+          const reqRec = {
+            id: 'freq_' + crypto.randomBytes(4).toString('hex'),
+            title,
+            titleTe,
+            reason,
+            targetMode,
+            targetVid,
+            targetMid: targetMids.length === 1 ? targetMids[0] : '',
+            targetMids,
+            fields,
+            active: true,
+            createdAt: Date.now(),
+            createdBy: 'Admin',
+            fulfilledBy: {}
+          };
+          db.fieldRequests.unshift(reqRec);
+          db.fieldRequests = db.fieldRequests.slice(0, 60);
+          db.notifs = Array.isArray(db.notifs) ? db.notifs : [];
+          const matchedMembers = (db.members || []).filter((m) => m && !m.arch && doesTargetMatchMember(reqRec, m));
+          for (const m of matchedMembers) {
+            db.notifs.push({
+              id: crypto.randomBytes(4).toString('hex'),
+              mid: m.id,
+              ts: Date.now(),
+              read: false,
+              en: `Admin Requested Field: ${title} (${fields.map((f) => f.label).join(', ')})`,
+              te: `అడ్మిన్ అభ్యర్థించిన వివరాలు: ${titleTe} (${fields.map((f) => f.te || f.label).join(', ')})`
+            });
+          }
+          if (body.sendEmail) {
+            for (const m of matchedMembers) {
+              if (!m.email || !isValidEmail(m.email)) continue;
+              await sendCustomerEmail(m.email, {
+                member: m,
+                targetTab: 'loan',
+                openPay: false,
+                badge: 'ACTION REQUIRED · DETAILS NEEDED',
+                title: `Please Submit: ${title}`,
+                subtitle: 'Gangaya Finance · Mandatory Member Field Request',
+                subject: `[Gangaya Finance] Action Needed: ${title}`,
+                pairs: [
+                  ['Borrower', m.name],
+                  ['Requested Field(s)', fields.map((f) => f.label).join(', ')],
+                  ['Note from Admin', reason || 'Please open your portal and complete the requested information.']
+                ],
+                ctaLabel: 'Open Portal & Submit Field →'
+              }, db).catch(() => {});
+            }
+          }
+          appendAuditLog(db, { actor: 'Admin', ip: callerIp, action: 'field_request_created', targetId: reqRec.id, details: `targets=${matchedMembers.length} fields=${fields.map((f) => f.key).join(',')}` });
+          const saveRes = await saveDb(db);
+          if (process.env.VERCEL && !saveRes.cloud) {
+            return res.status(503).json({ ok: false, error: 'Cloud database sync failed' });
+          }
+          return res.status(200).json({ ok: true, fieldRequest: reqRec, fieldRequests: db.fieldRequests, matchedCount: matchedMembers.length });
+        }
+
+        if (body.action === 'close_field_request') {
+          const db = await loadDb();
+          const sess = getStaffSession(req, body, db);
+          if (!sess.ok || sess.role !== 'a') {
+            return res.status(403).json({ ok: false, error: 'Unauthorized: Admin authentication required' });
+          }
+          db.fieldRequests = Array.isArray(db.fieldRequests) ? db.fieldRequests : [];
+          const fr = db.fieldRequests.find((r) => r && r.id === String(body.requestId || ''));
+          if (!fr) return res.status(404).json({ ok: false, error: 'Field request not found' });
+          fr.active = false;
+          fr.closedAt = Date.now();
+          await saveDb(db);
+          return res.status(200).json({ ok: true, fieldRequests: db.fieldRequests });
+        }
+
+        if (body.action === 'submit_field_request') {
+          const db = await loadDb();
+          const tokStr = extractCustomerTokenFromReq(req, body) || (body._auth && body._auth.custToken) || '';
+          const tokRes = tokStr ? verifyCustomerTokenWithDb(tokStr, db) : null;
+          const m = (tokRes && tokRes.member) || verifyCustomerWriteAuth(body._auth, db);
+          if (!m) {
+            return res.status(403).json({ ok: false, error: 'Authentication required to submit requested fields' });
+          }
+          const reqId = String(body.requestId || '').trim();
+          const reqItem = (Array.isArray(db.fieldRequests) ? db.fieldRequests : []).find((r) => r && r.id === reqId && r.active !== false);
+          if (!reqItem) {
+            return res.status(404).json({ ok: false, error: 'Field request was not found or already closed' });
+          }
+          if (!doesTargetMatchMember(reqItem, m)) {
+            return res.status(403).json({ ok: false, error: 'This field request does not belong to your account' });
+          }
+          const serverFields = resolveFieldDefinitionsServer(reqItem.fields, db.customFields);
+          if (!serverFields.length) {
+            return res.status(400).json({ ok: false, error: 'Invalid server field definition' });
+          }
+          const rawValues = (body.values && typeof body.values === 'object' && !Array.isArray(body.values)) ? body.values : {};
+          const validatedValues = {};
+          for (const f of serverFields) {
+            const vRes = validateAndNormalizeFieldValue(f, rawValues[f.key] !== undefined ? rawValues[f.key] : (f.stdKey && rawValues[f.stdKey] !== undefined ? rawValues[f.stdKey] : (f.customId ? rawValues[f.customId] : '')));
+            if (!vRes.ok) {
+              return res.status(400).json({ ok: false, fieldKey: f.key, error: vRes.error });
+            }
+            validatedValues[f.key] = vRes.value;
+          }
+
+          m.customData = (m.customData && typeof m.customData === 'object') ? m.customData : {};
+          for (const f of serverFields) {
+            const cleanVal = validatedValues[f.key];
+            if (f.stdKey === 'email') {
+              if (m.email && m.email !== cleanVal) { m.emailVerified = false; m.activated = false; }
+              m.email = cleanVal;
+            } else if (f.stdKey === 'dob') {
+              m.dob = cleanVal;
+              m.hasDob = true;
+            } else if (f.stdKey === 'address') {
+              m.address = cleanVal;
+              if (db.kyc && db.kyc[m.id] && !(db.kyc[m.id].locked && !db.kyc[m.id].redo)) db.kyc[m.id].addr = cleanVal;
+            } else if (f.stdKey === 'occupation') {
+              m.occupation = cleanVal;
+            } else if (f.stdKey === 'income') {
+              m.income = cleanVal;
+            } else if (f.stdKey === 'aadhaarLast4') {
+              m.aadhaarLast4 = cleanVal;
+              if (db.kyc && db.kyc[m.id] && !(db.kyc[m.id].locked && !db.kyc[m.id].redo)) db.kyc[m.id].aadhaar = cleanVal;
+            } else if (f.customId) {
+              m.customData[f.customId] = cleanVal;
+            }
+          }
+          if (m.email && m.dob && m.address && m.occupation) {
+            m.appSubmitted = true;
+          }
+          m.updatedAt = Date.now();
+          reqItem.fulfilledBy = (reqItem.fulfilledBy && typeof reqItem.fulfilledBy === 'object') ? reqItem.fulfilledBy : {};
+          reqItem.fulfilledBy[m.id] = { ts: Date.now(), ip: callerIp, values: validatedValues };
+
+          const prevApp = Array.isArray(db.applications) ? db.applications.find((a) => a && a.phone === m.phone) : null;
+          if (prevApp) {
+            if (m.email) prevApp.email = m.email;
+            if (m.dob) prevApp.dob = m.dob;
+            if (m.address) prevApp.address = m.address;
+            if (m.occupation) prevApp.occupation = m.occupation;
+            if (m.income !== undefined) prevApp.income = m.income;
+            if (m.aadhaarLast4) prevApp.aadhaar = m.aadhaarLast4;
+            prevApp.customData = Object.assign({}, prevApp.customData || {}, m.customData || {});
+            prevApp.updatedAt = Date.now();
+          }
+
+          appendAuditLog(db, {
+            actor: m.name || m.id,
+            ip: callerIp,
+            action: 'field_request_submitted',
+            targetId: reqItem.id,
+            details: `fields=${serverFields.map((f) => f.key).join(',')}`
+          });
+          const saveRes = await saveDb(db);
+          if (process.env.VERCEL && !saveRes.cloud) {
+            return res.status(503).json({ ok: false, error: 'Cloud database sync failed — details NOT saved. Please retry.' });
+          }
+          const sanM = Object.assign({}, m);
+          delete sanM.pass;
+          sanM.hasPass = Boolean(m.pass || m.hasPass);
+          sanM.hasDob = Boolean(m.dob);
+          return res.status(200).json({
+            ok: true,
+            fulfilled: true,
+            requestId: reqItem.id,
+            member: sanM,
+            pendingFieldRequests: computePendingFieldRequests(db, m),
+            pendingAdminNotices: computePendingAdminNotices(db, m)
+          });
+        }
+
+        if (body.action === 'send_admin_notice') {
+          const db = await loadDb();
+          const sess = getStaffSession(req, body, db);
+          if (!sess.ok || sess.role !== 'a') {
+            return res.status(403).json({ ok: false, error: 'Unauthorized: Admin authentication required' });
+          }
+          const title = String(body.title || '').trim().slice(0, 140);
+          const message = String(body.message || '').trim().slice(0, 1000);
+          if (!title || !message) {
+            return res.status(400).json({ ok: false, error: 'Enter both Notice Title and Message' });
+          }
+          const titleTe = String(body.titleTe || title).trim().slice(0, 140);
+          const messageTe = String(body.messageTe || message).trim().slice(0, 1000);
+          const tone = ['urgent', 'warn', 'ok', 'info'].includes(body.tone) ? body.tone : 'urgent';
+          const targetMode = ['all', 'village', 'member'].includes(body.targetMode) ? body.targetMode : 'all';
+          const targetVid = targetMode === 'village' ? String(body.targetVid || '').trim() : '';
+          const targetMids = targetMode === 'member'
+            ? (Array.isArray(body.targetMids) ? body.targetMids : (body.targetMid ? [body.targetMid] : [])).map((x) => String(x || '').trim()).filter(Boolean)
+            : [];
+          if (targetMode === 'village' && !(db.villages || []).some((v) => v && v.id === targetVid)) {
+            return res.status(400).json({ ok: false, error: 'Select a valid target village' });
+          }
+          if (targetMode === 'member') {
+            const validMids = targetMids.filter((id) => (db.members || []).some((m) => m && m.id === id && !m.arch));
+            if (!validMids.length) return res.status(400).json({ ok: false, error: 'Select at least one active borrower' });
+          }
+          db.adminNotices = Array.isArray(db.adminNotices) ? db.adminNotices : [];
+          const nRec = {
+            id: 'antc_' + crypto.randomBytes(4).toString('hex'),
+            title,
+            titleTe,
+            message,
+            messageTe,
+            tone,
+            targetMode,
+            targetVid,
+            targetMid: targetMids.length === 1 ? targetMids[0] : '',
+            targetMids,
+            requireAck: true,
+            active: true,
+            sentBy: 'Admin',
+            createdAt: Date.now(),
+            acknowledgedBy: {}
+          };
+          db.adminNotices.unshift(nRec);
+          db.adminNotices = db.adminNotices.slice(0, 80);
+          db.notifs = Array.isArray(db.notifs) ? db.notifs : [];
+          const matchedMembers = (db.members || []).filter((m) => m && !m.arch && doesTargetMatchMember(nRec, m));
+          for (const m of matchedMembers) {
+            db.notifs.push({
+              id: crypto.randomBytes(4).toString('hex'),
+              mid: m.id,
+              ts: Date.now(),
+              read: false,
+              en: `${title}: ${message}`,
+              te: `${titleTe}: ${messageTe}`
+            });
+          }
+          if (body.sendEmail) {
+            for (const m of matchedMembers) {
+              if (!m.email || !isValidEmail(m.email)) continue;
+              await sendCustomerEmail(m.email, {
+                member: m,
+                targetTab: 'helpdesk',
+                openPay: false,
+                badge: 'OFFICIAL NOTICE · ACK REQUIRED',
+                title,
+                subtitle: 'Gangaya Finance · Direct Notice from Admin',
+                subject: `[Gangaya Finance] Notice: ${title}`,
+                pairs: [['Borrower', m.name], ['Notice', message]],
+                ctaLabel: 'Open Portal & Acknowledge Notice →'
+              }, db).catch(() => {});
+            }
+          }
+          appendAuditLog(db, { actor: 'Admin', ip: callerIp, action: 'admin_notice_sent', targetId: nRec.id, details: `targets=${matchedMembers.length}` });
+          const saveRes = await saveDb(db);
+          if (process.env.VERCEL && !saveRes.cloud) {
+            return res.status(503).json({ ok: false, error: 'Cloud database sync failed' });
+          }
+          return res.status(200).json({ ok: true, adminNotice: nRec, adminNotices: db.adminNotices, matchedCount: matchedMembers.length });
+        }
+
+        if (body.action === 'close_admin_notice') {
+          const db = await loadDb();
+          const sess = getStaffSession(req, body, db);
+          if (!sess.ok || sess.role !== 'a') {
+            return res.status(403).json({ ok: false, error: 'Unauthorized: Admin authentication required' });
+          }
+          db.adminNotices = Array.isArray(db.adminNotices) ? db.adminNotices : [];
+          const n = db.adminNotices.find((x) => x && x.id === String(body.noticeId || ''));
+          if (!n) return res.status(404).json({ ok: false, error: 'Admin notice not found' });
+          n.active = false;
+          n.closedAt = Date.now();
+          await saveDb(db);
+          return res.status(200).json({ ok: true, adminNotices: db.adminNotices });
+        }
+
+        if (body.action === 'acknowledge_admin_notice') {
+          const db = await loadDb();
+          const tokStr = extractCustomerTokenFromReq(req, body) || (body._auth && body._auth.custToken) || '';
+          const tokRes = tokStr ? verifyCustomerTokenWithDb(tokStr, db) : null;
+          const m = (tokRes && tokRes.member) || verifyCustomerWriteAuth(body._auth, db);
+          if (!m) {
+            return res.status(403).json({ ok: false, error: 'Authentication required to acknowledge notice' });
+          }
+          if (body.acknowledged !== true) {
+            return res.status(400).json({ ok: false, error: 'Please tick the Acknowledge checkbox before continuing' });
+          }
+          const noticeId = String(body.noticeId || '').trim();
+          const n = (Array.isArray(db.adminNotices) ? db.adminNotices : []).find((x) => x && x.id === noticeId && x.active !== false);
+          if (!n) {
+            return res.status(404).json({ ok: false, error: 'Notice was not found or already closed' });
+          }
+          if (!doesTargetMatchMember(n, m)) {
+            return res.status(403).json({ ok: false, error: 'This notice does not belong to your account' });
+          }
+          n.acknowledgedBy = (n.acknowledgedBy && typeof n.acknowledgedBy === 'object') ? n.acknowledgedBy : {};
+          n.acknowledgedBy[m.id] = {
+            ts: Date.now(),
+            ip: callerIp,
+            ua: String(reqMeta(req).uaRaw || '').slice(0, 120),
+            confirmed: true
+          };
+          appendAuditLog(db, { actor: m.name || m.id, ip: callerIp, action: 'admin_notice_acknowledged', targetId: n.id, details: `title=${n.title}` });
+          const saveRes = await saveDb(db);
+          if (process.env.VERCEL && !saveRes.cloud) {
+            return res.status(503).json({ ok: false, error: 'Cloud database sync failed — acknowledgement NOT saved. Please retry.' });
+          }
+          return res.status(200).json({
+            ok: true,
+            acknowledged: true,
+            noticeId: n.id,
+            pendingAdminNotices: computePendingAdminNotices(db, m),
+            pendingFieldRequests: computePendingFieldRequests(db, m)
+          });
+        }
+
+        if (body.action === 'customer_phone_status') {
+          const rl = checkRateLimit(`phone_stat:${callerIp}`, 30, 5 * 60 * 1000);
+          if (!rl.allowed) {
+            res.setHeader('Retry-After', String(rl.retryAfterSec));
+            return res.status(429).json({ ok: false, error: `Too many requests. Wait ${rl.retryAfterSec}s.` });
+          }
+          const phone = String(body.phone || '').trim();
+          const devId = String(body.dev || '').trim();
+          if (!isValidPhone(phone)) return res.status(400).json({ ok: false, error: 'Invalid 10-digit phone' });
+          const db = await loadDb();
+          if (db.blockedPhones && db.blockedPhones[phone]) {
+            return res.status(200).json({
+              ok: true,
+              exists: true,
+              blocked: true,
+              reason: db.blockedPhones[phone].reason || 'Access restricted'
+            });
+          }
+          const m = (db.members || []).find((x) => x && x.phone === phone && !x.arch);
+          if (!m) return res.status(200).json({ ok: true, exists: false });
+          const deviceLocked = Boolean(m.deviceLock && Array.isArray(m.trustedDevices) && m.trustedDevices.length > 0 && devId && !m.trustedDevices.includes(devId));
+          return res.status(200).json({
+            ok: true,
+            exists: true,
+            hasPass: Boolean(m.pass || m.hasPass),
+            hasDob: Boolean(m.dob),
+            activated: Boolean(m.activated),
+            deviceLock: Boolean(m.deviceLock),
+            deviceLocked,
+            villageId: m.vid || ''
+          });
+        }
+
+        if (body.action === 'customer_login') {
+          const rl = await checkRateLimitAsync(`cust_login:${callerIp}`, 25, 5 * 60 * 1000);
+          if (!rl.allowed) {
+            res.setHeader('Retry-After', String(rl.retryAfterSec));
+            return res.status(429).json({ ok: false, error: `Too many login attempts. Please wait ${rl.retryAfterSec}s.` });
+          }
+          const db = await loadDb();
+          const tsSecret = String(process.env.TURNSTILE_SECRET_KEY || '').trim();
+          const capChk = tsSecret
+            ? await verifyTurnstileToken(body.turnstileToken, callerIp)
+            : verifyLoginCaptcha(body.captchaToken, body.captchaAnswer, db);
+          if (!capChk.ok) {
+            return res.status(403).json({ ok: false, captchaError: true, error: capChk.error || 'Bot protection check failed' });
+          }
+          db.loginFails = (db.loginFails && typeof db.loginFails === 'object') ? db.loginFails : {};
+          const phone = String(body.phone || '').trim();
+          const rawPwd = String(body.password || '');
+          const passHash = String(body.passHash || '').trim();
+          const devId = String(body.dev || '').trim();
+          if (db.blockedPhones && db.blockedPhones[phone]) {
+            return res.status(403).json({ ok: false, blocked: true, error: 'Account blocked by Administrator' });
+          }
+          if (devId && db.blocked && db.blocked[devId]) {
+            return res.status(403).json({ ok: false, blocked: true, error: 'Device permanently blocked by Administrator' });
+          }
+          const failRec = db.loginFails[phone];
+          if (failRec && failRec.lockedUntil && Date.now() < Number(failRec.lockedUntil)) {
+            const waitSec = Math.max(1, Math.ceil((Number(failRec.lockedUntil) - Date.now()) / 1000));
+            return res.status(429).json({ ok: false, error: `Account temporarily locked due to wrong passwords. Try again in ${waitSec}s.` });
+          }
+          const m = (db.members || []).find((x) => x && x.phone === phone && !x.arch);
+          if (!m) {
+            return res.status(403).json({ ok: false, error: 'Number not registered' });
+          }
+          if (m.deviceLock && Array.isArray(m.trustedDevices) && m.trustedDevices.length > 0 && devId && !m.trustedDevices.includes(devId)) {
+            return res.status(403).json({ ok: false, deviceLocked: true, error: 'Account locked to your trusted phone. Ask Admin / Collector to unlock new device.' });
+          }
+          if (m.pass && !verifyStoredPassword(rawPwd, passHash, m.pass)) {
+            const nextCount = ((failRec && failRec.count) || 0) + 1;
+            const lockedUntil = nextCount >= 5 ? (Date.now() + 15 * 60 * 1000) : 0;
+            db.loginFails[phone] = { count: nextCount, lastAt: Date.now(), lockedUntil };
+            await saveDb(db);
+            return res.status(403).json({ ok: false, attemptsLeft: Math.max(0, 5 - nextCount), error: 'Incorrect Password / PIN' });
+          }
+          if (db.loginFails[phone]) {
+            delete db.loginFails[phone];
+          }
+          // Transparently upgrade legacy SHA-256 hash to salted scrypt$ on valid password login
+          if (rawPwd && m.pass && !String(m.pass).startsWith('scrypt$')) {
+            m.pass = hashPasswordScrypt(rawPwd);
+          }
+          m.secVer = m.secVer || 1;
+
+          // Client Portal Login Email OTP verification (enabled whenever borrower has valid registered email)
+          const otpRequired = !(db.settings && db.settings.customerOtpEnabled === false) && Boolean(m.email && isValidEmail(m.email));
+          if (otpRequired) {
+            const otpCode = String(crypto.randomInt(100000, 1000000));
+            const challengeId = 'cotp_' + crypto.randomBytes(8).toString('hex');
+            db.pendingCustomerOtp = Array.isArray(db.pendingCustomerOtp) ? db.pendingCustomerOtp : [];
+            db.pendingCustomerOtp = db.pendingCustomerOtp.filter((c) => c && c.exp > Date.now()).slice(-30);
+            db.pendingCustomerOtp.push({
+              id: challengeId,
+              mid: m.id,
+              phone: m.phone,
+              codeHash: hashPasswordSha256(otpCode),
+              ip: callerIp,
+              tries: 0,
+              lastSentAt: Date.now(),
+              exp: Date.now() + 10 * 60 * 1000
+            });
+            await saveDb(db);
+            const mailRes = await sendCustomerLoginOtpEmail(m, otpCode, reqMeta(req), db).catch((err) => {
+              captureException(err, { endpoint: '/api/db', action: 'customer_login_otp' });
+              return { ok: false, code: 'MAIL_EXCEPTION', error: (err && err.message) || 'Mail send error' };
+            });
+            await saveDb(db);
+            const maskedEmail = m.email.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
+            return res.status(200).json({
+              ok: true,
+              requiresOtp: true,
+              challengeId,
+              maskedEmail,
+              emailSent: Boolean(mailRes && mailRes.ok),
+              mailStatus: (mailRes && mailRes.ok) ? 'SENT' : 'DELIVERY_ISSUE',
+              mailCode: (mailRes && mailRes.ok) ? 'SENT' : 'MAIL_DELIVERY_ISSUE'
+            });
+          }
+
+          const custToken = issueCustomerToken(m, db);
+          await saveDb(db);
+          setHttpOnlySessionCookie(res, 'gf_cust_sess', custToken, 30 * 86400, req);
+          return res.status(200).json({
+            ok: true,
+            custToken,
+            secVer: m.secVer,
+            mid: m.id,
+            name: m.name,
+            te: m.te,
+            hasDob: Boolean(m.dob),
+            activated: Boolean(m.activated)
+          });
+        }
+
+        if (body.action === 'resend_customer_otp') {
+          const rl = await checkRateLimitAsync(`cust_otp_resend:${callerIp}`, 8, 5 * 60 * 1000);
+          if (!rl.allowed) {
+            res.setHeader('Retry-After', String(rl.retryAfterSec));
+            return res.status(429).json({ ok: false, error: `Too many resend requests. Wait ${rl.retryAfterSec}s.` });
+          }
+          const db = await loadDb();
+          const challengeId = String(body.challengeId || '').trim();
+          db.pendingCustomerOtp = Array.isArray(db.pendingCustomerOtp) ? db.pendingCustomerOtp : [];
+          const idx = db.pendingCustomerOtp.findIndex((c) => c && c.id === challengeId);
+          if (idx === -1) {
+            return res.status(400).json({ ok: false, error: 'Login OTP session expired. Please sign in again.' });
+          }
+          const ch = db.pendingCustomerOtp[idx];
+          if (Date.now() > Number(ch.exp || 0)) {
+            db.pendingCustomerOtp.splice(idx, 1);
+            await saveDb(db);
+            return res.status(400).json({ ok: false, error: 'Login OTP session expired. Please sign in again.' });
+          }
+          if (Number(ch.tries || 0) >= 5) {
+            db.pendingCustomerOtp.splice(idx, 1);
+            await saveDb(db);
+            return res.status(429).json({ ok: false, error: 'Too many invalid OTP tries. Sign in again.' });
+          }
+          const elapsed = Date.now() - Number(ch.lastSentAt || 0);
+          if (elapsed < 15000) {
+            const waitSec = Math.max(1, Math.ceil((15000 - elapsed) / 1000));
+            return res.status(429).json({ ok: false, error: `Please wait ${waitSec}s before resending OTP.` });
+          }
+          const m = (db.members || []).find((x) => x && x.id === ch.mid && !x.arch);
+          if (!m || m.blocked || (db.blockedPhones && db.blockedPhones[m.phone]) || !m.email || !isValidEmail(m.email)) {
+            return res.status(403).json({ ok: false, error: 'Borrower email unavailable for OTP delivery' });
+          }
+          const otpCode = String(crypto.randomInt(100000, 1000000));
+          ch.codeHash = hashPasswordSha256(otpCode);
+          ch.lastSentAt = Date.now();
+          ch.exp = Date.now() + 10 * 60 * 1000;
+          await saveDb(db);
+          const mailRes = await sendCustomerLoginOtpEmail(m, otpCode, reqMeta(req), db).catch((err) => {
+            captureException(err, { endpoint: '/api/db', action: 'resend_customer_otp' });
+            return { ok: false, code: 'MAIL_EXCEPTION', error: (err && err.message) || 'Mail send error' };
+          });
+          await saveDb(db);
+          const maskedEmail = m.email.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
+          return res.status(200).json({
+            ok: true,
+            challengeId,
+            maskedEmail,
+            emailSent: Boolean(mailRes && mailRes.ok),
+            mailStatus: (mailRes && mailRes.ok) ? 'SENT' : 'DELIVERY_ISSUE',
+            mailCode: (mailRes && mailRes.ok) ? 'SENT' : 'MAIL_DELIVERY_ISSUE'
+          });
+        }
+
+        if (body.action === 'verify_customer_otp') {
+          const rl = await checkRateLimitAsync(`cust_otp:${callerIp}`, 25, 5 * 60 * 1000);
+          if (!rl.allowed) {
+            res.setHeader('Retry-After', String(rl.retryAfterSec));
+            return res.status(429).json({ ok: false, error: `Too many OTP attempts. Wait ${rl.retryAfterSec}s.` });
+          }
+          const db = await loadDb();
+          const challengeId = String(body.challengeId || '').trim();
+          const code = String(body.code || '').trim();
+          db.pendingCustomerOtp = Array.isArray(db.pendingCustomerOtp) ? db.pendingCustomerOtp : [];
+          const idx = db.pendingCustomerOtp.findIndex((c) => c && c.id === challengeId);
+          if (idx === -1) {
+            return res.status(400).json({ ok: false, error: 'Login OTP session expired. Please sign in again.' });
+          }
+          const ch = db.pendingCustomerOtp[idx];
+          if (Date.now() > Number(ch.exp || 0)) {
+            db.pendingCustomerOtp.splice(idx, 1);
+            await saveDb(db);
+            return res.status(400).json({ ok: false, error: 'Login OTP expired. Please sign in again.' });
+          }
+          if (Number(ch.tries || 0) >= 5) {
+            db.pendingCustomerOtp.splice(idx, 1);
+            await saveDb(db);
+            return res.status(429).json({ ok: false, error: 'Too many invalid OTP tries. Sign in again.' });
+          }
+          if (!/^\d{6}$/.test(code) || !safeEqual(hashPasswordSha256(code), ch.codeHash)) {
+            ch.tries = Number(ch.tries || 0) + 1;
+            await saveDb(db);
+            return res.status(403).json({ ok: false, attemptsLeft: Math.max(0, 5 - ch.tries), error: 'Incorrect 6-digit login OTP' });
+          }
+          db.pendingCustomerOtp.splice(idx, 1);
+          const m = (db.members || []).find((x) => x && x.id === ch.mid && !x.arch);
+          if (!m || m.blocked || (db.blockedPhones && db.blockedPhones[m.phone])) {
+            return res.status(403).json({ ok: false, error: 'Account unavailable' });
+          }
+          m.secVer = m.secVer || 1;
+          appendAuditLog(db, { actor: m.name || m.id, ip: callerIp, action: 'customer_login_otp', targetId: m.id, details: 'Borrower authenticated via Password + CAPTCHA + Email OTP' });
+          const custToken = issueCustomerToken(m, db);
+          await saveDb(db);
+          setHttpOnlySessionCookie(res, 'gf_cust_sess', custToken, 30 * 86400, req);
+          return res.status(200).json({
+            ok: true,
+            custToken,
+            secVer: m.secVer,
+            mid: m.id,
+            name: m.name,
+            te: m.te,
+            hasDob: Boolean(m.dob),
+            activated: Boolean(m.activated)
+          });
+        }
+
+        if (body.action === 'ping_activity') {
+          const db = await loadDb();
+          const s = getStaffSession(req, body, db);
+          if (s.ok && s.nonce) {
+            touchSessionActivity(db, { nonce: s.nonce });
+            await saveDb(db);
+            return res.status(200).json({ ok: true, active: true, role: s.role });
+          }
+          const cTok = extractCustomerTokenFromReq(req, body);
+          const cRes = verifyCustomerTokenWithDb(cTok, db);
+          if (cRes && cRes.nonce) {
+            touchSessionActivity(db, { nonce: cRes.nonce });
+            await saveDb(db);
+            return res.status(200).json({ ok: true, active: true, role: 'c' });
+          }
+          return res.status(401).json({ ok: false, expired: true, error: 'Session expired due to inactivity' });
+        }
+
+        if (body.action === 'customer_logout') {
+          const db = await loadDb();
+          const tok = extractCustomerTokenFromReq(req, body);
+          if (tok) {
+            const parsedTok = verifyActionToken(tok);
+            if (parsedTok.ok && parsedTok.data && parsedTok.data.nonce) {
+              db.revokedNonces = Array.isArray(db.revokedNonces) ? db.revokedNonces : [];
+              if (!db.revokedNonces.includes(parsedTok.data.nonce)) {
+                db.revokedNonces.push(parsedTok.data.nonce);
+                if (db.revokedNonces.length > 500) db.revokedNonces = db.revokedNonces.slice(-500);
+                await saveDb(db);
+              }
+            }
+          }
+          clearHttpOnlySessionCookie(res, 'gf_cust_sess', req);
+          return res.status(200).json({ ok: true, signedOut: true });
+        }
+
+        if (body.action === 'customer_setup_security') {
+          const rl = checkRateLimit(`cust_setup:${callerIp}`, 15, 10 * 60 * 1000);
+          if (!rl.allowed) {
+            res.setHeader('Retry-After', String(rl.retryAfterSec));
+            return res.status(429).json({ ok: false, error: `Too many requests. Wait ${rl.retryAfterSec}s.` });
+          }
+          const db = await loadDb();
+          const phone = String(body.phone || '').trim();
+          const dob = String(body.dob || '').trim();
+          const password = String(body.password || '');
+          const m = (db.members || []).find((x) => x && x.phone === phone && !x.arch);
+          if (!m) return res.status(404).json({ ok: false, error: 'Mobile number not registered' });
+          if (m.blocked || (db.blockedPhones && db.blockedPhones[phone])) {
+            return res.status(403).json({ ok: false, error: 'Account restricted by Administrator' });
+          }
+          if (m.pass) {
+            return res.status(409).json({ ok: false, error: 'Password already set. Use Sign In or Forgot Password reset link.' });
+          }
+          if (m.dob && dob && m.dob !== dob) {
+            return res.status(403).json({ ok: false, error: 'Date of Birth does not match registered record.' });
+          }
+          const check = validateStrongPassword(password, { name: m.name, te: m.te, phone: m.phone, dob: m.dob || dob });
+          if (!check.ok) {
+            return res.status(400).json({ ok: false, error: check.error });
+          }
+          m.dob = check.dob;
+          m.pass = hashPasswordScrypt(password);
+          m.hasPass = true;
+          m.secVer = (m.secVer || 1);
+          if (!m.consent) m.consent = { ts: Date.now(), by: 'self' };
+          let activationSent = false;
+          if (m.email && isValidEmail(m.email) && !m.activated) {
+            const actTok = signActionToken({ act: 'cust_activate', mid: m.id, phone: m.phone, email: m.email }, 7 * 86400 * 1000);
+            const actRes = await sendAccountActivationEmail(m, actTok, db).catch(() => ({ ok: false }));
+            activationSent = Boolean(actRes && actRes.ok);
+          }
+          appendAuditLog(db, { actor: m.name || m.id, ip: callerIp, action: 'customer_setup_security', targetId: m.id, details: 'Initial strong password & DOB set' });
+          await saveDb(db);
+          const sanM = Object.assign({}, m);
+          delete sanM.pass;
+          sanM.hasPass = true;
+          sanM.hasDob = true;
+          const setupTok = issueCustomerToken(m);
+          setHttpOnlySessionCookie(res, 'gf_cust_sess', setupTok, 30 * 86400, req);
+          return res.status(200).json({
+            ok: true,
+            custToken: setupTok,
+            secVer: m.secVer,
+            activationSent,
+            member: sanM
+          });
+        }
+
+        if (body.action === 'customer_change_password') {
+          const rl = checkRateLimit(`cust_chpw:${callerIp}`, 12, 10 * 60 * 1000);
+          if (!rl.allowed) {
+            res.setHeader('Retry-After', String(rl.retryAfterSec));
+            return res.status(429).json({ ok: false, error: `Too many requests. Wait ${rl.retryAfterSec}s.` });
+          }
+          const db = await loadDb();
+          const auth = (body._auth && typeof body._auth === 'object') ? body._auth : {};
+          const tokStr = extractCustomerTokenFromReq(req, body) || auth.custToken || '';
+          const tokM = tokStr ? verifyCustomerToken(tokStr, db) : null;
+          const m = tokM || (db.members || []).find((x) => x && x.phone === String(body.phone || auth.phone || '').trim() && !x.arch);
+          if (!m || m.blocked || (db.blockedPhones && db.blockedPhones[m.phone])) {
+            return res.status(403).json({ ok: false, error: 'Authentication required' });
+          }
+          const oldPass = String(body.oldPassword || '');
+          const oldHash = String(auth.oldPassHash || auth.passHash || '');
+          const sessionOk = Boolean(tokM && tokM.id === m.id);
+          const passMatchOk = Boolean(m.pass && verifyStoredPassword(oldPass, oldHash, m.pass));
+          if (!sessionOk && !passMatchOk) {
+            return res.status(403).json({ ok: false, error: 'Current password or verified session is required' });
+          }
+          if (m.pass && !passMatchOk) {
+            return res.status(403).json({ ok: false, error: 'Current password does not match' });
+          }
+          const dobIn = String(body.dob || '').trim() || m.dob || '';
+          if (m.dob && dobIn && m.dob !== dobIn) {
+            return res.status(403).json({ ok: false, error: 'Date of Birth does not match registered DOB' });
+          }
+          const check = validateStrongPassword(body.newPassword, { name: m.name, te: m.te, phone: m.phone, dob: dobIn });
+          if (!check.ok) {
+            return res.status(400).json({ ok: false, error: check.error });
+          }
+          m.dob = check.dob;
+          m.pass = hashPasswordScrypt(body.newPassword);
+          m.hasPass = true;
+          m.secVer = (m.secVer || 1) + 1;
+          appendAuditLog(db, { actor: m.name || m.id, ip: callerIp, action: 'customer_change_password', targetId: m.id, details: 'Strong password rotated' });
+          await saveDb(db);
+          if (m.email && isValidEmail(m.email)) {
+            await sendCustomerEmail(m.email, {
+              badge: 'PASSWORD UPDATED ✓',
+              title: 'Your Gangaya Finance Password Was Updated',
+              subject: `[Gangaya Finance] Password Changed Successfully`,
+              pairs: [['Account Holder', m.name], ['Mobile', m.phone], ['Security Action', 'Password changed & all other sessions signed out']]
+            }, db).catch(() => {});
+          }
+          return res.status(200).json({
+            ok: true,
+            custToken: issueCustomerToken(m),
+            secVer: m.secVer,
+            dob: m.dob
+          });
+        }
+
+        if (body.action === 'request_password_reset') {
+          const rl = checkRateLimit(`pwd_reset:${callerIp}`, 5, 10 * 60 * 1000);
+          if (!rl.allowed) {
+            res.setHeader('Retry-After', String(rl.retryAfterSec));
+            return res.status(429).json({ ok: false, error: `Too many reset requests. Try again in ${rl.retryAfterSec}s.` });
+          }
+          const db = await loadDb();
+          const phone = String(body.phone || '').trim();
+          const dobParsed = parseValidDob(body.dob);
+          if (!isValidPhone(phone)) return res.status(400).json({ ok: false, error: 'Enter a valid 10-digit mobile number' });
+          if (!dobParsed) return res.status(400).json({ ok: false, error: 'Enter a valid Date of Birth (YYYY-MM-DD)' });
+          const m = (db.members || []).find((x) => x && x.phone === phone && !x.arch);
+          if (!m) return res.status(404).json({ ok: false, error: 'Mobile number is not registered' });
+          if (m.blocked || (db.blockedPhones && db.blockedPhones[phone])) {
+            return res.status(403).json({ ok: false, error: 'Account restricted by Administrator' });
+          }
+          if (m.dob && m.dob !== dobParsed.dob) {
+            return res.status(403).json({ ok: false, error: 'Date of Birth does not match registered record' });
+          }
+          if (!m.email || !isValidEmail(m.email)) {
+            return res.status(400).json({ ok: false, error: 'No email registered on this account. Submit the Application form to register your email first.' });
+          }
+          if (!m.dob) m.dob = dobParsed.dob;
+          const resetToken = signActionToken({ act: 'cust_pwd_reset', mid: m.id, phone: m.phone }, 30 * 60 * 1000);
+          const sent = await sendPasswordResetEmail(m, resetToken, db);
+          await saveDb(db);
+          if (!sent || !sent.ok) {
+            return res.status(500).json({ ok: false, error: (sent && sent.error) || 'Failed to send reset link' });
+          }
+          const maskedEmail = m.email.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
+          return res.status(200).json({ ok: true, maskedEmail });
+        }
+
+        if (body.action === 'verify_reset_token') {
+          const db = await loadDb();
+          const tok = verifyActionToken(body.token);
+          if (!tok.ok || !tok.data || tok.data.act !== 'cust_pwd_reset') {
+            return res.status(tok.expired ? 410 : 400).json({
+              ok: false,
+              expired: Boolean(tok.expired),
+              reasonCode: tok.expired ? 'EXPIRED' : 'INVALID',
+              error: tok.expired
+                ? 'Password reset link has expired (30-min validity). Request a new link below.'
+                : 'Password reset link is invalid or corrupted. Request a new link below.'
+            });
+          }
+          const used = Array.isArray(db.usedActionNonces) ? db.usedActionNonces : [];
+          if (tok.data.nonce && used.some((n) => n && n.nonce === tok.data.nonce)) {
+            return res.status(409).json({
+              ok: false,
+              used: true,
+              reasonCode: 'ALREADY_USED',
+              error: 'This password reset link was already used and expired. Request a new reset link below.'
+            });
+          }
+          const m = (db.members || []).find((x) => x && x.id === tok.data.mid && !x.arch);
+          if (!m || m.blocked || (db.blockedPhones && db.blockedPhones[m.phone])) {
+            return res.status(404).json({ ok: false, reasonCode: 'UNAVAILABLE', error: 'Borrower account unavailable' });
+          }
+          return res.status(200).json({ ok: true, name: m.name, phone: m.phone, hasDob: Boolean(m.dob) });
+        }
+
+        if (body.action === 'complete_password_reset') {
+          const db = await loadDb();
+          const tok = verifyActionToken(body.token);
+          if (!tok.ok || !tok.data || tok.data.act !== 'cust_pwd_reset') {
+            return res.status(400).json({ ok: false, error: 'Password reset link is invalid or expired.' });
+          }
+          db.usedActionNonces = Array.isArray(db.usedActionNonces) ? db.usedActionNonces : [];
+          if (tok.data.nonce && db.usedActionNonces.some((n) => n && n.nonce === tok.data.nonce)) {
+            return res.status(409).json({ ok: false, error: 'This reset link was already used.' });
+          }
+          const m = (db.members || []).find((x) => x && x.id === tok.data.mid && !x.arch);
+          if (!m) return res.status(404).json({ ok: false, error: 'Account not found' });
+          const dobIn = String(body.dob || '').trim() || m.dob || '';
+          if (m.dob && dobIn && m.dob !== dobIn) {
+            return res.status(403).json({ ok: false, error: 'Date of Birth does not match account record' });
+          }
+          const check = validateStrongPassword(body.password, { name: m.name, te: m.te, phone: m.phone, dob: dobIn });
+          if (!check.ok) {
+            return res.status(400).json({ ok: false, error: check.error });
+          }
+          m.dob = check.dob;
+          m.pass = hashPasswordScrypt(body.password);
+          m.hasPass = true;
+          m.activated = true;
+          m.emailVerified = true;
+          m.secVer = (m.secVer || 1) + 1;
+          if (tok.data.nonce) db.usedActionNonces = db.usedActionNonces.concat([{ nonce: tok.data.nonce, ts: Date.now() }]).slice(-250);
+          appendAuditLog(db, { actor: m.name || m.id, ip: callerIp, action: 'complete_password_reset', targetId: m.id, details: 'Password reset via email link' });
+          await saveDb(db);
+          if (m.email && isValidEmail(m.email)) {
+            await sendCustomerEmail(m.email, {
+              badge: 'PASSWORD RESET COMPLETE ✓',
+              title: 'Password Successfully Reset',
+              subject: '[Gangaya Finance] Password Reset Confirmation',
+              pairs: [['Account Holder', m.name], ['Mobile', m.phone], ['Status', 'Strong Password Active ✓']]
+            }, db).catch(() => {});
+          }
+          return res.status(200).json({ ok: true, phone: m.phone, name: m.name });
+        }
+
+        if (body.action === 'request_activation_email') {
+          const rl = checkRateLimit(`act_email:${callerIp}`, 6, 10 * 60 * 1000);
+          if (!rl.allowed) {
+            res.setHeader('Retry-After', String(rl.retryAfterSec));
+            return res.status(429).json({ ok: false, error: `Please wait ${rl.retryAfterSec}s before requesting another link.` });
+          }
+          const db = await loadDb();
+          const auth = (body._auth && typeof body._auth === 'object') ? body._auth : {};
+          const tokStr = extractCustomerTokenFromReq(req, body) || auth.custToken || '';
+          const tokM = tokStr ? verifyCustomerToken(tokStr, db) : null;
+          const m = tokM || (db.members || []).find((x) => x && !x.arch && ((body.mid && x.id === body.mid) || (body.phone && x.phone === body.phone)));
+          if (!m) return res.status(404).json({ ok: false, error: 'Member not found' });
+          const staffSess = getStaffSession(req, body, db);
+          const authorized = Boolean(staffSess.ok && staffSess.role === 'a') || Boolean(tokM && tokM.id === m.id) || (auth.phone === m.phone && (!m.pass || safeEqual(auth.passHash, m.pass)));
+          if (!authorized) return res.status(403).json({ ok: false, error: 'Authentication required' });
+          if (!m.email || !isValidEmail(m.email)) {
+            return res.status(400).json({ ok: false, error: 'Add an email address via Application form first.' });
+          }
+          const actTok = signActionToken({ act: 'cust_activate', mid: m.id, phone: m.phone, email: m.email }, 7 * 86400 * 1000);
+          const sent = await sendAccountActivationEmail(m, actTok, db);
+          await saveDb(db);
+          return res.status(200).json(Object.assign({ ok: Boolean(sent && sent.ok), to: m.email }, sent));
+        }
+
+        if (body.action === 'dpdp_request') {
+          const db = await loadDb();
+          const tokStr = extractCustomerTokenFromReq(req, body);
+          const m = (tokStr ? verifyCustomerToken(tokStr, db) : null) || verifyCustomerWriteAuth(body._auth, db);
+          if (!m) {
+            return res.status(403).json({ ok: false, error: 'Sign in required to submit a DPDP data request' });
+          }
+          const reqType = body.reqType === 'export' ? 'export' : 'erasure';
+          const reason = String(body.reason || '').trim().slice(0, 240);
+          const bal = computeBorrowerBalancesPaise(db, m.id);
+          db.dpdpRequests = Array.isArray(db.dpdpRequests) ? db.dpdpRequests : [];
+
+          if (reqType === 'export') {
+            const safeMember = Object.assign({}, m);
+            delete safeMember.pass;
+            const exportBundle = {
+              exportedAt: new Date().toISOString(),
+              member: safeMember,
+              txns: (db.txns || []).filter((t) => t && t.mid === m.id),
+              rcpts: (db.rcpts || []).filter((r) => r && r.mid === m.id),
+              balances: bal
+            };
+            appendAuditLog(db, { actor: m.name || m.id, ip: callerIp, action: 'dpdp_data_export', targetId: m.id, details: 'Borrower downloaded DPDP JSON export' });
+            await saveDb(db);
+            return res.status(200).json({ ok: true, reqType: 'export', exportData: exportBundle });
+          }
+
+          if (bal.dueRs > 0) {
+            return res.status(409).json({
+              ok: false,
+              error: `Cannot erase account while active loan balance (Rs. ${bal.dueRs}) remains unsettled.`,
+              due: bal.dueRs
+            });
+          }
+          const dup = db.dpdpRequests.find((r) => r && r.mid === m.id && r.status === 'pending_admin');
+          if (!dup) {
+            db.dpdpRequests.unshift({
+              id: 'DPDP' + Date.now().toString(36).toUpperCase(),
+              mid: m.id,
+              name: m.name,
+              phone: m.phone,
+              reqType: 'erasure',
+              reason: reason || 'Borrower requested account erasure under DPDP Act',
+              dueAtRequest: bal.dueRs,
+              status: 'pending_admin',
+              ts: Date.now()
+            });
+            await notifyAdminEvent('support_message', { mid: m.id, name: m.name, phone: m.phone, text: `[DPDP Erasure Request] ${m.name} (${m.phone}) requested account erasure: ${reason || 'DPDP Act right to erasure'}` }, db).catch(() => {});
+            appendAuditLog(db, { actor: m.name || m.id, ip: callerIp, action: 'dpdp_erasure_requested', targetId: m.id, details: 'Pending Admin approval' });
+            await saveDb(db);
+          }
+          return res.status(200).json({ ok: true, reqType: 'erasure', status: 'pending_admin' });
+        }
+
+        if (body.action === 'process_dpdp_request') {
+          const db = await loadDb();
+          const sess = getStaffSession(req, body, db);
+          if (!sess.ok || sess.role !== 'a') {
+            return res.status(403).json({ ok: false, error: 'Admin authorization required to process DPDP erasure' });
+          }
+          db.dpdpRequests = Array.isArray(db.dpdpRequests) ? db.dpdpRequests : [];
+          const reqItem = db.dpdpRequests.find((r) => r && r.id === String(body.requestId || ''));
+          if (!reqItem) return res.status(404).json({ ok: false, error: 'DPDP request not found' });
+          const decision = body.decision === 'reject' ? 'rejected' : 'erased';
+          if (decision === 'rejected') {
+            reqItem.status = 'rejected';
+            reqItem.resolvedAt = Date.now();
+            reqItem.resolvedBy = 'Admin';
+            appendAuditLog(db, { actor: 'Admin', ip: callerIp, action: 'dpdp_erasure_rejected', targetId: reqItem.mid, details: reqItem.id });
+            await saveDb(db);
+            return res.status(200).json({ ok: true, status: 'rejected' });
+          }
+          const m = (db.members || []).find((x) => x && x.id === reqItem.mid);
+          if (m) {
+            const bal = computeBorrowerBalancesPaise(db, m.id);
+            if (bal.dueRs > 0) {
+              return res.status(409).json({ ok: false, error: `Active loan due Rs. ${bal.dueRs} must be settled before erasure` });
+            }
+            const anonTag = 'Erased User #' + String(m.id).slice(-4).toUpperCase();
+            m.name = anonTag;
+            m.te = anonTag;
+            m.phone = '0000000000';
+            m.email = '';
+            m.address = '';
+            m.dob = '';
+            m.aadhaar = '';
+            m.pass = '';
+            m.hasPass = false;
+            m.arch = true;
+            m.erasedAt = Date.now();
+            if (db.kyc && db.kyc[m.id]) delete db.kyc[m.id];
+            if (db.chats && db.chats[m.id]) delete db.chats[m.id];
+          }
+          reqItem.status = 'erased';
+          reqItem.resolvedAt = Date.now();
+          reqItem.resolvedBy = 'Admin';
+          appendAuditLog(db, { actor: 'Admin', ip: callerIp, action: 'dpdp_erasure_executed', targetId: reqItem.mid, details: `Anonymized PII for ${reqItem.id}` });
+          await saveDb(db);
+          return res.status(200).json({ ok: true, status: 'erased', dpdpRequests: db.dpdpRequests });
+        }
+
+        const publicSecActions = ['lock', 'appeal'];
+        const adminSecActions = ['unlock', 'unlockAll', 'block', 'unblock', 'blockPhone', 'unblockPhone'];
+        const secActions = publicSecActions.concat(adminSecActions);
+
+        if (secActions.includes(body.action)) {
+          const db = await loadDb();
+          if (adminSecActions.includes(body.action)) {
+            const sess = getStaffSession(req, body, db);
+            if (!sess.ok || sess.role !== 'a') {
+              return res.status(403).json({ ok: false, error: 'Unauthorized: Admin authentication required for security changes' });
+            }
+          }
+          db.locks = (db.locks && typeof db.locks === 'object') ? db.locks : {};
+          db.blocked = (db.blocked && typeof db.blocked === 'object') ? db.blocked : {};
+          db.blockedPhones = (db.blockedPhones && typeof db.blockedPhones === 'object') ? db.blockedPhones : {};
+          const meta = reqMeta(req);
+          const secResp = extra => Object.assign({ ok: true, timestamp: Date.now(), cloud: true, locks: db.locks, blocked: db.blocked, blockedPhones: db.blockedPhones }, extra || {});
+
+          if (body.action === 'lock' && body.dev && typeof body.dev === 'string') {
+            if (db.blocked[body.dev]) {
+              return res.status(200).json(secResp({ blockedDev: true }));
+            }
+            const prev = db.locks[body.dev] || {};
+            const entry = (body.entry && typeof body.entry === 'object') ? body.entry : {};
+            db.locks[body.dev] = Object.assign({}, prev, {
+              ts: entry.ts || prev.ts || Date.now(),
+              appeal: typeof entry.appeal === 'string' ? entry.appeal.slice(0, 300) : (prev.appeal || ''),
+              appealWho: typeof entry.appealWho === 'string' ? entry.appealWho.slice(0, 120) : (prev.appealWho || ''),
+              appealTs: entry.appealTs || prev.appealTs || undefined,
+              ua: entry.ua || prev.ua || '',
+              uaRaw: meta.uaRaw || entry.uaRaw || prev.uaRaw || '',
+              ip: meta.ip || prev.ip || '',
+              city: meta.city || prev.city || '',
+              region: meta.region || prev.region || '',
+              country: meta.country || prev.country || '',
+              screen: entry.screen || prev.screen || '',
+              tz: entry.tz || prev.tz || '',
+              attemptedRole: entry.attemptedRole || prev.attemptedRole || '',
+              attemptsLog: Array.isArray(entry.attemptsLog) ? entry.attemptsLog.slice(-6) : (prev.attemptsLog || []),
+              knownUser: (entry.knownUser && typeof entry.knownUser === 'object') ? entry.knownUser : (prev.knownUser || null)
+            });
+            await notifyAdminEvent('device_lock', { dev: body.dev, entry: db.locks[body.dev] }, db).catch(() => {});
+            await saveDb(db);
+            return res.status(200).json(secResp());
+          }
+          if (body.action === 'appeal' && body.dev && typeof body.dev === 'string') {
+            if (db.blocked[body.dev]) {
+              return res.status(200).json(secResp({ blockedDev: true }));
+            }
+            if (!db.locks[body.dev]) {
+              return res.status(200).json(secResp({ unlocked: true }));
+            }
+            db.locks[body.dev].appeal = String(body.appeal || '').slice(0, 300);
+            if (typeof body.appealWho === 'string') db.locks[body.dev].appealWho = body.appealWho.trim().slice(0, 120);
+            db.locks[body.dev].appealTs = body.appealTs || Date.now();
+            if (meta.ip && !db.locks[body.dev].ip) db.locks[body.dev].ip = meta.ip;
+            if (meta.city && !db.locks[body.dev].city) db.locks[body.dev].city = meta.city;
+            if (meta.region && !db.locks[body.dev].region) db.locks[body.dev].region = meta.region;
+            await notifyAdminEvent('device_appeal', { dev: body.dev, appeal: db.locks[body.dev].appeal, entry: db.locks[body.dev] }, db).catch(() => {});
+            await saveDb(db);
+            return res.status(200).json(secResp());
+          }
+          if (body.action === 'unlock' && body.dev && typeof body.dev === 'string') {
+            delete db.locks[body.dev];
+            await saveDb(db);
+            return res.status(200).json(secResp());
+          }
+          if (body.action === 'unlockAll') {
+            db.locks = {};
+            await saveDb(db);
+            return res.status(200).json(secResp());
+          }
+          if (body.action === 'block' && body.dev && typeof body.dev === 'string') {
+            const fromLock = db.locks[body.dev] || {};
+            const extra = (body.entry && typeof body.entry === 'object') ? body.entry : {};
+            db.blocked[body.dev] = Object.assign({}, fromLock, extra, {
+              ts: Date.now(),
+              lockTs: fromLock.ts || extra.lockTs || undefined,
+              reason: String(body.reason || extra.reason || 'Blocked by Admin').slice(0, 200),
+              blockedBy: 'Admin'
+            });
+            delete db.locks[body.dev];
+            await saveDb(db);
+            return res.status(200).json(secResp());
+          }
+          if (body.action === 'unblock' && body.dev && typeof body.dev === 'string') {
+            delete db.blocked[body.dev];
+            await saveDb(db);
+            return res.status(200).json(secResp());
+          }
+          if (body.action === 'blockPhone' && body.phone && typeof body.phone === 'string') {
+            const ph = body.phone.trim();
+            db.blockedPhones[ph] = {
+              ts: Date.now(),
+              name: String(body.name || '').slice(0, 80),
+              reason: String(body.reason || 'Blocked by Admin').slice(0, 200)
+            };
+            if (Array.isArray(db.members)) {
+              db.members.forEach(m => { if (m && m.phone === ph) m.blocked = true; });
+            }
+            await saveDb(db);
+            return res.status(200).json(secResp());
+          }
+          if (body.action === 'unblockPhone' && body.phone && typeof body.phone === 'string') {
+            const ph = body.phone.trim();
+            delete db.blockedPhones[ph];
+            if (Array.isArray(db.members)) {
+              db.members.forEach(m => { if (m && m.phone === ph) m.blocked = false; });
+            }
+            await saveDb(db);
+            return res.status(200).json(secResp());
+          }
+          return res.status(400).json({ error: 'Invalid security action' });
+        }
+
+        if (req.query && req.query.blockedPath === '1') {
+          return res.status(404).json({ ok: false, error: 'Not found' });
+        }
+        const cloudDb = await loadDb();
+        const staffSess = getStaffSession(req, body, cloudDb);
+        const isStaffWrite = Boolean(staffSess.ok);
+        const isAdminRole = Boolean(staffSess.ok && staffSess.role === 'a');
+        const cookieCustTok = extractCustomerTokenFromReq(req, body);
+        const cookieCustM = !isStaffWrite && cookieCustTok ? verifyCustomerToken(cookieCustTok, cloudDb) : null;
+        const custMember = !isStaffWrite ? (cookieCustM || verifyCustomerWriteAuth(body._auth, cloudDb)) : null;
+        if (!isStaffWrite && !custMember) {
+          return res.status(403).json({ ok: false, error: 'Unauthorized database write rejected' });
+        }
+
+        if (!isStaffWrite && custMember) {
+          const updated = applyScopedCustomerUpdate(cloudDb, custMember, body, callerIp);
+          const cSave = await saveDb(updated);
+          const freshCustTok = issueCustomerToken(custMember);
+          setHttpOnlySessionCookie(res, 'gf_cust_sess', freshCustTok, 30 * 86400, req);
+          return res.status(200).json({ ok: true, timestamp: Date.now(), cloud: true, scoped: 'customer', _rev: cSave._rev, custToken: freshCustTok });
+        }
+
+        if (isStaffWrite && body.action === 'record_payment') {
+          const targetMid = String(body.mid || '').trim();
+          const m = (cloudDb.members || []).find((x) => x && x.id === targetMid && !x.arch);
+          if (!m) return res.status(404).json({ ok: false, error: 'Member not found' });
+          const reqAmt = Number(body.amt || 0);
+          const mode = ['cash', 'upi'].includes(String(body.mode || '').toLowerCase()) ? String(body.mode).toLowerCase() : '';
+          const utr = String(body.utr || '').trim();
+          if (!mode) return res.status(400).json({ ok: false, error: 'Invalid payment mode' });
+          if (utr && !/^\d{12}$/.test(utr)) return res.status(400).json({ ok: false, error: 'UTR must be 12 digits' });
+          if (!isValidPositiveRupees(reqAmt, 5000000)) {
+            return res.status(400).json({ ok: false, error: 'Enter a whole amount above Rs. 0' });
+          }
+          const balBefore = computeBorrowerBalancesPaise(cloudDb, m.id);
+          if (balBefore.dueRs <= 0) {
+            return res.status(400).json({ ok: false, error: 'Loan already fully cleared' });
+          }
+          if (reqAmt > balBefore.dueRs) {
+            return res.status(400).json({ ok: false, error: `Maximum payable is ${inr(balBefore.dueRs)}` });
+          }
+          if (utr && ((cloudDb.txns || []).some((t) => t && t.utr === utr))) {
+            return res.status(409).json({ ok: false, error: 'This UTR was already recorded in the ledger' });
+          }
+
+          const now = Date.now();
+          const todayIst = istDate(now);
+          const txnId = crypto.randomBytes(4).toString('hex');
+          const receiptId = String(body.receiptId || '').trim().slice(0, 32) || `RCPT${String(now).slice(-6)}`;
+          const actorLabel = isAdminRole ? 'Admin' : 'Collector';
+
+          cloudDb.txns = Array.isArray(cloudDb.txns) ? cloudDb.txns : [];
+          cloudDb.rcpts = Array.isArray(cloudDb.rcpts) ? cloudDb.rcpts : [];
+          cloudDb.notifs = Array.isArray(cloudDb.notifs) ? cloudDb.notifs : [];
+          cloudDb.proofs = Array.isArray(cloudDb.proofs) ? cloudDb.proofs : [];
+
+          const txnObj = {
+            id: txnId,
+            mid: m.id,
+            type: 'pay',
+            amt: reqAmt,
+            mode,
+            utr,
+            rcpt: receiptId,
+            d: todayIst,
+            ts: now,
+            updatedAt: now,
+            by: body.by === 'Client' ? 'Client' : actorLabel,
+            sent: false
+          };
+          cloudDb.txns.push(txnObj);
+          const balAfter = computeBorrowerBalancesPaise(cloudDb, m.id);
+          const rcptObj = {
+            id: receiptId,
+            tid: txnId,
+            mid: m.id,
+            amt: reqAmt,
+            mode,
+            utr,
+            d: todayIst,
+            ts: now,
+            updatedAt: now,
+            by: txnObj.by,
+            bal: balAfter.dueRs
+          };
+          cloudDb.rcpts.push(rcptObj);
+
+          if (body.proofId) {
+            const pf = cloudDb.proofs.find((p) => p && p.id === String(body.proofId));
+            if (pf && pf.status === 'pending') {
+              pf.status = 'verified';
+              pf.receiptId = receiptId;
+              pf.updatedAt = now;
+              pf.ts = Math.max(Number(pf.ts || 0), now);
+            }
+          }
+
+          appendAuditLog(cloudDb, {
+            actor: actorLabel,
+            ip: callerIp,
+            action: 'payment_recorded',
+            targetId: txnId,
+            details: `mid=${m.id} amt=${reqAmt} mode=${mode} rcpt=${receiptId}`
+          });
+
+          const paySaveRes = await saveDb(cloudDb);
+          if (process.env.VERCEL && !paySaveRes.cloud) {
+            return res.status(503).json({
+              ok: false,
+              cloud: false,
+              error: 'Cloud database sync failed — payment NOT saved and receipt email NOT sent. Please retry.'
+            });
+          }
+
+          let mailSent = false;
+          if (body.sendEmail !== false && isValidEmail(m.email)) {
+            const mailRes = await sendCustomerEmail(m.email, {
+              member: m,
+              badge: `OFFICIAL RECEIPT #${receiptId}`,
+              title: `Payment Receipt #${receiptId} (${inr(reqAmt)})`,
+              subject: `[Gangaya Finance] Payment Receipt #${receiptId} · ${inr(reqAmt)}`,
+              ctaLabel: 'Verify Receipt Online',
+              pairs: [
+                ['Receipt No', receiptId],
+                ['Borrower', m.name],
+                ['Amount Credited', inr(reqAmt)],
+                ['Payment Mode', mode.toUpperCase()],
+                ['UTR Reference', utr || '-'],
+                ['Remaining Balance', inr(balAfter.dueRs)],
+                ['Date (IST)', todayIst]
+              ]
+            }, cloudDb).catch(() => ({ ok: false }));
+            mailSent = Boolean(mailRes && mailRes.ok);
+            await saveDb(cloudDb).catch(() => {});
+          }
+
+          return res.status(200).json({
+            ok: true,
+            cloud: paySaveRes.cloud,
+            _rev: cloudDb._rev,
+            txn: txnObj,
+            rcpt: rcptObj,
+            balAfter: balAfter.dueRs,
+            mailSent
+          });
+        }
+
+        const deletedIds = new Set(Array.isArray(body._deletedIds) ? body._deletedIds.map(String) : []);
+        if (!isAdminRole && deletedIds.size > 0) {
+          return res.status(403).json({ ok: false, error: 'Forbidden: Only Admin can delete ledger records' });
+        }
+
+        if (body.strictRev && body._rev !== undefined && Number(cloudDb._rev || 1) !== Number(body._rev)) {
+          return res.status(409).json({
+            ok: false,
+            conflict: true,
+            error: 'Concurrent update detected from another device. Reload latest ledger before saving.',
+            serverRev: Number(cloudDb._rev || 1)
+          });
+        }
+
+        const payloadToSave = Object.assign({}, body);
+        delete payloadToSave.adminHash;
+        delete payloadToSave.staffToken;
+        delete payloadToSave.strictRev;
+        delete payloadToSave._auth;
+        delete payloadToSave._deletedIds;
+
+        const mergeFinancialList = (remoteArr, incArr, keyName) => {
+          const map = new Map();
+          for (const item of (Array.isArray(remoteArr) ? remoteArr : [])) {
+            if (item && item.id && !(isAdminRole && deletedIds.has(item.id))) map.set(item.id, item);
+          }
+          for (const item of (Array.isArray(incArr) ? incArr : [])) {
+            if (!item || !item.id || (isAdminRole && deletedIds.has(item.id))) continue;
+            if (keyName === 'txns') {
+              const a = Number(item.amt);
+              if (!isValidPositiveRupees(a, 5000000)) continue;
+            }
+            const prev = map.get(item.id);
+            if (!prev) {
+              if (keyName === 'txns' && item.d && !isReasonableLedgerDate(item.d)) continue;
+              map.set(item.id, item);
+            } else if (isAdminRole || keyName !== 'txns') {
+              const pTs = Math.max(Number(prev.updatedAt || 0), Number(prev.ts || 0));
+              const cTs = Math.max(Number(item.updatedAt || 0), Number(item.ts || 0));
+              map.set(item.id, cTs >= pTs ? Object.assign({}, prev, item) : prev);
+            }
+          }
+          return [...map.values()];
+        };
+
+        if (cloudDb && typeof cloudDb === 'object') {
+          mergeMemberMediaBack(payloadToSave, cloudDb);
+          if (!isAdminRole) {
+            // Collectors cannot alter settings, wipe/archive existing members, or mutate admin application decisions
+            payloadToSave.settings = cloudDb.settings;
+            payloadToSave.applications = cloudDb.applications;
+            if (Array.isArray(cloudDb.members)) {
+              const existingIds = new Set(cloudDb.members.filter(Boolean).map((x) => x.id));
+              const newCollectorsAdded = (Array.isArray(payloadToSave.members) ? payloadToSave.members : []).filter((x) => x && x.id && !existingIds.has(x.id));
+              payloadToSave.members = cloudDb.members.concat(newCollectorsAdded);
+            }
+          }
+          if (!body._allowEmpty && Array.isArray(cloudDb.members) && cloudDb.members.length > 0 && (!Array.isArray(payloadToSave.members) || payloadToSave.members.length === 0)) {
+            payloadToSave.members = cloudDb.members;
+          }
+          if (!body._allowEmpty && Array.isArray(cloudDb.villages) && cloudDb.villages.length > 0 && (!Array.isArray(payloadToSave.villages) || payloadToSave.villages.length === 0)) {
+            payloadToSave.villages = cloudDb.villages;
+          }
+          payloadToSave.auditLogs = Array.isArray(cloudDb.auditLogs) ? cloudDb.auditLogs.slice() : [];
+
+          const prevTxnMap = new Map((cloudDb.txns || []).filter(Boolean).map((t) => [t.id, t]));
+          payloadToSave.txns = mergeFinancialList(cloudDb.txns, payloadToSave.txns, 'txns');
+          payloadToSave.rcpts = mergeFinancialList(cloudDb.rcpts, payloadToSave.rcpts, 'rcpts');
+          payloadToSave.proofs = mergeFinancialList(cloudDb.proofs, payloadToSave.proofs, 'proofs');
+          payloadToSave.reqs = mergeFinancialList(cloudDb.reqs, payloadToSave.reqs, 'reqs');
+          payloadToSave.notifs = mergeFinancialList(cloudDb.notifs, payloadToSave.notifs, 'notifs');
+          payloadToSave.pnotes = mergeFinancialList(cloudDb.pnotes, payloadToSave.pnotes, 'pnotes');
+          payloadToSave.bugs = mergeFinancialList(cloudDb.bugs, payloadToSave.bugs, 'bugs');
+
+          // Audit financial changes (created, edited, or deleted transactions)
+          const nextTxnMap = new Map(payloadToSave.txns.filter(Boolean).map((t) => [t.id, t]));
+          for (const t of payloadToSave.txns) {
+            if (!t || !t.id) continue;
+            const prevT = prevTxnMap.get(t.id);
+            if (!prevT) {
+              appendAuditLog(payloadToSave, { actor: t.by || (isAdminRole ? 'Admin' : 'Collector'), ip: callerIp, action: t.type === 'loan' ? 'loan_created' : 'payment_recorded', targetId: t.id, details: `mid=${t.mid} amt=${t.amt}` });
+            } else if (Number(prevT.amt) !== Number(t.amt) || Number(prevT.repay || 0) !== Number(t.repay || 0)) {
+              appendAuditLog(payloadToSave, { actor: 'Admin', ip: callerIp, action: 'txn_edited', targetId: t.id, details: `oldAmt=${prevT.amt} newAmt=${t.amt}` });
+            }
+          }
+          for (const [id, prevT] of prevTxnMap.entries()) {
+            if (!nextTxnMap.has(id)) {
+              appendAuditLog(payloadToSave, { actor: 'Admin', ip: callerIp, action: 'txn_deleted', targetId: id, details: `mid=${prevT.mid} amt=${prevT.amt}` });
+            }
+          }
+
+          if (cloudDb.locks && typeof cloudDb.locks === 'object') payloadToSave.locks = cloudDb.locks;
+          else if (!payloadToSave.locks || typeof payloadToSave.locks !== 'object') payloadToSave.locks = {};
+          if (cloudDb.blocked && typeof cloudDb.blocked === 'object') payloadToSave.blocked = cloudDb.blocked;
+          else if (!payloadToSave.blocked || typeof payloadToSave.blocked !== 'object') payloadToSave.blocked = {};
+          if (cloudDb.blockedPhones && typeof cloudDb.blockedPhones === 'object') payloadToSave.blockedPhones = cloudDb.blockedPhones;
+          else if (!payloadToSave.blockedPhones || typeof payloadToSave.blockedPhones !== 'object') payloadToSave.blockedPhones = {};
+          if (Array.isArray(cloudDb.mailLogs)) payloadToSave.mailLogs = cloudDb.mailLogs;
+          if (Array.isArray(cloudDb.agentRuns)) payloadToSave.agentRuns = cloudDb.agentRuns;
+          if (Array.isArray(cloudDb.usedActionNonces)) payloadToSave.usedActionNonces = cloudDb.usedActionNonces;
+          if (Array.isArray(cloudDb.revokedNonces)) payloadToSave.revokedNonces = cloudDb.revokedNonces;
+          if (Array.isArray(cloudDb.backups)) payloadToSave.backups = cloudDb.backups;
+          if (Array.isArray(cloudDb.dpdpRequests)) payloadToSave.dpdpRequests = cloudDb.dpdpRequests;
+          if (Array.isArray(cloudDb.gatewayOrders)) payloadToSave.gatewayOrders = cloudDb.gatewayOrders;
+          if (Array.isArray(cloudDb.gatewaySubmissions)) payloadToSave.gatewaySubmissions = cloudDb.gatewaySubmissions;
+          if (Array.isArray(cloudDb.fieldRequests)) payloadToSave.fieldRequests = cloudDb.fieldRequests;
+          if (Array.isArray(cloudDb.adminNotices)) payloadToSave.adminNotices = cloudDb.adminNotices;
+          if (cloudDb.lastPortalReplacementAt && typeof cloudDb.lastPortalReplacementAt === 'object') payloadToSave.lastPortalReplacementAt = cloudDb.lastPortalReplacementAt;
+          if (cloudDb.sessionLastActive && typeof cloudDb.sessionLastActive === 'object') payloadToSave.sessionLastActive = cloudDb.sessionLastActive;
+          if (cloudDb.pending2fa && typeof cloudDb.pending2fa === 'object') payloadToSave.pending2fa = cloudDb.pending2fa;
+          if (Array.isArray(cloudDb.pendingCustomerOtp)) payloadToSave.pendingCustomerOtp = cloudDb.pendingCustomerOtp;
+          if (cloudDb.loginFails && typeof cloudDb.loginFails === 'object') payloadToSave.loginFails = cloudDb.loginFails;
+          if (isAdminRole && (Array.isArray(cloudDb.applications) || Array.isArray(payloadToSave.applications))) {
+            payloadToSave.applications = dedupeApplications(
+              (Array.isArray(cloudDb.applications) ? cloudDb.applications : []).concat(
+                Array.isArray(payloadToSave.applications) ? payloadToSave.applications : []
+              )
+            );
+          }
+          if (cloudDb.lastMonthlyReportKey) payloadToSave.lastMonthlyReportKey = cloudDb.lastMonthlyReportKey;
+          if (cloudDb.lastEveningReportKey) payloadToSave.lastEveningReportKey = cloudDb.lastEveningReportKey;
+          if (cloudDb.lastAutoReminderDayKey) payloadToSave.lastAutoReminderDayKey = cloudDb.lastAutoReminderDayKey;
+          if (cloudDb.lastReminderEmailSent && typeof cloudDb.lastReminderEmailSent === 'object') {
+            payloadToSave.lastReminderEmailSent = cloudDb.lastReminderEmailSent;
+          }
+          if (cloudDb.settings && typeof cloudDb.settings === 'object') {
+            payloadToSave.settings = payloadToSave.settings || {};
+            if (Array.isArray(cloudDb.settings.allowedAdminIps)) payloadToSave.settings.allowedAdminIps = cloudDb.settings.allowedAdminIps.map(normalizeIp);
+            if (typeof cloudDb.settings.adminIpLock === 'boolean') payloadToSave.settings.adminIpLock = cloudDb.settings.adminIpLock;
+            if (cloudDb.settings.collectorPassHash) payloadToSave.settings.collectorPassHash = cloudDb.settings.collectorPassHash;
+            if (typeof cloudDb.settings.admin2faEnabled === 'boolean') payloadToSave.settings.admin2faEnabled = cloudDb.settings.admin2faEnabled;
+          }
+          if (Array.isArray(payloadToSave.members)) {
+            payloadToSave.members.forEach(m => { if (m && m.phone) m.blocked = Boolean(payloadToSave.blockedPhones[m.phone]); });
+          }
+        }
+        const saveRes = await saveDb(payloadToSave);
+        if (process.env.VERCEL && !saveRes.cloud) {
+          return res.status(503).json({
+            ok: false,
+            cloud: false,
+            error: 'Cloud database sync failed. Changes were NOT saved to server.'
+          });
+        }
+        return res.status(200).json({ ok: true, timestamp: Date.now(), cloud: Boolean(saveRes.cloud), _rev: saveRes._rev, locks: payloadToSave.locks, blocked: payloadToSave.blocked, blockedPhones: payloadToSave.blockedPhones });
+      }
+      return res.status(400).json({ error: 'Invalid payload' });
+    } catch (err) {
+      captureException(err, { endpoint: '/api/db' });
+      return res.status(500).json({ ok: false, error: 'Internal server error' });
+    }
+  }
+
+  return res.status(405).json({ error: 'Method not allowed' });
+};
+module.exports._applyScopedCustomerUpdate = applyScopedCustomerUpdate;
