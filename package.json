@@ -4,6 +4,7 @@
   "description": "Enterprise Microfinance & Field Collection PWA (Andhra Pradesh)",
   "main": "index.html",
   "scripts": {
+    "build": "node scripts/build-static.js",
     "start": "node server.js",
     "test:unit": "node test/suite.js",
     "test:math": "node test/ledgerMath.test.js",

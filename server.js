@@ -42,6 +42,7 @@ const MIME_TYPES = {
   '.avif': 'image/avif',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
+  '.woff2': 'font/woff2',
   '.apk': 'application/vnd.android.package-archive'
 };
 
@@ -186,6 +187,20 @@ const server = http.createServer(async (req, res) => {
   sendCompressed(req, res, fs.readFileSync(indexPath), '.html');
 });
 
-server.listen(PORT, () => {
-  console.log(`Gangaya Finance server live on http://localhost:${PORT}`);
-});
+if (process.env.ENABLE_CLUSTER === '1') {
+  const cluster = require('cluster');
+  const os = require('os');
+  if (cluster.isPrimary) {
+    const workers = Math.min(4, Math.max(2, (os.cpus() || []).length || 2));
+    for (let i = 0; i < workers; i += 1) cluster.fork();
+    cluster.on('exit', () => cluster.fork());
+  } else {
+    server.listen(PORT, () => {
+      console.log(`Gangaya Finance worker #${process.pid} live on http://localhost:${PORT}`);
+    });
+  }
+} else {
+  server.listen(PORT, () => {
+    console.log(`Gangaya Finance server live on http://localhost:${PORT}`);
+  });
+}

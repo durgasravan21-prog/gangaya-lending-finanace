@@ -6,6 +6,7 @@ const { getStaffSession, extractCustomerTokenFromReq, verifyCustomerTokenWithDb 
 const { computeBorrowerBalancesPaise } = require('../lib/ledgerMath');
 const { isMailConfigured, sendCustomerEmail, notifyAdminEvent } = require('../lib/mailer');
 const { captureException } = require('../lib/monitor');
+const { startRequestTrace } = require('../lib/otel');
 
 const ALLOWED_EVENTS = [
   'loan_request',
@@ -36,6 +37,7 @@ function computeMemberDue(db, mid) {
 }
 
 module.exports = async (req, res) => {
+  startRequestTrace('/api/mail-notify', req, res);
   setApiHeaders(res, 'POST, OPTIONS', req);
 
   if (req.method === 'OPTIONS') return res.status(200).end();

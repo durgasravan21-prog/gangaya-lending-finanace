@@ -6,6 +6,9 @@ const APP_SHELL = [
   '/assets/qrcode.min.js?v=29',
   '/assets/rum.js?v=29',
   '/assets/ai-assistant.js?v=29',
+  '/assets/pn-studio.js?v=29',
+  '/assets/fonts/plus-jakarta-sans.woff2',
+  '/assets/fonts/bebas-neue-400.woff2',
   '/assets/app.css?v=29',
   '/assets/app.js?v=29',
   '/manifest.json',
@@ -48,7 +51,7 @@ self.addEventListener('fetch', (event) => {
   // Never cache sensitive financial API responses or Android APK binaries in Cache Storage
   if (url.pathname.startsWith('/api/') || url.pathname.endsWith('.apk')) return;
 
-  const isStaticCdn = url.pathname.startsWith('/assets/') || /\.(webp|avif|png|svg|ico|css|js)$/i.test(url.pathname);
+  const isStaticCdn = url.pathname.startsWith('/assets/') || /\.(webp|avif|png|svg|ico|css|js|woff2)$/i.test(url.pathname);
   if (isStaticCdn) {
     // Cache-first + stale-while-revalidate for fast CDN-cached static assets
     event.respondWith(

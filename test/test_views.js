@@ -4,6 +4,7 @@ const vm = require('vm');
 const assert = require('assert');
 
 const qrCode = fs.readFileSync(path.join(__dirname, '..', 'assets/qrcode.min.js'), 'utf8');
+const pnStudioCode = fs.readFileSync(path.join(__dirname, '..', 'assets/pn-studio.js'), 'utf8');
 const code = fs.readFileSync(path.join(__dirname, '..', 'assets/app.js'), 'utf8');
 
 let lastModalEl = { innerHTML: '', value: '', open: false, style: {}, showModal() { this.open = true; }, close() { this.open = false; }, setAttribute: () => {}, addEventListener: () => {} };
@@ -66,8 +67,10 @@ context.__GF_TEST_HOOK__ = (bridge) => {
   });
 };
 
+context.Proxy = Proxy;
 vm.createContext(context);
 vm.runInContext(qrCode, context);
+vm.runInContext(pnStudioCode, context);
 vm.runInContext(code, context);
 
 vm.runInContext(`
@@ -440,5 +443,31 @@ vm.runInContext(`
 `, context);
 assert.ok(context.outHtml.includes('Test Notice #15') && context.outHtml.includes('Test Notice #5'), 'Clicking Show All on Notifications tab must reveal all 15 notifications');
 
-console.log('[PASS] Disburse Loan dropdown, 10-item notice pagination, Show All, Notifications tab & AI streaming button verified.');
+// Verify Scroll Virtualization for >25 items in Show All mode + draw() DOM diff skip
+vm.runInContext(`
+  const mV = S.members[0];
+  S.notifs = [];
+  for (let i = 1; i <= 50; i++) {
+    S.notifs.push({ id: 'vn_' + i, mid: mV.id, en: 'Virtual Row #' + i, te: 'వి ' + i, ts: Date.now() - i * 1000, read: true });
+  }
+  U = { role: 'c', phone: mV.phone };
+  window.cTab = 'notices';
+  toggleShowAllList('cl_notices', true);
+  outHtml = client();
+`, context);
+assert.ok(context.outHtml.includes('gf-vlist') && context.outHtml.includes('onVListScroll'), 'Long list >25 items in Show All mode must mount virtualized viewport');
+assert.ok(context.outHtml.includes('Virtual Row #50') && !context.outHtml.includes('Virtual Row #1<'), 'Virtualized viewport must render top window (Row #50) without mounting offscreen tail (#1)');
+
+const appMock = getMockEl('#app');
+let innerSets = 0;
+let _rawHtml = '';
+Object.defineProperty(appMock, 'innerHTML', {
+  get() { return _rawHtml; },
+  set(v) { innerSets += 1; _rawHtml = v; },
+  configurable: true
+});
+vm.runInContext(`draw(); draw(); draw();`, context);
+assert.strictEqual(innerSets, 1, 'Consecutive identical draw() calls must skip unnecessary full DOM re-renders (only 1 write)');
+
+console.log('[PASS] Disburse Loan dropdown, 10-item notice pagination, Show All, Notifications tab, list virtualization, draw diff skip & AI streaming button verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

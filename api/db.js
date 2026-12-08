@@ -896,6 +896,7 @@ module.exports = async (req, res) => {
   }
 
   if (req.method === 'POST') {
+    startRequestTrace('/api/db:POST', req, res);
     try {
       const parsed = parseJsonBody(req);
       if (!parsed.ok) return res.status(parsed.status).json({ ok: false, error: parsed.error });
@@ -1063,7 +1064,7 @@ module.exports = async (req, res) => {
           let custEmailRes = { ok: false, code: 'SKIPPED_FIELD_UPDATE' };
           let adminEmailRes = { ok: false };
           if (shouldSendEmail) {
-            custEmailRes = await sendCustomerEmail(email, {
+            const custEmailPromise = sendCustomerEmail(email, {
               badge: 'APPLICATION RECEIVED ✓',
               title: `Thank You, ${name}! Application #${appId} Received`,
               subtitle: 'Gangaya Finance · Official Applicant Confirmation',
@@ -1085,10 +1086,13 @@ module.exports = async (req, res) => {
                 ? `${BASE_URL}/api/mail-action?token=${encodeURIComponent(signActionToken({ act: 'cust_activate', mid: existingM.id, phone, email }, 7 * 86400 * 1000))}`
                 : `${BASE_URL}/`
             }, db).catch(() => ({ ok: false }));
-
-            adminEmailRes = await notifyAdminEvent('new_application', appEntry, db).catch(() => ({ ok: false }));
+            const adminEmailPromise = notifyAdminEvent('new_application', appEntry, db).catch(() => ({ ok: false }));
+            const [cRes, aRes] = await Promise.all([custEmailPromise, adminEmailPromise, saveDb(db)]);
+            custEmailRes = cRes;
+            adminEmailRes = aRes;
+          } else {
+            await saveDb(db);
           }
-          await saveDb(db);
           let sanitizedMem = null;
           let freshCustToken = '';
           if (existingM) {
@@ -1214,10 +1218,15 @@ module.exports = async (req, res) => {
               te: `అడ్మిన్ అభ్యర్థించిన వివరాలు: ${titleTe} (${fields.map((f) => f.te || f.label).join(', ')})`
             });
           }
+          appendAuditLog(db, { actor: 'Admin', ip: callerIp, action: 'field_request_created', targetId: reqRec.id, details: `targets=${matchedMembers.length} fields=${fields.map((f) => f.key).join(',')}` });
+          const saveRes = await saveDb(db);
+          if (process.env.VERCEL && !saveRes.cloud) {
+            return res.status(503).json({ ok: false, error: 'Cloud database sync failed' });
+          }
           if (body.sendEmail) {
-            for (const m of matchedMembers) {
-              if (!m.email || !isValidEmail(m.email)) continue;
-              await sendCustomerEmail(m.email, {
+            const emailTargets = matchedMembers.filter((m) => m && m.email && isValidEmail(m.email));
+            if (emailTargets.length) {
+              runInBackground(() => Promise.allSettled(emailTargets.map((m) => sendCustomerEmail(m.email, {
                 member: m,
                 targetTab: 'loan',
                 openPay: false,
@@ -1231,13 +1240,8 @@ module.exports = async (req, res) => {
                   ['Note from Admin', reason || 'Please open your portal and complete the requested information.']
                 ],
                 ctaLabel: 'Open Portal & Submit Field →'
-              }, db).catch(() => {});
+              }, db).catch(() => {}))), 'field_request_emails');
             }
-          }
-          appendAuditLog(db, { actor: 'Admin', ip: callerIp, action: 'field_request_created', targetId: reqRec.id, details: `targets=${matchedMembers.length} fields=${fields.map((f) => f.key).join(',')}` });
-          const saveRes = await saveDb(db);
-          if (process.env.VERCEL && !saveRes.cloud) {
-            return res.status(503).json({ ok: false, error: 'Cloud database sync failed' });
           }
           return res.status(200).json({ ok: true, fieldRequest: reqRec, fieldRequests: db.fieldRequests, matchedCount: matchedMembers.length });
         }
@@ -1412,10 +1416,15 @@ module.exports = async (req, res) => {
               te: `${titleTe}: ${messageTe}`
             });
           }
+          appendAuditLog(db, { actor: 'Admin', ip: callerIp, action: 'admin_notice_sent', targetId: nRec.id, details: `targets=${matchedMembers.length}` });
+          const saveRes = await saveDb(db);
+          if (process.env.VERCEL && !saveRes.cloud) {
+            return res.status(503).json({ ok: false, error: 'Cloud database sync failed' });
+          }
           if (body.sendEmail) {
-            for (const m of matchedMembers) {
-              if (!m.email || !isValidEmail(m.email)) continue;
-              await sendCustomerEmail(m.email, {
+            const emailTargets = matchedMembers.filter((m) => m && m.email && isValidEmail(m.email));
+            if (emailTargets.length) {
+              runInBackground(() => Promise.allSettled(emailTargets.map((m) => sendCustomerEmail(m.email, {
                 member: m,
                 targetTab: 'helpdesk',
                 openPay: false,
@@ -1425,13 +1434,8 @@ module.exports = async (req, res) => {
                 subject: `[Gangaya Finance] Notice: ${title}`,
                 pairs: [['Borrower', m.name], ['Notice', message]],
                 ctaLabel: 'Open Portal & Acknowledge Notice →'
-              }, db).catch(() => {});
+              }, db).catch(() => {}))), 'admin_notice_emails');
             }
-          }
-          appendAuditLog(db, { actor: 'Admin', ip: callerIp, action: 'admin_notice_sent', targetId: nRec.id, details: `targets=${matchedMembers.length}` });
-          const saveRes = await saveDb(db);
-          if (process.env.VERCEL && !saveRes.cloud) {
-            return res.status(503).json({ ok: false, error: 'Cloud database sync failed' });
           }
           return res.status(200).json({ ok: true, adminNotice: nRec, adminNotices: db.adminNotices, matchedCount: matchedMembers.length });
         }
@@ -2113,9 +2117,9 @@ module.exports = async (req, res) => {
               status: 'pending_admin',
               ts: Date.now()
             });
-            await notifyAdminEvent('support_message', { mid: m.id, name: m.name, phone: m.phone, text: `[DPDP Erasure Request] ${m.name} (${m.phone}) requested account erasure: ${reason || 'DPDP Act right to erasure'}` }, db).catch(() => {});
             appendAuditLog(db, { actor: m.name || m.id, ip: callerIp, action: 'dpdp_erasure_requested', targetId: m.id, details: 'Pending Admin approval' });
             await saveDb(db);
+            runInBackground(() => notifyAdminEvent('support_message', { mid: m.id, name: m.name, phone: m.phone, text: `[DPDP Erasure Request] ${m.name} (${m.phone}) requested account erasure: ${reason || 'DPDP Act right to erasure'}` }, db).catch(() => {}), 'dpdp_erasure_mail');
           }
           return res.status(200).json({ ok: true, reqType: 'erasure', status: 'pending_admin' });
         }
@@ -2208,8 +2212,8 @@ module.exports = async (req, res) => {
               attemptsLog: Array.isArray(entry.attemptsLog) ? entry.attemptsLog.slice(-6) : (prev.attemptsLog || []),
               knownUser: (entry.knownUser && typeof entry.knownUser === 'object') ? entry.knownUser : (prev.knownUser || null)
             });
-            await notifyAdminEvent('device_lock', { dev: body.dev, entry: db.locks[body.dev] }, db).catch(() => {});
             await saveDb(db);
+            runInBackground(() => notifyAdminEvent('device_lock', { dev: body.dev, entry: db.locks[body.dev] }, db).catch(() => {}), 'device_lock_mail');
             return res.status(200).json(secResp());
           }
           if (body.action === 'appeal' && body.dev && typeof body.dev === 'string') {
@@ -2225,8 +2229,8 @@ module.exports = async (req, res) => {
             if (meta.ip && !db.locks[body.dev].ip) db.locks[body.dev].ip = meta.ip;
             if (meta.city && !db.locks[body.dev].city) db.locks[body.dev].city = meta.city;
             if (meta.region && !db.locks[body.dev].region) db.locks[body.dev].region = meta.region;
-            await notifyAdminEvent('device_appeal', { dev: body.dev, appeal: db.locks[body.dev].appeal, entry: db.locks[body.dev] }, db).catch(() => {});
             await saveDb(db);
+            runInBackground(() => notifyAdminEvent('device_appeal', { dev: body.dev, appeal: db.locks[body.dev].appeal, entry: db.locks[body.dev] }, db).catch(() => {}), 'device_appeal_mail');
             return res.status(200).json(secResp());
           }
           if (body.action === 'unlock' && body.dev && typeof body.dev === 'string') {

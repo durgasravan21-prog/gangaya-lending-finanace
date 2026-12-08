@@ -11,6 +11,7 @@ const { signActionToken, verifyActionToken, notifyAdminEvent, sendAdmin2faCodeEm
 const { getStaffSession, issueLoginCaptcha, verifyLoginCaptcha, touchSessionActivity } = require('../lib/session');
 const { z } = require('../lib/validate');
 const { captureException } = require('../lib/monitor');
+const { startRequestTrace } = require('../lib/otel');
 
 function isIpAllowed(db, ip) {
   const settings = (db && db.settings) || {};
@@ -46,6 +47,7 @@ const verifyPasskeySchema = z.object({
 }, { passthrough: true });
 
 module.exports = async (req, res) => {
+  startRequestTrace('/api/admin-gate', req, res);
   setApiHeaders(res, 'GET, POST, OPTIONS', req);
 
   if (req.method === 'OPTIONS') return res.status(200).end();

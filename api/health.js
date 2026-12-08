@@ -1,16 +1,45 @@
-// Public Lightweight Health & Uptime Endpoint (Zero PII)
+// Public Lightweight Health & Real-User Core Web Vitals RUM Endpoint (Zero PII)
 const { loadDb } = require('../lib/store');
-const { setApiHeaders } = require('../lib/security');
+const { setApiHeaders, parseJsonBody } = require('../lib/security');
 const { isMailConfigured } = require('../lib/mailer');
 const { getRecentMonitorErrors, captureException } = require('../lib/monitor');
+const { startRequestTrace } = require('../lib/otel');
 
 module.exports = async (req, res) => {
-  setApiHeaders(res, 'GET, OPTIONS', req);
-  if (req.method === 'OPTIONS') return res.status(200).end();
-  if (req.method !== 'GET') return res.status(405).json({ ok: false, error: 'Method not allowed' });
+  const trace = startRequestTrace('/api/health', req, res);
+  setApiHeaders(res, 'GET, POST, OPTIONS', req);
+  if (req.method === 'OPTIONS') {
+    trace.finish({ status: 200 });
+    return res.status(200).end();
+  }
+
+  if (req.method === 'POST' && req.query && req.query.rum === '1') {
+    const parsed = parseJsonBody(req);
+    if (parsed.ok && parsed.body && typeof parsed.body === 'object') {
+      const b = parsed.body;
+      const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v < 120000) ? Math.round(v * 1000) / 1000 : null;
+      console.log('[RUM_CWV]', JSON.stringify({
+        lcp: numOrNull(b.lcp),
+        cls: numOrNull(b.cls),
+        inp: numOrNull(b.inp),
+        fcp: numOrNull(b.fcp),
+        ttfb: numOrNull(b.ttfb),
+        net: String(b.effectiveType || '').slice(0, 16),
+        path: String(b.path || '/').slice(0, 64)
+      }));
+    }
+    trace.finish({ status: 204 });
+    return res.status(204).end();
+  }
+
+  if (req.method !== 'GET') {
+    trace.finish({ status: 405 });
+    return res.status(405).json({ ok: false, error: 'Method not allowed' });
+  }
 
   try {
-    const db = await loadDb();
+    const db = await trace.traceSpan('db_load', () => loadDb());
+    trace.finish({ status: 200 });
     return res.status(200).json({
       ok: true,
       status: 'healthy',
@@ -21,6 +50,7 @@ module.exports = async (req, res) => {
     });
   } catch (err) {
     await captureException(err, { route: '/api/health' });
+    trace.finish({ status: 503 });
     return res.status(503).json({ ok: false, status: 'degraded', error: 'Service check failed' });
   }
 };

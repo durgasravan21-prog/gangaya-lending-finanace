@@ -12,11 +12,19 @@ const appJs = fs.readFileSync(path.join(ROOT, 'assets/app.js'), 'utf8');
 const appCss = fs.readFileSync(path.join(ROOT, 'assets/app.css'), 'utf8');
 const bootJs = fs.readFileSync(path.join(ROOT, 'assets/theme-boot.js'), 'utf8');
 const qrJs = fs.readFileSync(path.join(ROOT, 'assets/qrcode.min.js'), 'utf8');
+const pnJs = fs.readFileSync(path.join(ROOT, 'assets/pn-studio.js'), 'utf8');
+const aiJs = fs.readFileSync(path.join(ROOT, 'assets/ai-assistant.js'), 'utf8');
+const rumJs = fs.readFileSync(path.join(ROOT, 'assets/rum.js'), 'utf8');
 assert.strictEqual(fs.existsSync(path.join(ROOT, 'Gangaya Finance.html')), false, 'Duplicate Gangaya Finance.html must stay removed');
 assert.ok(indexHtml.includes('/assets/app.js') && indexHtml.includes('/assets/app.css'), 'index.html must reference extracted /assets/*');
+assert.strictEqual(indexHtml.includes('fonts.googleapis.com'), false, 'External Google Fonts link must stay removed (self-hosted fonts)');
+assert.ok(appCss.includes('/assets/fonts/plus-jakarta-sans.woff2') && appCss.includes('/assets/fonts/bebas-neue-400.woff2'), 'Self-hosted woff2 @font-face declarations required');
 
 new vm.Script(bootJs, { filename: 'assets/theme-boot.js' });
 new vm.Script(qrJs, { filename: 'assets/qrcode.min.js' });
+new vm.Script(pnJs, { filename: 'assets/pn-studio.js' });
+new vm.Script(aiJs, { filename: 'assets/ai-assistant.js' });
+new vm.Script(rumJs, { filename: 'assets/rum.js' });
 new vm.Script(appJs, { filename: 'assets/app.js' });
 
 const scriptMatches = [...indexHtml.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)];
@@ -29,7 +37,7 @@ console.log('[PASS] Modular JS/CSS syntax & JSON-LD validated.');
 
 console.log('2. Verifying Zero Pictorial Emojis & Zero Client Secrets...');
 const emojiRegex = /[\u{1F300}-\u{1F9FF}\u{1FA00}-\u{1FAFF}]/u;
-for (const f of ['index.html', 'assets/app.js', 'assets/app.css', 'assets/theme-boot.js', 'api/db.js', 'api/admin-gate.js', 'api/backup.js', 'api/health.js', 'api/mail-action.js', 'api/payment-agent.js', 'api/evening-report.js', 'lib/mailer.js', 'lib/paymentAgent.js', 'lib/security.js', 'lib/session.js', 'lib/ledgerMath.js', 'lib/validate.js', 'lib/monitor.js']) {
+for (const f of ['index.html', 'assets/app.js', 'assets/pn-studio.js', 'assets/ai-assistant.js', 'assets/rum.js', 'assets/app.css', 'assets/theme-boot.js', 'api/db.js', 'api/admin-gate.js', 'api/backup.js', 'api/health.js', 'api/mail-action.js', 'api/payment-agent.js', 'api/evening-report.js', 'api/ai-stream.js', 'lib/mailer.js', 'lib/paymentAgent.js', 'lib/security.js', 'lib/session.js', 'lib/ledgerMath.js', 'lib/validate.js', 'lib/monitor.js']) {
   const content = fs.readFileSync(path.join(ROOT, f), 'utf8');
   assert.strictEqual(emojiRegex.test(content), false, 'No pictorial emojis allowed in ' + f);
 }

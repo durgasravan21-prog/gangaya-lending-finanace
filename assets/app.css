@@ -1,3 +1,26 @@
+@font-face {
+  font-family: 'Bebas Neue';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/assets/fonts/bebas-neue-400.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('/assets/fonts/plus-jakarta-sans.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Sans Telugu';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/assets/fonts/noto-sans-telugu-400.woff2') format('woff2');
+  unicode-range: U+0951-0952, U+0964-0965, U+0B83, U+0C00-0C7F, U+1CD5-1CD6, U+1CD8, U+1CDA, U+1CF2, U+200C-200D, U+25CC;
+}
+
 :root, :root[data-theme=light] {
   --navy: #141414;
   --ink: #141414;
@@ -71,7 +94,7 @@
 *{box-sizing:border-box}
 html{margin:0;max-width:100%;overflow-y:auto}
 body{margin:0;width:100%;max-width:100%;overflow-x:clip;background:var(--paper);color:var(--ink);font:15.5px/1.5 "Plus Jakarta Sans","Noto Sans Telugu",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-h1,h2,h3,.amt{font-family:"Plus Jakarta Sans","Noto Sans Telugu",system-ui,sans-serif;font-weight:800;margin:0;color:var(--ink);letter-spacing:-0.02em}
+h1,h2,h3,.amt{font-family:"Plus Jakarta Sans","Noto Sans Telugu",system-ui,sans-serif;font-weight:700;margin:0;color:var(--ink);letter-spacing:-0.02em}
 .nf-display{font-family:"Bebas Neue","Plus Jakarta Sans","Noto Sans Telugu",sans-serif;letter-spacing:0.04em;font-weight:400}
 
 /* Netflix-Inspired Opening Cinema Intro Sequence */

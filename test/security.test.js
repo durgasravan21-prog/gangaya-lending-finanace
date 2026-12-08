@@ -703,7 +703,13 @@ async function run() {
     assert.ok(joinedSse.includes('"token"') && joinedSse.includes('"done":true'), 'AI stream must emit token chunks followed by done:true');
   }
 
-  console.log('[PASS] Customer email footer privacy, 60s OTP cooldown, paginated GET & SSE AI streaming verified.');
+  // Verify Core Web Vitals RUM beacon endpoint on /api/health?rum=1
+  const healthApi = require('../api/health');
+  res = createMockRes();
+  await healthApi({ method: 'POST', query: { rum: '1' }, headers: {}, body: { lcp: 820, cls: 0.01, inp: 35, fcp: 420, ttfb: 85, effectiveType: '3g', path: '/' } }, res);
+  assert.strictEqual(res.statusCode, 204, '/api/health?rum=1 RUM beacon must return 204 No Content');
+
+  console.log('[PASS] Customer email footer privacy, 60s OTP cooldown, paginated GET, RUM beacon & SSE AI streaming verified.');
   console.log('ALL SECURITY & API CONTRACT TESTS PASSED! ✓');
 }
 

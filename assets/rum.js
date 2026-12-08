@@ -44,4 +44,35 @@
       }
     });
   });
+
+  var sentRum = false;
+  function sendRumBeacon() {
+    if (sentRum) return;
+    if (vitals.lcp === null && vitals.fcp === null && vitals.ttfb === null) return;
+    sentRum = true;
+    try {
+      var conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+      var payload = JSON.stringify({
+        lcp: vitals.lcp,
+        cls: vitals.cls,
+        inp: vitals.inp,
+        fcp: vitals.fcp,
+        ttfb: vitals.ttfb,
+        effectiveType: conn && conn.effectiveType ? String(conn.effectiveType) : '',
+        path: String((location && location.pathname) || '/')
+      });
+      if (typeof navigator.sendBeacon === 'function') {
+        navigator.sendBeacon('/api/health?rum=1', new Blob([payload], { type: 'application/json' }));
+      } else if (typeof fetch === 'function') {
+        fetch('/api/health?rum=1', { method: 'POST', headers: { 'content-type': 'application/json' }, body: payload, keepalive: true }).catch(function () {});
+      }
+    } catch (e) {}
+  }
+
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', sendRumBeacon, { once: true });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') sendRumBeacon();
+    });
+  }
 })(typeof window !== 'undefined' ? window : globalThis);
