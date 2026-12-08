@@ -96,7 +96,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v31';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v32';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2394,7 +2394,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v31')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v32')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -6661,7 +6661,7 @@ const P = S.reqs.slice().sort((a, b) => {
   return (b.ts || 0) - (a.ts || 0);
 });
 const appsCard = adm ? `<div class="card" style="margin-bottom:14px;border-top:3px solid var(--ok)"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px"><h3 style="margin:0">${tr('Customer Applications & Email Onboarding','కస్టమర్ దరఖాస్తులు & ఈమెయిల్ నమోదు')}</h3><span class="chip ${APPS.some(a=>a.status==='pending')?'warn':'ok'}">${APPS.filter(a=>a.status==='pending').length} ${tr('Pending','పెండింగ్')}</span></div>${APPS.length ? APPS.map(app => `<div class="item" style="flex-wrap:wrap;gap:10px"><div><b>${esc(app.name)}</b> · ${esc(app.phone)} · <span class="chip" style="font-size:11px">${esc(app.email||'-')}</span> <span class="chip ${app.status==='approved'||app.status==='completed'?'ok':app.status==='rejected'?'bad-t':'warn'}" style="font-size:11px">${esc((app.status||'pending').toUpperCase())}</span><div class="mute" style="margin-top:3px">${esc(vl(vil(app.vid)))} · ${esc(app.occupation||'-')} ${app.amt?`· <b>${inr(app.amt)}</b> (${app.weeks||20} wks)`:''}</div><div class="mute" style="font-size:11.5px">${esc(app.address||'')} ${app.aadhaar?`· Aadhaar: XXXX-${esc(app.aadhaar)}`:''}</div></div>${app.status==='pending'?`<div class="row"><button class="gold" onclick="approveApplicationLocal('${app.id}')">${tr('Approve ✓','ఆమోదించు ✓')}</button><button class="bad" onclick="rejectApplicationLocal('${app.id}')">${tr('Decline','తిరస్కరించు')}</button></div>`:''}</div>`).join('') : `<p class="mute">${tr('No new customer applications submitted yet.','ఇంకా కొత్త దరఖాస్తులు రాలేదు.')}</p>`}</div>` : '';
-return appsCard + `<div class="card"><h3>${adm?tr('Disburse a loan','రుణం మంజూరు చేయండి'):tr('Request a loan','రుణం అభ్యర్థించండి')}</h3><div class="row"><div class="grow"><label for="lm">${tr('Member','సభ్యుడు')}</label><select id="lm">${active().slice().sort((a,b)=>nm(a).localeCompare(nm(b))).map(m=>{const k=S.kyc&&S.kyc[m.id];const kTag=k&&k.status==='verified'?' [Docs Locked ✓]':k&&k.status==='submitted'?' [Verify Pending]':'';return `<option value="${m.id}">${esc(nm(m))} · ${esc(vl(vil(m.vid)))} (${esc(m.phone||'')})${kTag}</option>`;}).join('')}</select></div><div class="grow"><label for="la">${tr('Principal','అసలు')}</label><input id="la" type="number" data-live="1" oninput="calcNewLoanPreview(this.value)"></div><div class="grow"><label for="lr">${tr('Repayable','చెల్లించాల్సినది')}</label><input id="lr" type="number" data-live="1" oninput="this.dataset.auto='0'"></div><div class="grow"><label for="li">${tr('Installment','వాయిదా')}</label><input id="li" type="number" data-live="1" oninput="this.dataset.auto='0'"></div></div><div class="err" id="le"></div><div class="row"><button class="gold" onclick="${adm?'disb()':'reqL()'}">${adm?tr('Disburse','మంజూరు'):tr('Submit request','అభ్యర్థన పంపు')}</button><button class="ghost" onclick="openUrgencyLoanM($('#lm')?.value||'')">${tr('Quarterly Urgency Loan (With Proofs)','త్రైమాసిక అత్యవసర రుణం')}</button></div></div>
+return appsCard + `<div class="card"><h3>${adm?tr('Disburse a loan','రుణం మంజూరు చేయండి'):tr('Request a loan','రుణం అభ్యర్థించండి')}</h3><div class="row"><div class="grow"><label for="lm">${tr('Member','సభ్యుడు')}</label><select id="lm">${active().slice().sort((a,b)=>nm(a).localeCompare(nm(b))).map(m=>{const k=S.kyc&&S.kyc[m.id];const kTag=k&&k.status==='verified'?' [Docs Locked ✓]':k&&k.status==='submitted'?' [Verify Pending]':'';return `<option value="${m.id}">${esc(nm(m))} · ${esc(vl(vil(m.vid)))} (${esc(m.phone||'')})${kTag}</option>`;}).join('')}</select></div><div class="grow"><label for="la">${tr('Principal','అసలు')}</label><input id="la" type="number" data-live="1" oninput="calcNewLoanPreview(this.value)"></div><div class="grow"><label for="lr">${tr('Repayable','చెల్లించాల్సినది')}</label><input id="lr" type="number" data-live="1" oninput="this.dataset.auto='0'"></div><div class="grow"><label for="li">${tr('Installment','వాయిదా')}</label><input id="li" type="number" data-live="1" oninput="this.dataset.auto='0'"></div></div><div class="err" id="le"></div><div class="row"><button class="gold" onclick="${adm?'disb()':'reqL()'}">${adm?tr('Disburse','మంజూరు'):tr('Submit request','అభ్యర్థన పంపు')}</button>${adm?'':`<button class="ghost" onclick="openUrgencyLoanM($('#lm')?.value||'')">${tr('Quarterly Urgency Loan (With Proofs)','త్రైమాసిక అత్యవసర రుణం')}</button>`}</div></div>
 <div class="card"><h3>${tr('Approval queue','ఆమోద క్యూ')} (${P.filter(p=>mem(p.mid)).length})</h3>${(()=>{const nlPaged=renderListSliceWithPager('nl_reqs',P.filter(p=>mem(p.mid)),p => {
   const m = mem(p.mid);
   if (!m) return '';
@@ -7518,7 +7518,7 @@ function loadAiAssistantModule(){
   if(_aiScriptLoading)return _aiScriptLoading;
   _aiScriptLoading=new Promise((resolve)=>{
     const sc=document.createElement('script');
-    sc.src='/assets/ai-assistant.js?v=31';
+    sc.src='/assets/ai-assistant.js?v=32';
     sc.defer=true;
     sc.onload=()=>resolve((typeof window!=='undefined'&&window.__GF_AI_ASSISTANT)||null);
     sc.onerror=()=>resolve(null);

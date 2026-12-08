@@ -240,7 +240,10 @@ vm.runInContext(`
   outHtml = staff();
 `, context);
 assert.ok(context.outHtml.includes('URGENT') && context.outHtml.includes('viewUrgencyProof'), 'Admin New Loans queue must highlight URGENT submission & Inspect Proofs button');
-vm.runInContext(`tab = 'fa'; outHtml = staff();`, context);
+assert.ok(!context.outHtml.includes('openUrgencyLoanM') && !context.outHtml.includes('Quarterly Urgency Loan (With Proofs)'), 'Admin Disburse card must NOT ask Admin to submit borrower urgency proofs');
+vm.runInContext(`U = { role: 'f' }; tab = 'nl'; outHtml = staff();`, context);
+assert.ok(context.outHtml.includes('openUrgencyLoanM'), 'Collector Loan Request card should still allow Urgency Loan submission');
+vm.runInContext(`U = { role: 'a', owner: true }; tab = 'fa'; outHtml = staff();`, context);
 assert.ok(context.outHtml.includes("Route Target") || context.outHtml.includes('openQuickJumpM'), 'Collect tab & staff header must render creative route target & Quick Jump');
 vm.runInContext(`tab = 'lg'; outHtml = staff();`, context);
 assert.ok(context.outHtml.includes('Portfolio Health') && context.outHtml.includes('Urgency Used'), 'Ledger tab must render Portfolio Health & Risk Pulse strip');
