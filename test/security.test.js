@@ -3,7 +3,7 @@ const assert = require('assert');
 const sec = require('../lib/security');
 const { dedupeApplications } = require('../lib/store');
 const { runPaymentVerificationAgent } = require('../lib/paymentAgent');
-const { signActionToken, verifyActionToken, isMailConfigured, sendGmailSmtp, buildEveningReportEmail, wrapEmailLayout } = require('../lib/mailer');
+const { signActionToken, verifyActionToken, isMailConfigured, sendGmailSmtp, buildEveningReportEmail, buildCustomerEmailHtml, wrapEmailLayout } = require('../lib/mailer');
 const adminGate = require('../api/admin-gate');
 const dbHandler = require('../api/db');
 const mailAction = require('../api/mail-action');
@@ -669,6 +669,17 @@ async function run() {
   console.log('L. Testing Customer Email Footer Privacy, 60s OTP Cooldown, /api/db Pagination & SSE AI Streaming...');
   const custEmailHtml = wrapEmailLayout('CUSTOMER NOTICE', 'Hello Borrower', 'Sub', '<p>Details</p>', [], 'Footer note', { isCustomer: true });
   assert.ok(!custEmailHtml.includes('Open Admin Studio') && !custEmailHtml.includes('/admin'), 'Customer emails must NOT include Open Admin Studio or /admin link');
+  const defaultLayoutHtml = wrapEmailLayout('BORROWER NOTICE', 'Default Layout', 'Sub', '<p>Details</p>', [], 'Footer note');
+  assert.ok(!defaultLayoutHtml.includes('Open Admin Studio') && !defaultLayoutHtml.includes('/admin'), 'Default wrapEmailLayout without opts must remain customer-safe without Open Admin Studio');
+  const sanitizedCustMail = buildCustomerEmailHtml('borrower@example.com', {
+    badge: 'OFFICIAL NOTICE',
+    title: 'Hello Borrower',
+    subtitle: 'Gangaya Finance Admin Studio Alert',
+    ctaLabel: 'Open Admin Studio Now',
+    ctaUrl: 'https://gangaya-money-lending.vercel.app/admin#fa',
+    footerNote: 'Click Open Admin Studio to inspect'
+  }, { members: [], settings: {} });
+  assert.ok(!/admin\s*studio|\/admin\b|\?ac=adm/i.test(sanitizedCustMail.html), 'buildCustomerEmailHtml must strip any Admin Studio text or /admin URL from customer emails');
   const admEmailHtml = wrapEmailLayout('ADMIN ALERT', 'Admin Notice', 'Sub', '<p>Details</p>', [], 'Footer note', { isCustomer: false });
   assert.ok(admEmailHtml.includes('Open Admin Studio') && admEmailHtml.includes('/admin'), 'Admin emails must retain Open Admin Studio link');
 
