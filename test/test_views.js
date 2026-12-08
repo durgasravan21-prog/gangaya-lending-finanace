@@ -91,7 +91,7 @@ vm.runInContext(`
   U = { role: 'a', owner: true, phone: '9000000000' };
 `, context);
 
-const tabs = ['fa', 'lg', 'nl', 'rm', 'nt', 'mb', 'ac', 'rc', 'pn', 'su', 'bg', 'st', 'lk'];
+const tabs = ['fa', 'lg', 'nl', 'rm', 'nt', 'mb', 'ac', 'rc', 'pn', 'nf', 'su', 'bg', 'st', 'lk'];
 tabs.forEach((t) => {
   vm.runInContext(`tab = '${t}'; outHtml = staff();`, context);
   assert.ok(context.outHtml && context.outHtml.length > 500, `Admin tab '${t}' rendered too short`);
@@ -470,4 +470,37 @@ vm.runInContext(`draw(); draw(); draw();`, context);
 assert.strictEqual(innerSets, 1, 'Consecutive identical draw() calls must skip unnecessary full DOM re-renders (only 1 write)');
 
 console.log('[PASS] Disburse Loan dropdown, 10-item notice pagination, Show All, Notifications tab, list virtualization, draw diff skip & AI streaming button verified.');
+
+// Verify Support unread badge resets cleanly on view & Admin Notifications tab renders/resets unread count
+vm.runInContext(`
+  U = { role: 'a', owner: true, phone: '9000000000' };
+  S.chats = { p46ii57o: [{ f: 'c', t: 'Need help', ts: Date.now() }, { f: 'c', t: 'Please check', ts: Date.now() + 1 }] };
+  tab = 'su';
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('>2<') || context.outHtml.includes('>1<'), 'Before viewing/marking seen, unread count must be shown');
+vm.runInContext(`
+  markSupportSeen('p46ii57o');
+  outHtml = staff();
+`, context);
+assert.strictEqual(context.outHtml.includes('rgba(229,9,20,0.2)'), false, 'After viewing/marking Support thread seen, red unread badge must reset to 0');
+
+vm.runInContext(`
+  S.notifs.push({ id: 'nf_new_1', mid: 'p46ii57o', en: 'Fresh Admin Alert', te: 'కొత్త అలర్ట్', ts: Date.now() + 50000, read: false });
+  tab = 'fa';
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('#nf') && context.outHtml.includes('Notifications'), 'Admin sidebar must include dedicated Notifications (#nf) tab');
+const nfLinkBefore = (context.outHtml.match(/<a[^>]+href="#nf"[^>]*>[\s\S]*?<\/a>/) || [''])[0];
+assert.ok(nfLinkBefore.includes('Notifications') && nfLinkBefore.includes('tab-badge'), 'Unseen Admin notification must show badge count on Notifications tab');
+vm.runInContext(`
+  markAdminNotifsSeen(false);
+  tab = 'nf';
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('Admin Notifications Center') && context.outHtml.includes('Fresh Admin Alert'), 'Admin Notifications Center must render feed items cleanly');
+const nfLinkAfter = (context.outHtml.match(/<a[^>]+href="#nf"[^>]*>[\s\S]*?<\/a>/) || [''])[0];
+assert.strictEqual(nfLinkAfter.includes('tab-badge'), false, 'After viewing Admin Notifications, sidebar badge count must reset to 0');
+
+console.log('[PASS] Support view unread count reset & Admin Notifications tab + count reset verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

@@ -1527,13 +1527,110 @@ function openClientNotices(mid) {
   draw();
 }
 
+function isIncomingChatMsg(m) {
+  return Boolean(m && (m.f === 'c' || m.f === 'm' || m.from === 'm'));
+}
+
 function markSupportSeen(mid) {
   const msgs = (S.chats || {})[mid];
   if (!msgs || !msgs.length) return false;
   let changed = false;
-  msgs.forEach(m => { if (m.from === 'm' && !m.seenByAdmin) { m.seenByAdmin = true; changed = true; } });
-  if (changed) save();
+  msgs.forEach(m => { if (isIncomingChatMsg(m) && !m.seenByAdmin) { m.seenByAdmin = true; changed = true; } });
+  if (changed && typeof window !== 'undefined' && !_isTestMode) save();
   return changed;
+}
+
+function getAdminNotifsSeenTs() {
+  return Number((S.settings && S.settings.adminNotifLastSeenTs) || 0);
+}
+
+function getAdminNotificationsFeed() {
+  const seenTs = getAdminNotifsSeenTs();
+  const items = [];
+  (S.notifs || []).forEach(n => {
+    if (!n) return;
+    const m = mem(n.mid);
+    const ts = Number(n.ts || 0);
+    items.push({
+      id: 'nf_' + (n.id || ts),
+      kind: 'borrower',
+      mid: n.mid || '',
+      who: m ? nm(m) : tr('Borrower', 'రుణగ్రహీత'),
+      phone: m ? (m.phone || '') : '',
+      title: tr(n.en, n.te),
+      tag: tr('Borrower Notice', 'రుణగ్రహీత నోటీసు'),
+      ts,
+      unread: !n.admSeen && ts > seenTs,
+      goTab: 'su'
+    });
+  });
+  (S.adminNotices || []).forEach(an => {
+    if (!an) return;
+    const ts = Number(an.createdAt || 0);
+    const ackCnt = Object.keys(an.acknowledgedBy || {}).length;
+    items.push({
+      id: 'an_' + (an.id || ts),
+      kind: 'official',
+      mid: '',
+      who: tr('Official Notice', 'అధికారిక నోటీసు'),
+      phone: `${ackCnt} ${tr('Ack ✓', 'అంగీకరించారు ✓')}`,
+      title: `${tr(an.title, an.titleTe || an.title)}: ${tr(an.message, an.messageTe || an.message)}`,
+      tag: an.active !== false ? tr('Active Notice', 'క్రియాశీల నోటీసు') : tr('Closed Notice', 'ముగిసిన నోటీసు'),
+      ts,
+      unread: !an.admSeen && ts > seenTs,
+      goTab: 'nt'
+    });
+  });
+  (S.fieldRequests || []).forEach(fr => {
+    if (!fr) return;
+    const ts = Number(fr.createdAt || 0);
+    const doneCnt = Object.keys(fr.fulfilledBy || {}).length;
+    items.push({
+      id: 'fr_' + (fr.id || ts),
+      kind: 'official',
+      mid: '',
+      who: tr('Field Request', 'వివరాల అభ్యర్థన'),
+      phone: `${doneCnt} ${tr('Submitted', 'సమర్పించారు')}`,
+      title: `${tr(fr.title, fr.titleTe || fr.title)} (${(fr.fields || []).map(f => f.label || f.key).join(', ')})`,
+      tag: fr.active !== false ? tr('Active Prompt', 'క్రియాశీల అభ్యర్థన') : tr('Closed', 'ముగిసింది'),
+      ts,
+      unread: !fr.admSeen && ts > seenTs,
+      goTab: 'nt'
+    });
+  });
+  (S.auditLogs || []).slice(-60).forEach((al, idx) => {
+    if (!al) return;
+    const ts = Number(al.ts || 0);
+    items.push({
+      id: 'al_' + idx + '_' + ts,
+      kind: 'security',
+      mid: '',
+      who: al.actor || 'System',
+      phone: al.ip || '',
+      title: `${al.action || 'event'}${al.details ? ' — ' + al.details : ''}`,
+      tag: tr('Security & Audit', 'భద్రత & ఆడిట్'),
+      ts,
+      unread: !al.admSeen && ts > seenTs,
+      goTab: 'lk'
+    });
+  });
+  return items.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+}
+
+function markAdminNotifsSeen(forceRedraw) {
+  S.settings = S.settings || {};
+  const maxFeedTs = getAdminNotificationsFeed().reduce((mx, x) => Math.max(mx, Number(x.ts || 0)), 0);
+  const nextTs = Math.max(Date.now(), maxFeedTs + 1);
+  const prevTs = Number(S.settings.adminNotifLastSeenTs || 0);
+  if (nextTs > prevTs) {
+    S.settings.adminNotifLastSeenTs = nextTs;
+    (S.notifs || []).forEach(n => { if (n) n.admSeen = true; });
+    if (typeof window !== 'undefined' && !_isTestMode) save();
+  }
+  if (forceRedraw) {
+    toast(tr('All Admin notifications marked viewed ✓', 'అన్ని నోటీసులు చదివినట్లు గుర్తించబడ్డాయి ✓'));
+    draw();
+  }
 }
 
 function exportPassbookCSV(mid) {
@@ -1602,10 +1699,10 @@ const getUpiId=()=>(S.settings&&S.settings.upiId)?S.settings.upiId.trim():UPI_ID
 const getAdminPhone=()=>(S.settings&&S.settings.adminPhone)?S.settings.adminPhone.trim():ADMIN_PHONE;
 
 /* ---------- routing & auth ---------- */
-const MGMT=['fa','lg','nl','rm','nt','mb','ac','rc','pn','su','bg','st','lk'];
-const STAFF_TAB_ALIASES={vr:'ac',co:'fa'};
+const MGMT=['fa','lg','nl','rm','nt','mb','ac','rc','pn','nf','su','bg','st','lk'];
+const STAFF_TAB_ALIASES={vr:'ac',co:'fa',notices:'nf'};
 const COLLECTOR_TABS=['fa','lg','nl','rm','rc','pn'];
-const ADMIN_ONLY_TABS=['nt','mb','ac','su','bg','st','lk'];
+const ADMIN_ONLY_TABS=['nt','mb','ac','nf','su','bg','st','lk'];
 const CLIENT_TABS=['loan','passbook','agreement','notices','helpdesk','profile'];
 let _custSessionVerified = (typeof fetch !== 'function');
 let tab=location.hash.slice(1)||'',cflt='all',pay=null,remV='all',memV='all',q='';
@@ -1649,6 +1746,8 @@ addEventListener('hashchange',()=>{
   }
   tab = nextTab;
   if(tab==='lk'&&typeof refreshLocks==='function')refreshLocks(true);
+  if(tab==='su'){const ids=Object.keys(S.chats||{}).filter(k=>(S.chats[k]||[]).length&&mem(k));const sel=ids.includes(window.suM)?window.suM:ids[0];if(sel){window.suM=sel;markSupportSeen(sel);}}
+  if(tab==='nf'&&isStaff()&&U.role==='a'){window.__admNfPrevSeenTs=getAdminNotifsSeenTs();markAdminNotifsSeen(false);}
   draw();
 });
 addEventListener('storage',(ev)=>{if(ev&&ev.key==='g_cust_db')return;if(typeof U!=='undefined'&&U.role==='c')return;try{const p=JSON.parse(localStorage.g_db);if(p&&Array.isArray(p.members)){if(!isStaff()||(p.members.length>=(S.members||[]).length))S=p;}}catch(e){}safeDraw();});
@@ -1747,6 +1846,7 @@ const go=t=>{
   tab=t;
   if(t==='lk'&&typeof refreshLocks==='function')refreshLocks(true);
   if(t==='su'){const ids=Object.keys(S.chats||{}).filter(k=>(S.chats[k]||[]).length&&mem(k));const sel=ids.includes(window.suM)?window.suM:ids[0];if(sel){window.suM=sel;markSupportSeen(sel);}}
+  if(t==='nf'&&isStaff()&&U.role==='a'){window.__admNfPrevSeenTs=getAdminNotifsSeenTs();markAdminNotifsSeen(false);}
   try {
     const curP = normalizePathname().toLowerCase();
     if (!isStaff() && (curP === '/privacy' || curP === '/apply' || curP.startsWith('/vr-') || curP.startsWith('/verify/')) && typeof history !== 'undefined' && history.replaceState) {
@@ -4768,7 +4868,7 @@ async function consumeEmailPortalToken(ptTok) {
 }
 
 /* ---------- staff shell ---------- */
-const TABS={fa:['Collect','వసూలు'],lg:['Ledger','ఖాతా'],rm:['Reminders','రిమైండర్లు'],nt:['Publish & Email','ప్రచురణ & ఈమెయిల్'],mb:['Members','సభ్యులు'],ac:['Verify','ధృవీకరణ'],nl:['New loans','కొత్త రుణాలు'],rc:['Receipts','రసీదులు'],pn:['Notes & Agreements','నోట్ & ఒప్పందం'],su:['Support','సహాయం'],bg:['Bugs','బగ్‌లు'],st:['Settings','సెట్టింగ్స్'],lk:['Security','భద్రత']};
+const TABS={fa:['Collect','వసూలు'],lg:['Ledger','ఖాతా'],rm:['Reminders','రిమైండర్లు'],nt:['Publish & Email','ప్రచురణ & ఈమెయిల్'],mb:['Members','సభ్యులు'],ac:['Verify','ధృవీకరణ'],nl:['New loans','కొత్త రుణాలు'],rc:['Receipts','రసీదులు'],pn:['Notes & Agreements','నోట్ & ఒప్పందం'],nf:['Notifications','నోటీసులు'],su:['Support','సహాయం'],bg:['Bugs','బగ్‌లు'],st:['Settings','సెట్టింగ్స్'],lk:['Security','భద్రత']};
 
 function getAdminWorkflowSummary() {
   const today = ist();
@@ -4781,14 +4881,14 @@ function getAdminWorkflowSummary() {
   const overdue = ms.filter(m => isMemberOverdue(m, today));
   const unreadChats = Object.keys(S.chats || {}).filter(k => {
     const msgs = S.chats[k];
-    const last = msgs && msgs.length ? msgs[msgs.length - 1] : null;
-    return last && last.from === 'm' && !last.seenByAdmin && mem(k);
+    return Array.isArray(msgs) && msgs.some(m => isIncomingChatMsg(m) && !m.seenByAdmin) && mem(k);
   });
+  const unreadAdminNotifs = getAdminNotificationsFeed().filter(x => x.unread);
   const openBugs = (S.bugs || []).filter(b => b.status === 'open');
   const locks = Object.keys(S.locks || {});
   const alertsTotal = unreadChats.length + openBugs.length + locks.length;
   const totalUrgent = proofs.length + kycSubmitted.length + loanReqs.length + pnotesPending.length + alertsTotal;
-  return { today, proofs, kycSubmitted, loanReqs, pnotesPending, dueToday, overdue, unreadChats, openBugs, locks, alertsTotal, totalUrgent };
+  return { today, proofs, kycSubmitted, loanReqs, pnotesPending, dueToday, overdue, unreadChats, unreadAdminNotifs, openBugs, locks, alertsTotal, totalUrgent };
 }
 
 function renderAdminWorkflowStrip(wf) {
@@ -4846,6 +4946,10 @@ function tabBadge(t) {
     const c = wf.unreadChats.length;
     return c > 0 ? `<span class="tab-badge">${c}</span>` : '';
   }
+  if (t === 'nf' && U.role === 'a') {
+    const c = (wf.unreadAdminNotifs || []).length;
+    return c > 0 ? `<span class="tab-badge">${c}</span>` : '';
+  }
   if (t === 'rm') {
     const ms = active();
     const c = ms.filter(m => {
@@ -4877,7 +4981,7 @@ function staff(){
   if (!tab || tab === 'ac=adm') tab = 'fa';
   if (!adm && !COLLECTOR_TABS.includes(tab)) tab = 'fa';
   const validTab = tabs.includes(tab);
-  const viewFn = validTab ? {fa:vFa,lg:vLg,nl:vNl,rm:vRm,nt:vNt,mb:vMb,ac:vAc,rc:vRc,pn:vPn,su:vSu,bg:vBg,st:vSt,lk:vLk}[tab] : null;
+  const viewFn = validTab ? {fa:vFa,lg:vLg,nl:vNl,rm:vRm,nt:vNt,mb:vMb,ac:vAc,rc:vRc,pn:vPn,nf:vNf,su:vSu,bg:vBg,st:vSt,lk:vLk}[tab] : null;
 
   const lockedDevices = Object.keys(S.locks || {}).length;
   try {
@@ -4897,7 +5001,7 @@ function staff(){
   const sideGroups = adm
     ? [
         { label: tr('Operations','రోజువారీ పనులు'), keys: ['fa','lg','rm','nt','nl','ac'] },
-        { label: tr('Records & Desk','రికార్డులు & సహాయం'), keys: ['mb','rc','pn','su','bg'] },
+        { label: tr('Records & Desk','రికార్డులు & సహాయం'), keys: ['mb','rc','pn','nf','su','bg'] },
         { label: tr('Governance','నిర్వహణ & భద్రత'), keys: ['st','lk'] }
       ]
     : [ { label: tr('Field Operations','ఫీల్డ్ ఆపరేషన్స్'), keys: ['fa','lg','nl','rm','rc','pn'] } ];
@@ -7422,7 +7526,7 @@ function loadAiAssistantModule(){
   });
   return _aiScriptLoading;
 }
-async function askKhataAiStream(scope){
+async function askKhataAiStream(scope, mid){
   const qEl=scope==='staff'?$('#ai_q_staff'):$('#ai_q_client');
   const outEl=scope==='staff'?$('#ai_out_staff'):$('#ai_out_client');
   const stEl=scope==='staff'?$('#ai_st_staff'):$('#ai_st_client');
@@ -7434,32 +7538,33 @@ async function askKhataAiStream(scope){
     if(outEl)outEl.textContent=tr('AI module could not load right now.','AI మాడ్యూల్ లోడ్ కాలేదు.');
     return;
   }
+  const focusMid = mid || (scope === 'staff' && typeof window !== 'undefined' ? (window.suM || '') : '');
   await mod.streamKhataAi({
     prompt,
     outEl,
     statusEl:stEl,
     btnEl,
     headers:getStaffHeaders(),
-    authBody:getApiAuthPayload(),
+    authBody:Object.assign(getApiAuthPayload(), focusMid ? { mid: focusMid } : {}),
     loadingLabel:tr('Streaming...','వస్తోంది...'),
     thinkingLabel:tr('Connecting to Khata AI...','AI కనెక్ట్ అవుతోంది...'),
     streamingLabel:tr('Streaming answer live...','సమాధానం లైవ్‌లో వస్తోంది...')
   });
 }
-const aiWidgetHtml=(scope)=>`<div class="gf-ai-box">
+const aiWidgetHtml=(scope, mid)=>`<div class="gf-ai-box">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
     <b style="font-size:13px">${tr('Khata AI Assistant (Live Stream)','ఖాతా AI సహాయకుడు (లైవ్ స్ట్రీమ్)')}</b>
     <span id="ai_st_${scope}" class="mute" style="font-size:11px">${tr('Token-by-token live answer','తక్షణ లైవ్ సమాధానం')}</span>
   </div>
   <div class="row" style="margin-top:8px">
-    <input id="ai_q_${scope}" class="grow" data-live="1" maxlength="300" placeholder="${scope==='staff'?tr('Ask about dues, pending proofs, or draft a reminder...','బకాయిలు, పెండింగ్ లేదా రిమైండర్ డ్రాఫ్ట్ అడగండి...'):tr('Ask your balance due, UPI steps, or collection day...','మీ బకాయి, UPI చెల్లింపు లేదా గ్రామం రోజు అడగండి...')}" onkeydown="if(event.key==='Enter')askKhataAiStream('${scope}')">
-    <button type="button" id="ai_btn_${scope}" class="gold" onclick="askKhataAiStream('${scope}')">${tr('Ask AI','AI అడుగు')}</button>
+    <input id="ai_q_${scope}" class="grow" data-live="1" maxlength="300" placeholder="${scope==='staff'?tr('Ask about this customer, dues, pending proofs, or draft a reply...','ఈ కస్టమర్ బకాయి, చెల్లింపు లేదా సమాధానం అడగండి...'):tr('Ask your balance due, UPI steps, or collection day...','మీ బకాయి, UPI చెల్లింపు లేదా గ్రామం రోజు అడగండి...')}" onkeydown="if(event.key==='Enter')askKhataAiStream('${scope}','${esc(mid||'')}')">
+    <button type="button" id="ai_btn_${scope}" class="gold" onclick="askKhataAiStream('${scope}','${esc(mid||'')}')">${tr('Ask AI','AI అడుగు')}</button>
   </div>
   <div id="ai_out_${scope}" class="gf-ai-out mute">${tr('Type a question above for instant verified answers.','ఖచ్చితమైన వివరాల కోసం పైన ప్రశ్న అడగండి.')}</div>
 </div>`;
 const msgs=id=>S.chats[id]||(S.chats[id]=[]);
 const thread=(id,me)=>msgs(id).map(x=>{const sender=(x.f==='m'||x.f==='c'||x.from==='m')?'c':(x.from==='admin'||x.f==='a'?'a':x.f);const txt=x.t||x.text||'';const isSelf=sender===me||(me==='a'&&sender==='a');return `<div style="text-align:${isSelf?'right':'left'};margin:6px 0"><span class="chip" style="display:inline-block;max-width:85%;white-space:pre-wrap;text-align:left;border-color:${isSelf?'var(--brass)':'var(--line)'}">${esc(txt)}</span></div>`;}).join('')||`<p class="mute">${tr('No messages yet. Start the conversation below!','సందేశాలు ఇంకా లేవు. క్రింద నుండి సందేశం పంపండి!')}</p>`;
-function send(id,f){const i=$('#cm'),t=(i?i.value:'').trim().slice(0,500);if(!t)return;msgs(id).push({f,t,ts:Date.now()});draw();if(f==='c'){syncAndNotifyAdmin('support_message',{mid:id,text:t});}else{if(typeof note==='function')note(id,`Admin sent you a support message: ${t}`,`అడ్మిన్ నుండి సందేశం: ${t}`);save({immediate:true});toast(tr('Message sent to customer ✓','కస్టమర్‌కు సందేశం పంపబడింది ✓'));}$('#cm')?.focus()}
+function send(id,f){const i=$('#cm'),t=(i?i.value:'').trim().slice(0,500);if(!t)return;const arr=msgs(id);if(f!=='c'){arr.forEach(m=>{if(isIncomingChatMsg(m))m.seenByAdmin=true;});}arr.push({f,t,ts:Date.now()});draw();if(f==='c'){syncAndNotifyAdmin('support_message',{mid:id,text:t});}else{if(typeof note==='function')note(id,`Admin sent you a support message: ${t}`,`అడ్మిన్ నుండి సందేశం: ${t}`);save({immediate:true});toast(tr('Message sent to customer ✓','కస్టమర్‌కు సందేశం పంపబడింది ✓'));}$('#cm')?.focus()}
 const chatBox=(id,me)=>`<div style="max-height:280px;overflow:auto">${thread(id,me)}</div><div class="row" style="margin-top:10px"><input id="cm" class="grow" maxlength="500" data-live="1" placeholder="${tr('Type a message','సందేశం టైప్ చేయండి')}" onkeydown="if(event.key==='Enter')send('${id}','${me}')"><button class="gold" onclick="send('${id}','${me}')">${tr('Send','పంపు')}</button></div>`;
 const chatUI=m=>`<div class="card"><h3>${tr('Help & Support','సహాయం మరియు మద్దతు')}</h3>${chatBox(m.id,'c')}${aiWidgetHtml('client')}</div>`;
 
@@ -8773,12 +8878,84 @@ const note=(mid,en,te)=>S.notifs.push({id:uid(),mid,ts:Date.now(),read:false,en,
 const sc=s=>`<span class="chip ${s==='approved'||s==='resolved'?'ok':s==='rejected'?'bad-t':'warn'}">${{pending:tr('Pending','పెండింగ్'),waiting:tr('Arranging Funds','నిధుల సర్దుబాటు'),approved:tr('Approved','ఆమోదించబడింది'),rejected:tr('Rejected','తిరస్కరించబడింది'),open:tr('Open','తెరిచి ఉంది'),resolved:tr('Resolved','పరిష్కరించబడింది')}[s]||s}</span>`;
 const safeDraw=()=>{const f=document.activeElement;if(f&&/INPUT|TEXTAREA|SELECT/.test(f.tagName))return;draw()};
 
+function vNf(){
+  const all = getAdminNotificationsFeed();
+  const prevSeenTs = Number((typeof window !== 'undefined' && window.__admNfPrevSeenTs) || getAdminNotifsSeenTs() || 0);
+  if (typeof window !== 'undefined' && !_isTestMode) {
+    markAdminNotifsSeen(false);
+  }
+  const f = (typeof window !== 'undefined' && window.admNfFilter) || 'all';
+  const nfQ = (typeof window !== 'undefined' && window.admNfQ) ? String(window.admNfQ).trim().toLowerCase() : '';
+  const filtered = all.filter(it => {
+    if (f === 'unread' && !(it.unread || (it.ts && it.ts > prevSeenTs))) return false;
+    if (f === 'borrower' && it.kind !== 'borrower') return false;
+    if (f === 'official' && it.kind !== 'official') return false;
+    if (f === 'security' && it.kind !== 'security') return false;
+    if (nfQ && !`${it.who} ${it.phone} ${it.title} ${it.tag}`.toLowerCase().includes(nfQ)) return false;
+    return true;
+  });
+  const paged = filtered.length ? renderListSliceWithPager('adm_nf_list', filtered, it => {
+    const isFresh = Boolean(it.ts && it.ts > prevSeenTs);
+    return `<div class="item gf-cv-row" style="${isFresh ? 'border-left:3px solid var(--brass);background:var(--well);' : ''}">
+      <div style="min-width:0;flex:1">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          ${isFresh ? `<span class="chip" style="border-color:var(--brass);color:var(--brass);font-size:10px">${tr('JUST VIEWED','ఇప్పుడే చూసినది')}</span>` : ''}
+          <span class="chip ${it.kind==='security'?'warn':it.kind==='official'?'ok':''}" style="font-size:10px">${esc(it.tag)}</span>
+          <b>${esc(it.who)}</b>
+          ${it.phone ? `<span class="mute" style="font-size:12px">· ${esc(it.phone)}</span>` : ''}
+        </div>
+        <div style="margin-top:4px;font-size:13.5px">${esc(it.title)}</div>
+        <div class="mute" style="font-size:11.5px;margin-top:2px">${it.ts ? new Date(it.ts).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '-'}</div>
+      </div>
+      <div class="row" style="gap:6px;flex-shrink:0">
+        ${it.mid ? `<button type="button" class="ghost" style="font-size:11.5px;padding:4px 9px" onclick="window.suM='${esc(it.mid)}';go('su')">${tr('Chat','చాట్')}</button>` : ''}
+        ${it.mid ? `<button type="button" class="ghost" style="font-size:11.5px;padding:4px 9px" onclick="viewCustomerDetailsM('${esc(it.mid)}')">${tr('Details','వివరాలు')}</button>` : ''}
+        ${!it.mid && it.goTab ? `<button type="button" class="ghost" style="font-size:11.5px;padding:4px 9px" onclick="go('${esc(it.goTab)}')">${tr('Open','తెరువు')}</button>` : ''}
+      </div>
+    </div>`;
+  }, { limit: 10 }) : null;
+  const unreadNow = all.filter(x => x.unread).length;
+  return `${renderMemberAutocompleteDatalist()}
+    <div class="card" style="border-top:3px solid var(--brass)">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+        <div>
+          <h2 style="font-size:22px;margin:0">${tr('Admin Notifications Center','అడ్మిన్ నోటీసుల కేంద్రం')}</h2>
+          <p class="mute" style="margin:2px 0 0;font-size:13px">${tr('All borrower reminders, official Admin notices, field requests, and security alerts.','అన్ని రుణగ్రహీత నోటీసులు, అధికారిక సందేశాలు మరియు భద్రతా హెచ్చరికలు.')}</p>
+        </div>
+        <div class="row" style="gap:8px;align-items:center">
+          <span class="chip ok">${all.length} ${tr('Total · Viewed ✓','మొత్తం · చూసినవి ✓')}</span>
+          ${unreadNow ? `<button type="button" class="gold" onclick="markAdminNotifsSeen(true)">${tr('Reset Unread Count ✓','కౌంట్ రీసెట్ ✓')}</button>` : ''}
+        </div>
+      </div>
+      <div class="row" style="margin-bottom:10px;gap:8px">
+        <input id="adm_nf_q" class="grow" list="gf_mem_ac" data-live="1" value="${esc(nfQ)}" placeholder="${tr('Search customer, message, or alert...','కస్టమర్ పేరు లేదా నోటీసు వెతకండి...')}" oninput="const v=this.value;if(typeof window!=='undefined')window.admNfQ=v;debounceInput('adm_nf_q',()=>{draw();},200)">
+      </div>
+      <div class="pills" style="margin-bottom:12px">
+        ${[
+          ['all', tr('All','అన్నీ'), all.length],
+          ['borrower', tr('Borrower Notices','రుణగ్రహీత'), all.filter(x=>x.kind==='borrower').length],
+          ['official', tr('Official & Fields','అధికారిక & వివరాలు'), all.filter(x=>x.kind==='official').length],
+          ['security', tr('Security & Audit','భద్రత & ఆడిట్'), all.filter(x=>x.kind==='security').length]
+        ].map(([k,lbl,cnt])=>`<button type="button" class="pill ${f===k?'on':''}" onclick="if(typeof window!=='undefined')window.admNfFilter='${k}';draw()">${lbl} (${cnt})</button>`).join('')}
+      </div>
+      ${paged ? (paged.html + paged.pagerHtml) : emptyStateHtml({
+        compact: true,
+        tag: tr('NO NOTIFICATIONS','నోటీసులు లేవు'),
+        title: tr('No notifications match this filter','ఈ ఫిల్టర్‌లో నోటీసులు లేవు'),
+        desc: tr('Borrower alerts, reminders, and security events will appear here.', 'రుణగ్రహీత అలర్ట్స్ మరియు భద్రతా వివరాలు ఇక్కడ కనిపిస్తాయి.'),
+        actionsHtml: (f!=='all'||nfQ)?`<button type="button" class="gold" onclick="window.admNfFilter='all';window.admNfQ='';draw()">${tr('Show All','అన్నీ చూడు')}</button>`:''
+      })}
+    </div>
+  `;
+}
+
 function vSu(){
   const suQ=(typeof window!=='undefined'&&window.suQ)?String(window.suQ).trim().toLowerCase():'';
   const allActive=active().slice();
   const chatOf=k=>Array.isArray(S.chats&&S.chats[k])?S.chats[k]:[];
   const lastOf=k=>{const arr=chatOf(k);return arr.length?arr[arr.length-1]:{};};
-  const needsReply=k=>{const l=lastOf(k);return Boolean(l&&(l.f==='m'||l.f==='c'||l.from==='m')&&!l.seenByAdmin);};
+  const unseenCountOf=k=>chatOf(k).filter(m=>isIncomingChatMsg(m)&&!m.seenByAdmin).length;
+  const needsReply=k=>unseenCountOf(k)>0;
   const baseIds=allActive.map(m=>m.id);
   for(const k of Object.keys(S.chats||{})){
     if((S.chats[k]||[]).length&&mem(k)&&!baseIds.includes(k))baseIds.push(k);
@@ -8799,6 +8976,10 @@ function vSu(){
     return nm(mem(a)).localeCompare(nm(mem(b)));
   });
   const sel=(window.suM&&mem(window.suM))?window.suM:ids[0];
+  if (sel && typeof window !== 'undefined' && !_isTestMode) {
+    window.suM = sel;
+    markSupportSeen(sel);
+  }
   const selMem=sel?mem(sel):null;
   const selVil=selMem?vil(selMem.vid):null;
   return `${renderMemberAutocompleteDatalist()}<div class="row" style="align-items:flex-start">
@@ -8807,8 +8988,8 @@ function vSu(){
       <input id="su_q" list="gf_mem_ac" data-live="1" value="${esc((typeof window!=='undefined'&&window.suQ)||'')}" placeholder="${tr('Search customer name / phone...','పేరు లేదా మొబైల్ వెతకండి...')}" style="margin-bottom:8px" oninput="const val=this.value;if(typeof window!=='undefined')window.suQ=val;debounceInput('su_q',()=>{draw();const i=$('#su_q');if(i){i.focus();try{const len=i.value.length;i.setSelectionRange(len,len);}catch(e){}}},200)">
       <div style="max-height:420px;overflow:auto">
       ${ids.map(k=>{
-        const m=mem(k),v=vil(m.vid),wait=needsReply(k),cnt=chatOf(k).length;
-        return `<button class="pill ${k===sel?'on':''}" style="display:flex;justify-content:space-between;align-items:center;width:100%;margin-bottom:6px;text-align:left;gap:6px" onclick="window.suM='${k}';markSupportSeen('${k}');draw()"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(nm(m))}</b><div class="mute" style="font-size:10.5px">${esc(vl(v))} · ${esc(m.phone||'')}</div></span><span style="font-size:10px;padding:2px 6px;border-radius:4px;flex-shrink:0;background:${wait?'rgba(229,9,20,0.2)':cnt?'rgba(70,211,105,0.14)':'rgba(255,255,255,0.08)'};color:${wait?'#ff7b72':cnt?'var(--ok)':'var(--mute)'}">${wait?tr('Reply','జవాబు'):cnt?cnt:tr('Chat','చాట్')}</span></button>`;
+        const m=mem(k),v=vil(m.vid),unseen=unseenCountOf(k),wait=unseen>0;
+        return `<button class="pill ${k===sel?'on':''}" style="display:flex;justify-content:space-between;align-items:center;width:100%;margin-bottom:6px;text-align:left;gap:6px" onclick="window.suM='${k}';markSupportSeen('${k}');draw()"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(nm(m))}</b><div class="mute" style="font-size:10.5px">${esc(vl(v))} · ${esc(m.phone||'')}</div></span><span style="font-size:10px;padding:2px 6px;border-radius:4px;flex-shrink:0;background:${wait?'rgba(229,9,20,0.2)':k===sel?'rgba(70,211,105,0.14)':'rgba(255,255,255,0.08)'};color:${wait?'#ff7b72':k===sel?'var(--ok)':'var(--mute)'}">${wait?unseen:tr('Chat','చాట్')}</span></button>`;
       }).join('')||emptyStateHtml({compact:true,tag:tr('NO CUSTOMERS','సభ్యులు లేరు'),title:tr('No matching customers','సరిపోలే కస్టమర్లు లేరు'),desc:tr('Clear the search filter or add members first.','శోధన మార్చండి లేదా ముందుగా సభ్యులను చేర్చండి.')})}
       </div>
     </div>
@@ -8819,7 +9000,7 @@ function vSu(){
           <div class="mute" style="font-size:12px">${esc(selMem.phone||'')} · ${esc(vl(selVil))}${selMem.email?' · '+esc(selMem.email):''}</div>
         </div>
         <button type="button" class="ghost" style="font-size:11.5px;padding:5px 10px" onclick="viewCustomerDetailsM('${esc(selMem.id)}')">${tr('Customer Details','కస్టమర్ వివరాలు')}</button>
-      </div>${chatBox(sel,'a')}${aiWidgetHtml('staff')}`:emptyStateHtml({compact:true,tag:tr('INBOX','ఇన్‌బాక్స్'),title:tr('Select a customer to message','సందేశం పంపడానికి కస్టమర్‌ను ఎంచుకోండి'),desc:tr('Pick any customer name from the left list to start or continue a conversation.','ఎడమ వైపు నుండి ఏ కస్టమర్ పేరునైనా ఎంచుకుని సందేశం పంపండి.')})+aiWidgetHtml('staff')}
+      </div>${chatBox(sel,'a')}${aiWidgetHtml('staff', sel)}`:emptyStateHtml({compact:true,tag:tr('INBOX','ఇన్‌బాక్స్'),title:tr('Select a customer to message','సందేశం పంపడానికి కస్టమర్‌ను ఎంచుకోండి'),desc:tr('Pick any customer name from the left list to start or continue a conversation.','ఎడమ వైపు నుండి ఏ కస్టమర్ పేరునైనా ఎంచుకుని సందేశం పంపండి.')})+aiWidgetHtml('staff')}
     </div>
   </div>`;
 }
@@ -11405,7 +11586,7 @@ const _uiExports = {
   enablePhoneNotifications, exportPassbookCSV, exportPortfolioCSV, finishIntro, focusLoginPhone,
   go, goHomeClean, hardRefreshApp, histM, isStaff, jumpToNextDueEp, kycM, kycM_client, kycR,
   kycReuploadPrompt, lng, loadAiAssistantModule, loadSavedPNote, lodge, manageAdminIp, manualBlockSubmit,
-  markNotifsRead, markPhoneAppInstalled, markSupportSeen, mem, onVListScroll, openAboutModal, openAgreementM,
+  markAdminNotifsSeen, markNotifsRead, markPhoneAppInstalled, markSupportSeen, mem, onVListScroll, openAboutModal, openAgreementM,
   openAmortModal, openApplicationForm, openBlockDeviceM, openChangePassM, openClientHelpdesk, openClientNotices,
   openCookieModal, openCustomFieldsManager, openFairModal, openFeatureSpotlight,
   openForgotPassModal, openGatewayM, openPNoteForMember, openPassbookM, openPhoneInstallM, openPrivacyModal,

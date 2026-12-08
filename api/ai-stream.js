@@ -9,6 +9,20 @@ const { startRequestTrace } = require('../lib/otel');
 function buildVerifiedReplyText(prompt, ctx) {
   const q = String(prompt || '').toLowerCase();
   if (ctx.role === 'staff') {
+    if (ctx.focusMember) {
+      const fm = ctx.focusMember;
+      const fb = ctx.focusBal;
+      const fv = ctx.focusVillage;
+      if (/paid|pay|due|balance|repay|receipt|did he|did she|status/.test(q)) {
+        const lastPay = ctx.focusLastPay;
+        const payNote = lastPay ? ` Last payment: ${inr(lastPay.amt)} on ${lastPay.d}${lastPay.mode === 'upi' && lastPay.utr ? ' (UPI UTR ' + lastPay.utr + ')' : ''}.` : ' No repayments recorded yet.';
+        return `Verified Status for ${fm.name} (${fm.phone || '-'}, ${fv.name || '-'}): Total Repaid = ${inr(fb.totalPaidRs)}, Current Balance Due = ${inr(fb.dueRs)}, Weekly Installment = ${fb.activeInstRs ? inr(fb.activeInstRs) : '-'} (${fb.remWeeks} week(s) left). Pending UPI proofs: ${ctx.focusPendingProofs}.${payNote}`;
+      }
+      if (/reply|draft|message|remind/.test(q)) {
+        return `Polite reply draft for ${fm.name}: "Namaskaram ${fm.name} garu, thank you for messaging Gangaya Finance. Your current Khata balance due is ${inr(fb.dueRs)} (weekly installment ${fb.activeInstRs ? inr(fb.activeInstRs) : inr(fb.dueRs)}). Please let us know if you need any receipt or UPI help."`;
+      }
+      return `${fm.name} (${fv.name || '-'}): Paid ${inr(fb.totalPaidRs)}, Due ${inr(fb.dueRs)}, Weekly ${fb.activeInstRs ? inr(fb.activeInstRs) : '-'}, Pending proofs ${ctx.focusPendingProofs}. Ask about payments, dues, or reply drafts.`;
+    }
     const s = ctx.summary;
     if (/overdue|due|collect|pending/.test(q)) {
       return `Live Portfolio Snapshot: There are ${s.activeMembers} active borrowers across ${s.villagesCount} villages with a combined outstanding balance of ${inr(s.totalDueRs)}. Currently pending verification: ${s.pendingProofs} UPI proof(s), ${s.pendingLoans} loan request(s), and ${s.pendingApps} onboarding application(s). Use Collect (#fa) for field recording and Verify (#ac) to issue receipts.`;
@@ -156,8 +170,17 @@ module.exports = async (req, res) => {
         pendingLoans: (db.reqs || []).filter((r) => r && (r.status === 'pending' || r.status === 'waiting')).length,
         pendingApps: (db.applications || []).filter((a) => a && a.status === 'pending').length
       };
-      ctx = { role: 'staff', summary };
-      systemContext = `You are Gangaya Finance Staff AI Assistant. Use ONLY these verified live figures: ${JSON.stringify(summary)}. Keep answers under 90 words.`;
+      const focusMid = String(body.mid || '').trim();
+      const focusMember = focusMid ? activeMembers.find((m) => m.id === focusMid) : null;
+      const focusBal = focusMember ? (balancesByMid.get(focusMember.id) || computeBorrowerBalancesPaise(db, focusMember.id)) : null;
+      const focusVillage = focusMember ? (villagesById.get(focusMember.vid) || { name: '-', day: '' }) : null;
+      const focusPays = focusMember ? (db.txns || []).filter((t) => t && t.mid === focusMember.id && t.type === 'pay') : [];
+      const focusLastPay = focusPays.length ? focusPays[focusPays.length - 1] : null;
+      const focusPendingProofs = focusMember ? (db.proofs || []).filter((p) => p && p.mid === focusMember.id && p.status === 'pending').length : 0;
+      ctx = { role: 'staff', summary, focusMember, focusBal, focusVillage, focusLastPay, focusPendingProofs };
+      systemContext = focusMember
+        ? `You are Gangaya Finance Staff AI Assistant answering about borrower ${focusMember.name} (${focusMember.phone || '-'}). Verified facts ONLY: Paid=${inr(focusBal.totalPaidRs)}, Due=${inr(focusBal.dueRs)}, Weekly=${inr(focusBal.activeInstRs)}, PendingProofs=${focusPendingProofs}${focusLastPay ? `, LastPay=${inr(focusLastPay.amt)} on ${focusLastPay.d}` : ''}. Portfolio totalDue=${inr(summary.totalDueRs)}. Keep answers under 90 words.`
+        : `You are Gangaya Finance Staff AI Assistant. Use ONLY these verified live figures: ${JSON.stringify(summary)}. Keep answers under 90 words.`;
     } else {
       const bal = computeBorrowerBalancesPaise(db, custMember.id);
       const village = (db.villages || []).find((v) => v && v.id === custMember.vid) || { name: '-', day: '' };
