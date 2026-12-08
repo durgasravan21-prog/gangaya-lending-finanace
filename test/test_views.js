@@ -402,4 +402,43 @@ vm.runInContext(`
 assert.ok(context.outHtml.includes('Adeep') && context.outHtml.includes('dinesh') && context.outHtml.includes('su_q'), 'Support tab must list ALL active customers with search so Admin can start a message with anyone');
 
 console.log('[PASS] Blocking Field Request popup, Admin Acknowledge popup, Support Customer Directory & Situational Expiry view verified.');
+
+// Verify Disburse Loan dropdown includes ALL active borrowers, Helpdesk caps notices at 10 + Open in Notifications Tab + AI Assistant + Notices tab
+vm.runInContext(`
+  U = { role: 'a', owner: true };
+  tab = 'nl';
+  outHtml = staff();
+`, context);
+const lmMatch = context.outHtml.match(/<select[^>]+id="lm"[\s\S]*?<\/select>/);
+assert.ok(lmMatch && lmMatch[0].includes('Adeep') && lmMatch[0].includes('dinesh'), 'Disburse Loan member dropdown (#lm) must list ALL active borrowers (Adeep and dinesh)');
+
+vm.runInContext(`
+  const mAd = S.members[0];
+  S.notifs = [];
+  for (let idx = 1; idx <= 15; idx++) {
+    S.notifs.push({ id: 'nf_test_' + idx, mid: mAd.id, en: 'Test Notice #' + idx, te: 'నోటీసు #' + idx, ts: Date.now() - idx * 1000, read: true });
+  }
+  U = { role: 'c', phone: mAd.phone };
+  window.cTab = 'helpdesk';
+  window._listShowAll = {};
+  window._listPages = {};
+  outHtml = client();
+`, context);
+assert.ok(context.outHtml.includes('Test Notice #15') && !context.outHtml.includes('Test Notice #5'), 'Helpdesk must cap Reminders & Notices at 10 initially (showing newest #15..#6, hiding #5..#1)');
+assert.ok(context.outHtml.includes('Show All') && context.outHtml.includes('toggleShowAllList'), 'Helpdesk notices must show Show All button when > 10');
+assert.ok(context.outHtml.includes('openClientNotices') && context.outHtml.includes('Open in Notifications Tab'), 'Helpdesk must include Open in Notifications Tab button');
+assert.ok(context.outHtml.includes('askKhataAiStream'), 'Helpdesk chat must include Khata AI streaming assistant button');
+
+vm.runInContext(`
+  window.cTab = 'notices';
+  outHtml = client();
+`, context);
+assert.ok(context.outHtml.includes('Notifications Center') && context.outHtml.includes('Test Notice #15'), 'Dedicated Notifications tab must render cleanly');
+vm.runInContext(`
+  toggleShowAllList('cl_notices', true);
+  outHtml = client();
+`, context);
+assert.ok(context.outHtml.includes('Test Notice #15') && context.outHtml.includes('Test Notice #5'), 'Clicking Show All on Notifications tab must reveal all 15 notifications');
+
+console.log('[PASS] Disburse Loan dropdown, 10-item notice pagination, Show All, Notifications tab & AI streaming button verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

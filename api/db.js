@@ -6,9 +6,12 @@ const {
   isValidEmail, isValidPhone, parseJsonBody, setApiHeaders, checkRateLimit,
   checkRateLimitAsync, verifyTurnstileToken, setHttpOnlySessionCookie, clearHttpOnlySessionCookie,
   hashPasswordSha256, hashPasswordScrypt, verifyStoredPassword, sanitizeImageUpload,
+  OTP_COOLDOWN_MS, checkDbCooldown, touchDbCooldown,
   isValidPositiveRupees, parseValidDob, validateStrongPassword,
   istDate, getIstQuarterInfo, sanitizeUrgencyLoanFields
 } = require('../lib/security');
+const { startRequestTrace } = require('../lib/otel');
+const { runInBackground } = require('../lib/bgQueue');
 const {
   signActionToken, verifyActionToken, sendCustomerEmail,
   sendAccountActivationEmail, sendPasswordResetEmail, notifyAdminEvent,
@@ -771,11 +774,12 @@ module.exports = async (req, res) => {
   }
 
   if (req.method === 'GET') {
+    const trace = startRequestTrace('/api/db:GET', req, res);
     const q = req.query || {};
     if (q.blockedPath === '1') {
       return res.status(404).json({ ok: false, error: 'Not found' });
     }
-    const db = await loadDb();
+    const db = await trace.traceSpan('db_load', () => loadDb(q.fresh === '1' ? { fresh: true } : undefined));
     const h = req.headers || {};
     const explicitCustHdr = Boolean(h['x-cust-token'] || q.role === 'c');
     const explicitStaffHdr = Boolean(h['x-staff-token'] || h.authorization || h.Authorization);
@@ -790,6 +794,7 @@ module.exports = async (req, res) => {
       const rcpt = (db.rcpts || []).find((r) => r && r.id === rid);
       if (!rcpt) return res.status(404).json({ ok: false, error: 'Receipt not found' });
       const m = (db.members || []).find((x) => x && x.id === rcpt.mid);
+      trace.finish({ status: 200 });
       return res.status(200).json({
         ok: true,
         id: rcpt.id,
@@ -808,6 +813,7 @@ module.exports = async (req, res) => {
       if (!isAdmin && !isOwnerCustomer) {
         return res.status(403).json({ ok: false, error: 'Authentication required to view proof media' });
       }
+      trace.finish({ status: 200 });
       return res.status(200).json({ ok: true, id: pf.id, img: sanitizeImageData(pf.img) });
     }
 
@@ -818,6 +824,7 @@ module.exports = async (req, res) => {
       if (!isAdmin && !isOwnerCustomer) {
         return res.status(403).json({ ok: false, error: 'Authentication required to view urgency proof media' });
       }
+      trace.finish({ status: 200 });
       return res.status(200).json({
         ok: true,
         id: rq.id,
@@ -835,10 +842,57 @@ module.exports = async (req, res) => {
       if (!isAdmin && !isOwnerCustomer) {
         return res.status(403).json({ ok: false, error: 'Authentication required to view KYC media' });
       }
+      trace.finish({ status: 200 });
       return res.status(200).json({ ok: true, mid: String(q.mid), kyc: k });
     }
 
-    return res.status(200).json(sanitizeDbForResponse(db, { isAdmin, staffRole: staffSess.role || '', custMember, devId: q.dev || '', lite }));
+    const scopeTag = isAdmin ? (staffSess.role === 'a' ? 'a' : 'f') : (custMember ? ('c_' + custMember.id) : 'pub');
+    const etag = `W/"gf-rev-${Number(db._rev || 1)}-${scopeTag}-${lite ? 'l' : 'f'}"`;
+    if (res && typeof res.setHeader === 'function') {
+      try { res.setHeader('ETag', etag); } catch (e) {}
+    }
+    const ifNoneMatch = String(h['if-none-match'] || '').trim();
+    if (!q.section && !q.paginate && ifNoneMatch && ifNoneMatch === etag) {
+      trace.finish({ status: 304 });
+      return res.status(304).end();
+    }
+
+    const payload = sanitizeDbForResponse(db, { isAdmin, staffRole: staffSess.role || '', custMember, devId: q.dev || '', lite });
+    const ALLOWED_SECTIONS = ['members', 'txns', 'rcpts', 'proofs', 'reqs', 'notifs', 'applications', 'auditLogs', 'mailLogs'];
+    if (q.section && ALLOWED_SECTIONS.includes(String(q.section))) {
+      const secKey = String(q.section);
+      const rawArr = Array.isArray(payload[secKey]) ? payload[secKey].slice() : [];
+      if (secKey !== 'members') rawArr.reverse();
+      const searchQ = String(q.q || '').trim().toLowerCase();
+      const filtered = searchQ
+        ? rawArr.filter((it) => JSON.stringify(it || '').toLowerCase().includes(searchQ))
+        : rawArr;
+      const limit = Math.max(1, Math.min(100, Number(q.limit) || 10));
+      const total = filtered.length;
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      const page = Math.max(1, Math.min(totalPages, Number(q.page) || 1));
+      const start = (page - 1) * limit;
+      trace.finish({ status: 200 });
+      return res.status(200).json({
+        ok: true,
+        _rev: payload._rev,
+        scope: payload.scope,
+        section: secKey,
+        items: filtered.slice(start, start + limit),
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages,
+          hasMore: page < totalPages,
+          nextPage: page < totalPages ? page + 1 : null,
+          prevPage: page > 1 ? page - 1 : null
+        }
+      });
+    }
+
+    trace.finish({ status: 200 });
+    return res.status(200).json(payload);
   }
 
   if (req.method === 'POST') {
@@ -1523,13 +1577,45 @@ module.exports = async (req, res) => {
           }
           m.secVer = m.secVer || 1;
 
-          // Client Portal Login Email OTP verification (enabled whenever borrower has valid registered email)
+          // Client Portal Login Email OTP verification (strict 60s anti-spam cooldown + active challenge reuse)
           const otpRequired = !(db.settings && db.settings.customerOtpEnabled === false) && Boolean(m.email && isValidEmail(m.email));
           if (otpRequired) {
+            const now = Date.now();
+            const maskedEmail = m.email.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
+            db.pendingCustomerOtp = Array.isArray(db.pendingCustomerOtp) ? db.pendingCustomerOtp.filter((c) => c && c.exp > now).slice(-30) : [];
+
+            const activeCustCh = db.pendingCustomerOtp
+              .slice()
+              .reverse()
+              .find((c) => c && c.mid === m.id && Number(c.tries || 0) < 5 && (now - Number(c.lastSentAt || 0)) < OTP_COOLDOWN_MS);
+            if (activeCustCh) {
+              const waitSec = Math.max(1, Math.ceil((OTP_COOLDOWN_MS - (now - Number(activeCustCh.lastSentAt || 0))) / 1000));
+              return res.status(200).json({
+                ok: true,
+                requiresOtp: true,
+                challengeId: activeCustCh.id,
+                maskedEmail,
+                emailSent: true,
+                alreadySent: true,
+                resendCooldownSec: waitSec,
+                cooldownSec: waitSec,
+                mailStatus: 'SENT',
+                mailCode: 'SENT'
+              });
+            }
+
+            const cd = checkDbCooldown(db, `cust_otp:${m.id}`, OTP_COOLDOWN_MS);
+            if (!cd.allowed) {
+              res.setHeader('Retry-After', String(cd.retryAfterSec));
+              return res.status(429).json({
+                ok: false,
+                retryAfterSec: cd.retryAfterSec,
+                error: `One login OTP was already emailed. Wait ${cd.retryAfterSec}s before requesting another code.`
+              });
+            }
+
             const otpCode = String(crypto.randomInt(100000, 1000000));
             const challengeId = 'cotp_' + crypto.randomBytes(8).toString('hex');
-            db.pendingCustomerOtp = Array.isArray(db.pendingCustomerOtp) ? db.pendingCustomerOtp : [];
-            db.pendingCustomerOtp = db.pendingCustomerOtp.filter((c) => c && c.exp > Date.now()).slice(-30);
             db.pendingCustomerOtp.push({
               id: challengeId,
               mid: m.id,
@@ -1537,22 +1623,24 @@ module.exports = async (req, res) => {
               codeHash: hashPasswordSha256(otpCode),
               ip: callerIp,
               tries: 0,
-              lastSentAt: Date.now(),
-              exp: Date.now() + 10 * 60 * 1000
+              lastSentAt: now,
+              exp: now + 10 * 60 * 1000
             });
-            await saveDb(db);
+            touchDbCooldown(db, `cust_otp:${m.id}`, now);
             const mailRes = await sendCustomerLoginOtpEmail(m, otpCode, reqMeta(req), db).catch((err) => {
               captureException(err, { endpoint: '/api/db', action: 'customer_login_otp' });
               return { ok: false, code: 'MAIL_EXCEPTION', error: (err && err.message) || 'Mail send error' };
             });
             await saveDb(db);
-            const maskedEmail = m.email.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
+            const cdSec = Math.ceil(OTP_COOLDOWN_MS / 1000);
             return res.status(200).json({
               ok: true,
               requiresOtp: true,
               challengeId,
               maskedEmail,
               emailSent: Boolean(mailRes && mailRes.ok),
+              resendCooldownSec: cdSec,
+              cooldownSec: cdSec,
               mailStatus: (mailRes && mailRes.ok) ? 'SENT' : 'DELIVERY_ISSUE',
               mailCode: (mailRes && mailRes.ok) ? 'SENT' : 'MAIL_DELIVERY_ISSUE'
             });
@@ -1597,10 +1685,25 @@ module.exports = async (req, res) => {
             await saveDb(db);
             return res.status(429).json({ ok: false, error: 'Too many invalid OTP tries. Sign in again.' });
           }
-          const elapsed = Date.now() - Number(ch.lastSentAt || 0);
-          if (elapsed < 15000) {
-            const waitSec = Math.max(1, Math.ceil((15000 - elapsed) / 1000));
-            return res.status(429).json({ ok: false, error: `Please wait ${waitSec}s before resending OTP.` });
+          const now = Date.now();
+          const elapsed = now - Number(ch.lastSentAt || 0);
+          if (elapsed < OTP_COOLDOWN_MS) {
+            const waitSec = Math.max(1, Math.ceil((OTP_COOLDOWN_MS - elapsed) / 1000));
+            res.setHeader('Retry-After', String(waitSec));
+            return res.status(429).json({
+              ok: false,
+              retryAfterSec: waitSec,
+              error: `Please wait ${waitSec}s before resending OTP.`
+            });
+          }
+          const cd = checkDbCooldown(db, `cust_otp:${ch.mid}`, OTP_COOLDOWN_MS);
+          if (!cd.allowed) {
+            res.setHeader('Retry-After', String(cd.retryAfterSec));
+            return res.status(429).json({
+              ok: false,
+              retryAfterSec: cd.retryAfterSec,
+              error: `Please wait ${cd.retryAfterSec}s before resending OTP.`
+            });
           }
           const m = (db.members || []).find((x) => x && x.id === ch.mid && !x.arch);
           if (!m || m.blocked || (db.blockedPhones && db.blockedPhones[m.phone]) || !m.email || !isValidEmail(m.email)) {
@@ -1608,20 +1711,23 @@ module.exports = async (req, res) => {
           }
           const otpCode = String(crypto.randomInt(100000, 1000000));
           ch.codeHash = hashPasswordSha256(otpCode);
-          ch.lastSentAt = Date.now();
-          ch.exp = Date.now() + 10 * 60 * 1000;
-          await saveDb(db);
+          ch.lastSentAt = now;
+          ch.exp = now + 10 * 60 * 1000;
+          touchDbCooldown(db, `cust_otp:${m.id}`, now);
           const mailRes = await sendCustomerLoginOtpEmail(m, otpCode, reqMeta(req), db).catch((err) => {
             captureException(err, { endpoint: '/api/db', action: 'resend_customer_otp' });
             return { ok: false, code: 'MAIL_EXCEPTION', error: (err && err.message) || 'Mail send error' };
           });
           await saveDb(db);
           const maskedEmail = m.email.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
+          const cdSec = Math.ceil(OTP_COOLDOWN_MS / 1000);
           return res.status(200).json({
             ok: true,
             challengeId,
             maskedEmail,
             emailSent: Boolean(mailRes && mailRes.ok),
+            resendCooldownSec: cdSec,
+            cooldownSec: cdSec,
             mailStatus: (mailRes && mailRes.ok) ? 'SENT' : 'DELIVERY_ISSUE',
             mailCode: (mailRes && mailRes.ok) ? 'SENT' : 'MAIL_DELIVERY_ISSUE'
           });
@@ -1845,6 +1951,12 @@ module.exports = async (req, res) => {
             return res.status(400).json({ ok: false, error: 'No email registered on this account. Submit the Application form to register your email first.' });
           }
           if (!m.dob) m.dob = dobParsed.dob;
+          const cd = checkDbCooldown(db, `pwd_reset:${m.id}`, OTP_COOLDOWN_MS);
+          if (!cd.allowed) {
+            res.setHeader('Retry-After', String(cd.retryAfterSec));
+            return res.status(429).json({ ok: false, retryAfterSec: cd.retryAfterSec, error: `Please wait ${cd.retryAfterSec}s before requesting another password reset link.` });
+          }
+          touchDbCooldown(db, `pwd_reset:${m.id}`);
           const resetToken = signActionToken({ act: 'cust_pwd_reset', mid: m.id, phone: m.phone }, 30 * 60 * 1000);
           const sent = await sendPasswordResetEmail(m, resetToken, db);
           await saveDb(db);
@@ -1942,6 +2054,12 @@ module.exports = async (req, res) => {
           if (!m.email || !isValidEmail(m.email)) {
             return res.status(400).json({ ok: false, error: 'Add an email address via Application form first.' });
           }
+          const cdAct = checkDbCooldown(db, `act_email:${m.id}`, OTP_COOLDOWN_MS);
+          if (!cdAct.allowed) {
+            res.setHeader('Retry-After', String(cdAct.retryAfterSec));
+            return res.status(429).json({ ok: false, retryAfterSec: cdAct.retryAfterSec, error: `Please wait ${cdAct.retryAfterSec}s before requesting another activation email.` });
+          }
+          touchDbCooldown(db, `act_email:${m.id}`);
           const actTok = signActionToken({ act: 'cust_activate', mid: m.id, phone: m.phone, email: m.email }, 7 * 86400 * 1000);
           const sent = await sendAccountActivationEmail(m, actTok, db);
           await saveDb(db);
@@ -2167,7 +2285,15 @@ module.exports = async (req, res) => {
         if (req.query && req.query.blockedPath === '1') {
           return res.status(404).json({ ok: false, error: 'Not found' });
         }
-        const cloudDb = await loadDb();
+        const cloudDb = await loadDb({ fresh: true });
+        const idemKey = String((req.headers && req.headers['x-idempotency-key']) || (body && body.idempotencyKey) || '').trim().slice(0, 80);
+        if (idemKey) {
+          cloudDb.recentIdempotencyKeys = Array.isArray(cloudDb.recentIdempotencyKeys) ? cloudDb.recentIdempotencyKeys : [];
+          const hit = cloudDb.recentIdempotencyKeys.find((x) => x && x.k === idemKey && (Date.now() - Number(x.ts || 0)) < 120000);
+          if (hit) {
+            return res.status(200).json(Object.assign({ ok: true, deduplicated: true, _rev: Number(cloudDb._rev || 1) }, hit.res || {}));
+          }
+        }
         const staffSess = getStaffSession(req, body, cloudDb);
         const isStaffWrite = Boolean(staffSess.ok);
         const isAdminRole = Boolean(staffSess.ok && staffSess.role === 'a');
@@ -2278,26 +2404,37 @@ module.exports = async (req, res) => {
             });
           }
 
-          let mailSent = false;
+          let mailQueued = false;
           if (body.sendEmail !== false && isValidEmail(m.email)) {
-            const mailRes = await sendCustomerEmail(m.email, {
-              member: m,
-              badge: `OFFICIAL RECEIPT #${receiptId}`,
-              title: `Payment Receipt #${receiptId} (${inr(reqAmt)})`,
-              subject: `[Gangaya Finance] Payment Receipt #${receiptId} · ${inr(reqAmt)}`,
-              ctaLabel: 'Verify Receipt Online',
-              pairs: [
-                ['Receipt No', receiptId],
-                ['Borrower', m.name],
-                ['Amount Credited', inr(reqAmt)],
-                ['Payment Mode', mode.toUpperCase()],
-                ['UTR Reference', utr || '-'],
-                ['Remaining Balance', inr(balAfter.dueRs)],
-                ['Date (IST)', todayIst]
-              ]
-            }, cloudDb).catch(() => ({ ok: false }));
-            mailSent = Boolean(mailRes && mailRes.ok);
-            await saveDb(cloudDb).catch(() => {});
+            mailQueued = true;
+            const dispatchReceiptMail = async () => {
+              const mailRes = await sendCustomerEmail(m.email, {
+                member: m,
+                badge: `OFFICIAL RECEIPT #${receiptId}`,
+                title: `Payment Receipt #${receiptId} (${inr(reqAmt)})`,
+                subject: `[Gangaya Finance] Payment Receipt #${receiptId} · ${inr(reqAmt)}`,
+                ctaLabel: 'Verify Receipt Online',
+                pairs: [
+                  ['Receipt No', receiptId],
+                  ['Borrower', m.name],
+                  ['Amount Credited', inr(reqAmt)],
+                  ['Payment Mode', mode.toUpperCase()],
+                  ['UTR Reference', utr || '-'],
+                  ['Remaining Balance', inr(balAfter.dueRs)],
+                  ['Date (IST)', todayIst]
+                ]
+              }, cloudDb).catch(() => ({ ok: false }));
+              if (mailRes) await saveDb(cloudDb).catch(() => {});
+            };
+            const bgDispatched = runInBackground(dispatchReceiptMail, 'receipt_email');
+            if (!bgDispatched) {
+              await dispatchReceiptMail();
+            }
+          }
+
+          if (idemKey) {
+            cloudDb.recentIdempotencyKeys = [{ k: idemKey, ts: Date.now(), res: { txn: txnObj, rcpt: rcptObj, balAfter: balAfter.dueRs } }]
+              .concat(cloudDb.recentIdempotencyKeys || []).slice(0, 120);
           }
 
           return res.status(200).json({
@@ -2307,7 +2444,7 @@ module.exports = async (req, res) => {
             txn: txnObj,
             rcpt: rcptObj,
             balAfter: balAfter.dueRs,
-            mailSent
+            mailSent: mailQueued
           });
         }
 
@@ -2325,12 +2462,15 @@ module.exports = async (req, res) => {
           });
         }
 
+        const deletedMemberIds = new Set(Array.isArray(body._deletedMemberIds) ? body._deletedMemberIds.map(String) : []);
         const payloadToSave = Object.assign({}, body);
         delete payloadToSave.adminHash;
         delete payloadToSave.staffToken;
         delete payloadToSave.strictRev;
         delete payloadToSave._auth;
         delete payloadToSave._deletedIds;
+        delete payloadToSave._deletedMemberIds;
+        delete payloadToSave.idempotencyKey;
 
         const mergeFinancialList = (remoteArr, incArr, keyName) => {
           const map = new Map();
@@ -2367,9 +2507,24 @@ module.exports = async (req, res) => {
               const newCollectorsAdded = (Array.isArray(payloadToSave.members) ? payloadToSave.members : []).filter((x) => x && x.id && !existingIds.has(x.id));
               payloadToSave.members = cloudDb.members.concat(newCollectorsAdded);
             }
-          }
-          if (!body._allowEmpty && Array.isArray(cloudDb.members) && cloudDb.members.length > 0 && (!Array.isArray(payloadToSave.members) || payloadToSave.members.length === 0)) {
-            payloadToSave.members = cloudDb.members;
+          } else if (!body._allowEmpty && Array.isArray(cloudDb.members) && cloudDb.members.length > 0) {
+            // Protect against stale/customer-scoped caches accidentally dropping existing members during Admin sync
+            const mergedMemMap = new Map();
+            for (const cm of cloudDb.members) {
+              if (cm && cm.id && !deletedMemberIds.has(cm.id)) mergedMemMap.set(cm.id, cm);
+            }
+            for (const im of (Array.isArray(payloadToSave.members) ? payloadToSave.members : [])) {
+              if (!im || !im.id || deletedMemberIds.has(im.id)) continue;
+              const prev = mergedMemMap.get(im.id);
+              if (!prev) {
+                mergedMemMap.set(im.id, im);
+              } else {
+                const pTs = Number(prev.updatedAt || 0);
+                const iTs = Number(im.updatedAt || 0);
+                mergedMemMap.set(im.id, iTs >= pTs ? Object.assign({}, prev, im) : Object.assign({}, im, prev));
+              }
+            }
+            payloadToSave.members = [...mergedMemMap.values()];
           }
           if (!body._allowEmpty && Array.isArray(cloudDb.villages) && cloudDb.villages.length > 0 && (!Array.isArray(payloadToSave.villages) || payloadToSave.villages.length === 0)) {
             payloadToSave.villages = cloudDb.villages;

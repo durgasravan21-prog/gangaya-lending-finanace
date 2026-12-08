@@ -3,6 +3,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const url = require('url');
+const zlib = require('zlib');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.resolve(__dirname);
@@ -19,7 +20,11 @@ const PUBLIC_FILES = new Set([
   '/favicon.svg',
   '/favicon.ico',
   '/icon-192.png',
+  '/icon-192.webp',
+  '/icon-192.avif',
   '/icon-512.png',
+  '/icon-512.webp',
+  '/icon-512.avif',
   '/GangayaFinance.apk'
 ]);
 
@@ -33,10 +38,30 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
   '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.apk': 'application/vnd.android.package-archive'
 };
+
+function sendCompressed(req, res, rawBuf, ext) {
+  const compressible = new Set(['.html', '.js', '.json', '.css', '.txt', '.xml', '.svg']);
+  if (!compressible.has(ext) || rawBuf.length < 512) {
+    return res.end(rawBuf);
+  }
+  const ae = String((req.headers && req.headers['accept-encoding']) || '');
+  res.setHeader('Vary', 'Accept-Encoding');
+  if (/\bbr\b/i.test(ae)) {
+    res.setHeader('Content-Encoding', 'br');
+    return res.end(zlib.brotliCompressSync(rawBuf));
+  }
+  if (/\bgzip\b/i.test(ae)) {
+    res.setHeader('Content-Encoding', 'gzip');
+    return res.end(zlib.gzipSync(rawBuf));
+  }
+  return res.end(rawBuf);
+}
 
 function parseBody(req) {
   return new Promise((resolve, reject) => {
@@ -108,17 +133,22 @@ const server = http.createServer(async (req, res) => {
 
       const resHelper = {
         setHeader: (k, v) => res.setHeader(k, v),
+        getHeader: (k) => res.getHeader(k),
+        get headersSent() { return res.headersSent; },
+        flushHeaders: () => { if (typeof res.flushHeaders === 'function') res.flushHeaders(); },
+        write: (chunk) => res.write(chunk),
         status: (code) => {
           res.statusCode = code;
           return resHelper;
         },
         json: (data) => {
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.end(JSON.stringify(data));
+          sendCompressed(req, res, Buffer.from(JSON.stringify(data), 'utf8'), '.json');
         },
         send: (data) => {
           if (!res.getHeader('Content-Type')) res.setHeader('Content-Type', 'text/html; charset=utf-8');
-          res.end(data);
+          const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data ?? ''), 'utf8');
+          sendCompressed(req, res, buf, '.html');
         },
         end: (data) => res.end(data)
       };
@@ -135,18 +165,25 @@ const server = http.createServer(async (req, res) => {
     pathname = '/index.html';
   }
 
-  if (PUBLIC_FILES.has(pathname)) {
+  if (pathname.startsWith('/assets/') || PUBLIC_FILES.has(pathname)) {
     const filePath = path.resolve(PUBLIC_DIR, pathname.slice(1));
     if (filePath.startsWith(PUBLIC_DIR + path.sep) && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
       const ext = path.extname(filePath).toLowerCase();
       res.setHeader('Content-Type', MIME_TYPES[ext] || 'application/octet-stream');
-      return fs.createReadStream(filePath).pipe(res);
+      if (pathname.startsWith('/assets/') || /\.(webp|avif|png|svg|ico)$/i.test(pathname)) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else {
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate, max-age=0');
+      }
+      const raw = fs.readFileSync(filePath);
+      return sendCompressed(req, res, raw, ext);
     }
   }
 
   const indexPath = path.join(PUBLIC_DIR, 'index.html');
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  fs.createReadStream(indexPath).pipe(res);
+  res.setHeader('Cache-Control', 'no-cache, must-revalidate, max-age=0');
+  sendCompressed(req, res, fs.readFileSync(indexPath), '.html');
 });
 
 server.listen(PORT, () => {

@@ -27,13 +27,15 @@
 <link rel="alternate icon" type="image/x-icon" href="/favicon.ico?v=nf5">
 <link rel="shortcut icon" href="/favicon.ico?v=nf5">
 <link rel="apple-touch-icon" href="/icon-192.png?v=nf5">
-<script src="/assets/theme-boot.js?v=28"></script>
-<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-<meta http-equiv="Pragma" content="no-cache">
-<meta http-equiv="Expires" content="0">
-<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Cormorant+Garamond:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Sans+Telugu:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/assets/app.css?v=28">
-<script src="/assets/qrcode.min.js?v=28"></script>
+<script src="/assets/theme-boot.js?v=29"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preload" as="style" href="/assets/app.css?v=29">
+<link rel="preload" as="script" href="/assets/app.js?v=29">
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Plus+Jakarta+Sans:wght@400;600;700;800&family=Noto+Sans+Telugu:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/app.css?v=29">
+<script defer src="/assets/qrcode.min.js?v=29"></script>
+<script defer src="/assets/rum.js?v=29"></script>
 </head>
 <body>
 <div id="nfIntro" class="hide" aria-hidden="true" onclick="finishIntro(true)" title="Click to skip">
@@ -52,10 +54,15 @@
   </div>
 </div>
 <div id="app">
-  <main style="max-width:960px;margin:32px auto;padding:24px;font-family:'Plus Jakarta Sans',sans-serif;color:#fff;background:#141414">
-    <h1>Gangaya Finance (Est. 1992) · Private Village Microfinance &amp; Digital Khata</h1>
-    <p>Direct weekly village credit and transparent digital khata passbooks for rural families, kirana shops, dairy farmers, and small trades across Andhra Pradesh.</p>
-    <section>
+  <main style="max-width:960px;margin:24px auto;padding:24px;font-family:'Plus Jakarta Sans',sans-serif;color:#fff;background:#141414">
+    <h1 style="margin-bottom:6px">Gangaya Finance (Est. 1992) · Private Village Microfinance &amp; Digital Khata</h1>
+    <p style="color:#B3B3B3;margin-top:0">Direct weekly village credit and transparent digital khata passbooks for rural families, kirana shops, dairy farmers, and small trades across Andhra Pradesh.</p>
+    <div class="nf-skeleton-grid" aria-busy="true" aria-label="Loading Gangaya Finance">
+      <div class="nf-sk-card"><div class="nf-sk-line lg"></div><div class="nf-sk-line sm"></div><div class="nf-sk-line"></div></div>
+      <div class="nf-sk-card"><div class="nf-sk-line lg"></div><div class="nf-sk-line sm"></div><div class="nf-sk-line"></div></div>
+      <div class="nf-sk-card"><div class="nf-sk-line lg"></div><div class="nf-sk-line sm"></div><div class="nf-sk-line"></div></div>
+    </div>
+    <section style="margin-top:20px">
       <h2>Core Features &amp; Transparent Terms</h2>
       <ul>
         <li>Clear upfront repayable schedule with weekly village doorstep collection and 0% pre-closure penalty on early full repayment.</li>
@@ -73,7 +80,7 @@
   </main>
 </noscript>
 <dialog id="dlg" aria-modal="true" aria-label="Gangaya Finance Dialog" onclick="if(event.target===this)closeM()"></dialog>
-<script defer src="/assets/app.js?v=28"></script>
+<script defer src="/assets/app.js?v=29"></script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",

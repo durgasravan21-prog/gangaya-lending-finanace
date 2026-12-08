@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const { loadDb, saveDb, appendAuditLog, clientIpOf } = require('../lib/store');
 const { DEFAULT_ADMIN_EMAIL, BASE_URL, inr, istDate, isValidEmail, parseJsonBody, setApiHeaders } = require('../lib/security');
 const { isAdminOnlySession, isAuthorizedCron } = require('../lib/session');
-const { computeBorrowerBalancesPaise } = require('../lib/ledgerMath');
+const { computeBorrowerBalancesPaise, buildMemberBalancesMap } = require('../lib/ledgerMath');
 const { isMailConfigured, sendCustomerEmail, sendResendEmail, buildPendingReminderAdminEmail } = require('../lib/mailer');
 const { captureException } = require('../lib/monitor');
 
@@ -40,9 +40,10 @@ function buildPendingSummary(db, targetDay) {
   let overdueCount = 0;
   const dueTargets = [];
 
+  const balancesByMid = buildMemberBalancesMap(db);
   for (const m of (db.members || [])) {
     if (!m || m.arch || m.blocked || (db.blockedPhones && db.blockedPhones[m.phone])) continue;
-    const bal = computeBorrowerBalancesPaise(db, m.id);
+    const bal = balancesByMid.get(m.id) || computeBorrowerBalancesPaise([], m.id);
     if (bal.dueRs <= 0) continue;
     totalDueRs += bal.dueRs;
     const v = villagesMap.get(m.vid) || { name: '-', day: '' };

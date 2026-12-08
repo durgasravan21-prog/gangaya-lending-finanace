@@ -339,6 +339,16 @@ input[type=range]{width:100%;accent-color:var(--brass);padding:0;height:6px;bord
 .nf-empty-title{font-size:16px;font-weight:800;color:var(--ink);margin-top:2px}
 .nf-empty-desc{font-size:13px;color:var(--mute);max-width:520px;line-height:1.5}
 
+/* Interactive Busy Spinner, Skeleton Line, Pager, Autocomplete & AI Streaming UI */
+.gf-spin{display:inline-block;width:13px;height:13px;border:2px solid rgba(255,255,255,0.3);border-top-color:#FFFFFF;border-radius:50%;animation:gfSpin .65s linear infinite;vertical-align:middle;margin-right:6px}
+@keyframes gfSpin{to{transform:rotate(360deg)}}
+.gf-skel-line{height:12px;border-radius:4px;background:linear-gradient(90deg,var(--well) 25%,var(--line-strong) 50%,var(--well) 75%);background-size:200% 100%;animation:nfShimmer 1.3s infinite linear}
+.gf-skel-line.w-85{width:85%}.gf-skel-line.w-60{width:60%}
+.gf-pager{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-size:12.5px}
+.gf-ai-box{background:var(--well);border:1px solid var(--line-strong);border-left:3px solid var(--brass);border-radius:8px;padding:12px 14px;margin-top:12px}
+.gf-ai-out{min-height:34px;font-size:13.5px;line-height:1.6;color:var(--ink);white-space:pre-wrap;margin-top:8px}
+.gf-cv-row{content-visibility:auto;contain-intrinsic-size:140px}
+
 /* Mobile & Small-Phone Responsive Optimization */
 @media(max-width:859px){
   header.nf-topbar{height:auto;min-height:58px;padding:10px 14px;gap:10px;flex-wrap:wrap}

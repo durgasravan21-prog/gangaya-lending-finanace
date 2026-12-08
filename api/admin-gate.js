@@ -2,10 +2,10 @@
 const crypto = require('crypto');
 const { loadDb, saveDb, normalizeIp, isLocalhostIp, clientIpOf, reqMeta, appendAuditLog } = require('../lib/store');
 const {
-  PASS_HASH, COLLECTOR_PASS_HASH, DEFAULT_ADMIN_EMAIL,
+  PASS_HASH, COLLECTOR_PASS_HASH, DEFAULT_ADMIN_EMAIL, OTP_COOLDOWN_MS,
   safeEqual, isValidAdminHash, isAdminRequest, parseJsonBody,
   setApiHeaders, parseCookies, setHttpOnlySessionCookie, clearHttpOnlySessionCookie,
-  checkRateLimitAsync, verifyTurnstileToken, hashPasswordSha256, hashPasswordScrypt, verifyStoredPassword
+  checkRateLimitAsync, checkDbCooldown, touchDbCooldown, verifyTurnstileToken, hashPasswordSha256, hashPasswordScrypt, verifyStoredPassword
 } = require('../lib/security');
 const { signActionToken, verifyActionToken, notifyAdminEvent, sendAdmin2faCodeEmail } = require('../lib/mailer');
 const { getStaffSession, issueLoginCaptcha, verifyLoginCaptcha, touchSessionActivity } = require('../lib/session');
@@ -152,31 +152,65 @@ module.exports = async (req, res) => {
           return res.status(403).json({ ok: false, ipBlocked: true, ip: callerIp, error: 'Admin login blocked from unauthorized IP' });
         }
 
-        // Admin Email 2FA challenge when enabled
+        // Admin Email 2FA challenge when enabled (strict 60s anti-spam cooldown + single-code reuse)
         if (role === 'a' && db.settings && db.settings.admin2faEnabled) {
+          const to = (db.settings.adminEmail || DEFAULT_ADMIN_EMAIL).trim();
+          const maskedEmail = to.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
+          const now = Date.now();
+          db.pending2fa = Array.isArray(db.pending2fa) ? db.pending2fa.filter((c) => c && c.exp > now).slice(-10) : [];
+
+          const activeExisting = db.pending2fa
+            .slice()
+            .reverse()
+            .find((c) => c && Number(c.tries || 0) < 5 && (now - Number(c.lastSentAt || 0)) < OTP_COOLDOWN_MS);
+          if (activeExisting) {
+            const waitSec = Math.max(1, Math.ceil((OTP_COOLDOWN_MS - (now - Number(activeExisting.lastSentAt || 0))) / 1000));
+            return res.status(200).json({
+              ok: true,
+              requires2fa: true,
+              challengeId: activeExisting.id,
+              maskedEmail,
+              emailSent: true,
+              alreadySent: true,
+              resendCooldownSec: waitSec,
+              cooldownSec: waitSec,
+              ip: callerIp,
+              allowed
+            });
+          }
+
+          const cdChk = checkDbCooldown(db, `admin2fa:${to.toLowerCase()}`, OTP_COOLDOWN_MS);
+          if (!cdChk.allowed) {
+            res.setHeader('Retry-After', String(cdChk.retryAfterSec));
+            return res.status(429).json({
+              ok: false,
+              retryAfterSec: cdChk.retryAfterSec,
+              error: `One 2FA code was already emailed. Please wait ${cdChk.retryAfterSec}s before requesting a new code.`
+            });
+          }
+
           const code = String(crypto.randomInt(100000, 1000000));
           const challengeId = '2fa_' + crypto.randomBytes(8).toString('hex');
-          db.pending2fa = Array.isArray(db.pending2fa) ? db.pending2fa : [];
-          db.pending2fa = db.pending2fa.filter((c) => c && c.exp > Date.now()).slice(-10);
           db.pending2fa.push({
             id: challengeId,
             codeHash: hashPasswordSha256(code),
             ip: callerIp,
             tries: 0,
-            lastSentAt: Date.now(),
-            exp: Date.now() + 10 * 60 * 1000
+            lastSentAt: now,
+            exp: now + 10 * 60 * 1000
           });
-          await saveDb(db);
-          const to = (db.settings.adminEmail || DEFAULT_ADMIN_EMAIL).trim();
+          touchDbCooldown(db, `admin2fa:${to.toLowerCase()}`, now);
           const mailRes = await sendAdmin2faCodeEmail(to, code, reqMeta(req), db).catch((err) => ({ ok: false, code: 'MAIL_EXCEPTION', error: (err && err.message) || 'Mail send error' }));
           await saveDb(db);
-          const maskedEmail = to.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
+          const cdSec = Math.ceil(OTP_COOLDOWN_MS / 1000);
           return res.status(200).json({
             ok: true,
             requires2fa: true,
             challengeId,
             maskedEmail,
             emailSent: Boolean(mailRes && mailRes.ok),
+            resendCooldownSec: cdSec,
+            cooldownSec: cdSec,
             mailError: (mailRes && !mailRes.ok) ? String(mailRes.error || mailRes.reason || 'Email delivery failed') : '',
             mailCode: (mailRes && mailRes.code) || '',
             mailProvider: (mailRes && mailRes.provider) || '',
@@ -214,25 +248,43 @@ module.exports = async (req, res) => {
           await saveDb(db);
           return res.status(429).json({ ok: false, error: 'Too many invalid 2FA attempts. Sign in again.' });
         }
-        const elapsed = Date.now() - Number(ch.lastSentAt || 0);
-        if (elapsed < 15000) {
-          const waitSec = Math.max(1, Math.ceil((15000 - elapsed) / 1000));
-          return res.status(429).json({ ok: false, error: `Please wait ${waitSec}s before resending 2FA code.` });
+        const now = Date.now();
+        const elapsed = now - Number(ch.lastSentAt || 0);
+        if (elapsed < OTP_COOLDOWN_MS) {
+          const waitSec = Math.max(1, Math.ceil((OTP_COOLDOWN_MS - elapsed) / 1000));
+          res.setHeader('Retry-After', String(waitSec));
+          return res.status(429).json({
+            ok: false,
+            retryAfterSec: waitSec,
+            error: `Please wait ${waitSec}s before resending 2FA code.`
+          });
+        }
+        const to = ((db.settings && db.settings.adminEmail) || DEFAULT_ADMIN_EMAIL).trim();
+        const cdChk = checkDbCooldown(db, `admin2fa:${to.toLowerCase()}`, OTP_COOLDOWN_MS);
+        if (!cdChk.allowed) {
+          res.setHeader('Retry-After', String(cdChk.retryAfterSec));
+          return res.status(429).json({
+            ok: false,
+            retryAfterSec: cdChk.retryAfterSec,
+            error: `Please wait ${cdChk.retryAfterSec}s before resending 2FA code.`
+          });
         }
         const code = String(crypto.randomInt(100000, 1000000));
         ch.codeHash = hashPasswordSha256(code);
-        ch.lastSentAt = Date.now();
-        ch.exp = Date.now() + 10 * 60 * 1000;
-        await saveDb(db);
-        const to = ((db.settings && db.settings.adminEmail) || DEFAULT_ADMIN_EMAIL).trim();
+        ch.lastSentAt = now;
+        ch.exp = now + 10 * 60 * 1000;
+        touchDbCooldown(db, `admin2fa:${to.toLowerCase()}`, now);
         const mailRes = await sendAdmin2faCodeEmail(to, code, reqMeta(req), db).catch((err) => ({ ok: false, code: 'MAIL_EXCEPTION', error: (err && err.message) || 'Mail send error' }));
         await saveDb(db);
         const maskedEmail = to.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
+        const cdSec = Math.ceil(OTP_COOLDOWN_MS / 1000);
         return res.status(200).json({
           ok: true,
           challengeId,
           maskedEmail,
           emailSent: Boolean(mailRes && mailRes.ok),
+          resendCooldownSec: cdSec,
+          cooldownSec: cdSec,
           mailError: (mailRes && !mailRes.ok) ? String(mailRes.error || mailRes.reason || 'Email delivery failed') : '',
           mailCode: (mailRes && mailRes.code) || '',
           mailProvider: (mailRes && mailRes.provider) || ''

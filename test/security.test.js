@@ -3,7 +3,7 @@ const assert = require('assert');
 const sec = require('../lib/security');
 const { dedupeApplications } = require('../lib/store');
 const { runPaymentVerificationAgent } = require('../lib/paymentAgent');
-const { signActionToken, verifyActionToken, isMailConfigured, sendGmailSmtp, buildEveningReportEmail } = require('../lib/mailer');
+const { signActionToken, verifyActionToken, isMailConfigured, sendGmailSmtp, buildEveningReportEmail, wrapEmailLayout } = require('../lib/mailer');
 const adminGate = require('../api/admin-gate');
 const dbHandler = require('../api/db');
 const mailAction = require('../api/mail-action');
@@ -12,15 +12,21 @@ const monthlyReport = require('../api/monthly-report');
 const paymentAgentApi = require('../api/payment-agent');
 const eveningReportApi = require('../api/evening-report');
 const assetlinks = require('../api/assetlinks');
+const aiStreamApi = require('../api/ai-stream');
 
 function createMockRes() {
   const headers = {};
+  const chunks = [];
   return {
     statusCode: 200,
     headers,
+    chunks,
+    headersSent: false,
     body: null,
     setHeader(k, v) { headers[String(k).toLowerCase()] = v; },
     getHeader(k) { return headers[String(k).toLowerCase()]; },
+    flushHeaders() { this.headersSent = true; },
+    write(c) { this.headersSent = true; chunks.push(String(c)); return true; },
     status(code) { this.statusCode = code; return this; },
     json(data) { this.body = data; return this; },
     send(data) { this.body = data; return this; },
@@ -659,6 +665,45 @@ async function run() {
   }
 
   console.log('[PASS] Single-use portal links, fixed amounts, true PSP/bank verification guards, situational expiry & server-enforced prompts verified.');
+
+  console.log('L. Testing Customer Email Footer Privacy, 60s OTP Cooldown, /api/db Pagination & SSE AI Streaming...');
+  const custEmailHtml = wrapEmailLayout('CUSTOMER NOTICE', 'Hello Borrower', 'Sub', '<p>Details</p>', [], 'Footer note', { isCustomer: true });
+  assert.ok(!custEmailHtml.includes('Open Admin Studio') && !custEmailHtml.includes('/admin'), 'Customer emails must NOT include Open Admin Studio or /admin link');
+  const admEmailHtml = wrapEmailLayout('ADMIN ALERT', 'Admin Notice', 'Sub', '<p>Details</p>', [], 'Footer note', { isCustomer: false });
+  assert.ok(admEmailHtml.includes('Open Admin Studio') && admEmailHtml.includes('/admin'), 'Admin emails must retain Open Admin Studio link');
+
+  assert.strictEqual(sec.OTP_COOLDOWN_MS, 60000, 'Strict OTP cooldown must be 60000ms (1 minute)');
+  const coolDb = { otpCooldowns: {} };
+  assert.strictEqual(sec.checkDbCooldown(coolDb, 'otp:test').allowed, true);
+  sec.touchDbCooldown(coolDb, 'otp:test');
+  const coolBlocked = sec.checkDbCooldown(coolDb, 'otp:test', 60000);
+  assert.strictEqual(coolBlocked.allowed, false, 'Repeated OTP send within 60s must be blocked');
+  assert.ok(coolBlocked.retryAfterSec >= 55 && coolBlocked.retryAfterSec <= 60, 'retryAfterSec must report ~60s countdown');
+
+  // Verify /api/db GET section pagination for Staff
+  res = createMockRes();
+  await dbHandler({ method: 'GET', headers: { authorization: 'Bearer ' + PASS_HASH }, query: { section: 'members', page: '1', limit: '1' } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.section, 'members');
+  assert.ok(Array.isArray(res.body.items) && res.body.items.length <= 1, 'Paginated GET members limit=1 must return at most 1 item');
+  assert.ok(res.body.pagination && res.body.pagination.limit === 1 && res.body.pagination.page === 1, 'Paginated response must include pagination metadata');
+
+  // Verify /api/ai-stream rejects unauthenticated requests & streams SSE tokens for authenticated customer
+  res = createMockRes();
+  await aiStreamApi({ method: 'POST', headers: {}, body: { prompt: 'What is my due?' } }, res);
+  assert.strictEqual(res.statusCode, 403, '/api/ai-stream must block unauthenticated calls with 403');
+
+  if (liveM) {
+    const cTokAi = signActionToken({ act: 'cust_session', mid: liveM.id, phone: liveM.phone, secVer: liveM.secVer || 1 }, 60000);
+    res = createMockRes();
+    await aiStreamApi({ method: 'POST', headers: { 'x-cust-token': cTokAi }, body: { prompt: 'How much is my due?' } }, res);
+    assert.strictEqual(res.statusCode, 200, 'Authenticated customer AI stream must return 200 SSE');
+    assert.ok(String(res.getHeader('content-type') || '').includes('text/event-stream'), 'AI stream response Content-Type must be text/event-stream');
+    const joinedSse = res.chunks.join('');
+    assert.ok(joinedSse.includes('"token"') && joinedSse.includes('"done":true'), 'AI stream must emit token chunks followed by done:true');
+  }
+
+  console.log('[PASS] Customer email footer privacy, 60s OTP cooldown, paginated GET & SSE AI streaming verified.');
   console.log('ALL SECURITY & API CONTRACT TESTS PASSED! ✓');
 }
 
