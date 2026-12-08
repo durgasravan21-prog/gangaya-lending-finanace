@@ -662,6 +662,15 @@ async function run() {
     assert.strictEqual(secDbSample.fieldRequests.length, 1, 'Borrower write must NOT erase server fieldRequests');
     assert.strictEqual(secDbSample.reqs[0].by, 'Borrower', 'Server must overwrite tampered reqs[].by to Borrower');
     assert.ok(secDbSample.reqs[0].repay >= 6000, 'Server must recompute repayable strictly using calculateLoanMetricsPaise');
+
+    const reqCfDb = {
+      customFields: [{ id: 'fld_father', label: 'Father Number', type: 'number', required: true, active: true, ts: 123 }],
+      fieldRequests: []
+    };
+    const pendingWithMissing = dbHandler._computePendingFieldRequests(reqCfDb, { id: 'm1', customData: {} });
+    assert.ok(pendingWithMissing.length === 1 && pendingWithMissing[0].id === 'req_required_custom_fields' && pendingWithMissing[0].fields[0].customId === 'fld_father', 'Active required custom fields missing on member must enforce req_required_custom_fields');
+    const pendingAfterFill = dbHandler._computePendingFieldRequests(reqCfDb, { id: 'm1', customData: { fld_father: '9876543210' } });
+    assert.strictEqual(pendingAfterFill.length, 0, 'Once required custom field is populated, pending requests clear');
   }
 
   console.log('[PASS] Single-use portal links, fixed amounts, true PSP/bank verification guards, situational expiry & server-enforced prompts verified.');

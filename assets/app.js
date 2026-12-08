@@ -96,7 +96,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v32';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v33';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2394,7 +2394,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v32')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v33')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -2552,7 +2552,7 @@ function openCustomFieldsManager() {
         <label for="cf_opts">${tr('Dropdown Choices (comma separated)','డ్రాప్‌డౌన్ ఎంపికలు (కామాతో విభజించండి)')}</label>
         <input id="cf_opts" placeholder="Own House, Rented, Joint Family">
       </div>
-      <label class="chk" style="margin-top:10px"><input type="checkbox" id="cf_req"><span>${tr('Mark as Required Field','తప్పనిసరి ఫీల్డ్‌గా సెట్ చేయండి')}</span></label>
+      <label class="chk" style="margin-top:10px"><input type="checkbox" id="cf_req"><span>${tr('Mark as Required Field (Borrowers must submit before accessing portal)','తప్పనిసరి ఫీల్డ్‌గా సెట్ చేయండి (సభ్యులు సమర్పించే వరకు పోర్టల్ తెరుచుకోదు)')}</span></label>
       <div class="err" id="cfe"></div>
       <button class="gold" style="width:100%;margin-top:8px" onclick="addCustomField()">+ ${tr('Add Custom Field Now','కొత్త ఫీల్డ్ జతచేయండి')}</button>
     </div>
@@ -2602,7 +2602,7 @@ function addCustomField() {
     active: true,
     ts: Date.now()
   });
-  save();
+  save({ immediate: true });
   toast(tr(`Custom field "${label}" added ✓`, `కొత్త ఫీల్డ్ "${label}" జతచేయబడింది ✓`));
   openCustomFieldsManager();
   draw();
@@ -2612,7 +2612,7 @@ function toggleCustomField(id) {
   const f = (S.customFields || []).find(x => x && x.id === id);
   if (!f) return;
   f.active = (f.active === false);
-  save();
+  save({ immediate: true });
   toast(tr(f.active ? 'Custom field enabled' : 'Custom field hidden', f.active ? 'ఫీల్డ్ ఆన్ అయింది' : 'ఫీల్డ్ దాచబడింది'));
   openCustomFieldsManager();
   draw();
@@ -2621,7 +2621,7 @@ function toggleCustomField(id) {
 function deleteCustomField(id) {
   if (!confirm(tr('Delete this custom field from forms?', 'ఈ కస్టమ్ ఫీల్డ్‌ను తొలగించాలా?'))) return;
   S.customFields = (S.customFields || []).filter(x => x && x.id !== id);
-  save();
+  save({ immediate: true });
   toast(tr('Custom field removed', 'ఫీల్డ్ తొలగించబడింది'));
   openCustomFieldsManager();
   draw();
@@ -4719,8 +4719,9 @@ async function submitPendingFieldRequest(reqId) {
     }
     S.pendingFieldRequests = Array.isArray(out.pendingFieldRequests) ? out.pendingFieldRequests : [];
     if (Array.isArray(out.pendingAdminNotices)) S.pendingAdminNotices = out.pendingAdminNotices;
-    if (out.member && Array.isArray(S.members) && S.members[0]) {
-      Object.assign(S.members[0], out.member);
+    if (out.member && Array.isArray(S.members)) {
+      const tgtM = S.members.find(x => x && (x.id === out.member.id || x.phone === out.member.phone)) || S.members[0];
+      if (tgtM) Object.assign(tgtM, out.member);
     }
     try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
     closeM(true);
@@ -4796,21 +4797,66 @@ async function submitAdminNoticeAck(noticeId) {
   }
 }
 
+function getEffectivePendingFieldRequests(member) {
+  const m = member || ((typeof U !== 'undefined' && U && U.phone && Array.isArray(S.members)) ? S.members.find(x => x && x.phone === U.phone && !x.arch) : null);
+  const fReqs = Array.isArray(S.pendingFieldRequests) ? S.pendingFieldRequests.slice() : [];
+  if (!m) return fReqs;
+  const coveredCustomIds = new Set();
+  fReqs.forEach((r) => {
+    (r && Array.isArray(r.fields) ? r.fields : []).forEach((f) => {
+      if (f && f.customId) coveredCustomIds.add(f.customId);
+      else if (f && typeof f.key === 'string' && f.key.startsWith('custom:')) coveredCustomIds.add(f.key.slice(7));
+    });
+  });
+  const cData = (m.customData && typeof m.customData === 'object') ? m.customData : {};
+  const missingReqCfs = (Array.isArray(S.customFields) ? S.customFields : [])
+    .filter((f) => f && f.active !== false && f.required === true && f.id && !coveredCustomIds.has(f.id))
+    .filter((f) => String(cData[f.id] ?? '').trim() === '');
+  if (missingReqCfs.length > 0 && !fReqs.some(r => r && r.id === 'req_required_custom_fields')) {
+    fReqs.push({
+      id: 'req_required_custom_fields',
+      title: tr('Required Account Fields Missing', 'తప్పనిసరి ఖాతా వివరాలు అవసరం'),
+      titleTe: 'తప్పనిసరి ఖాతా వివరాలు అవసరం',
+      reason: tr('Admin marked these field(s) as Required. Until you submit and verify them, portal access remains locked.', 'అడ్మిన్ తప్పనిసరిగా కోరిన ఈ వివరాలను సమర్పించే వరకు పోర్టల్ తెరుచుకోదు.'),
+      isRequiredCustomFields: true,
+      fields: missingReqCfs.map((f) => ({
+        key: 'custom:' + f.id,
+        customId: f.id,
+        label: f.label,
+        te: f.te || f.label,
+        type: f.type || 'text',
+        placeholder: f.placeholder || '',
+        options: Array.isArray(f.options) ? f.options : [],
+        required: true
+      }))
+    });
+  }
+  return fReqs;
+}
+
 function maybeOpenMandatoryPrompts() {
   if (typeof U === 'undefined' || !U || U.role !== 'c' || !_custSessionVerified) return;
   if (_modalLocked || _ptConsumeInFlight) return;
-  if (typeof fetch !== 'function') return;
   const dlg = $('#dlg');
   if (dlg && dlg.open) return;
-  const fReqs = Array.isArray(S.pendingFieldRequests) ? S.pendingFieldRequests : [];
+  const cm = (Array.isArray(S.members) ? S.members : []).find(x => x && x.phone === U.phone && !x.arch) || null;
+  const fReqs = getEffectivePendingFieldRequests(cm);
   if (fReqs.length > 0) {
     openPendingFieldRequestModal(fReqs[0]);
     return;
   }
+  if (typeof fetch !== 'function') return;
   const aNtcs = Array.isArray(S.pendingAdminNotices) ? S.pendingAdminNotices : [];
   if (aNtcs.length > 0) {
     openPendingAdminNoticeModal(aNtcs[0]);
   }
+}
+
+function openRequiredFieldsPrompt() {
+  if (typeof U === 'undefined' || !U || U.role !== 'c') return;
+  const cm = (Array.isArray(S.members) ? S.members : []).find(x => x && x.phone === U.phone && !x.arch) || null;
+  const fReqs = getEffectivePendingFieldRequests(cm);
+  if (fReqs.length > 0) openPendingFieldRequestModal(fReqs[0]);
 }
 
 async function consumeEmailPortalToken(ptTok) {
@@ -7518,7 +7564,7 @@ function loadAiAssistantModule(){
   if(_aiScriptLoading)return _aiScriptLoading;
   _aiScriptLoading=new Promise((resolve)=>{
     const sc=document.createElement('script');
-    sc.src='/assets/ai-assistant.js?v=32';
+    sc.src='/assets/ai-assistant.js?v=33';
     sc.defer=true;
     sc.onload=()=>resolve((typeof window!=='undefined'&&window.__GF_AI_ASSISTANT)||null);
     sc.onerror=()=>resolve(null);
@@ -10052,6 +10098,31 @@ function client(){
     setU({ role: null, phone: null });
     return blockedAccountView(pBlk, m.phone);
   }
+  const pendingReqs = typeof getEffectivePendingFieldRequests === 'function' ? getEffectivePendingFieldRequests(m) : (Array.isArray(S.pendingFieldRequests) ? S.pendingFieldRequests : []);
+  if (pendingReqs.length > 0) {
+    const firstReq = pendingReqs[0];
+    const reqLabels = (firstReq.fields || []).map(f => esc(tr(f.label, f.te || f.label))).join(', ');
+    if (typeof maybeOpenMandatoryPrompts === 'function' && typeof setTimeout === 'function') {
+      setTimeout(() => { try { maybeOpenMandatoryPrompts(); } catch (e) {} }, 25);
+    }
+    return head(
+      tr('Verification Required', 'వివరాలు తప్పనిసరి'),
+      `<span class="chip bad-t">${tr('ACCESS LOCKED','యాక్సెస్ లాక్')}</span><button class="ghost" onclick="out()">${tr('Sign out','సైన్ అవుట్')}</button>`,
+      `<span class="mute" style="font-size:12.5px">${tr('Portal locked until required fields are submitted','తప్పనిసరి వివరాలు సమర్పించే వరకు పోర్టల్ లాక్ చేయబడింది')}</span>`
+    ) + `
+      <main>
+        <div class="card" style="max-width:620px;margin:28px auto;border-top:4px solid #E50914">
+          <span class="chip bad-t">${tr('REQUIRED FIELD VERIFICATION PENDING','తప్పనిసరి ఫీల్డ్ వివరాలు పెండింగ్‌లో ఉన్నాయి')}</span>
+          <h2 style="margin:10px 0 6px">${esc(tr(firstReq.title || 'Required Information Missing', firstReq.titleTe || firstReq.title || 'తప్పనిసరి వివరాలు అవసరం'))}</h2>
+          <p class="mute" style="font-size:13.5px;line-height:1.6">${esc(firstReq.reason || tr('Admin requires the following mandatory field(s) before you can access your Digital Khata, Passbook, or Payments.','మీ డిజిటల్ ఖాతా, పాస్‌బుక్ లేదా చెల్లింపులను ఉపయోగించే ముందు అడ్మిన్ కోరిన తప్పనిసరి వివరాలను సమర్పించండి.'))}</p>
+          ${reqLabels ? `<div style="margin:12px 0;padding:10px 12px;background:var(--well);border:1px solid var(--line);border-radius:6px;font-size:13px"><b>${tr('Required Field(s):','తప్పనిసరి ఫీల్డ్స్:')}</b> ${reqLabels}</div>` : ''}
+          <div class="row" style="margin-top:14px">
+            <button type="button" class="gold grow" onclick="openRequiredFieldsPrompt()">${tr('Submit Required Details to Unlock Portal →','వివరాలు సమర్పించి పోర్టల్ తెరవండి →')}</button>
+          </div>
+        </div>
+      </main>
+    `;
+  }
   const c = loanCycle(m);
   const l = { amt: c.amt, repay: c.repay, inst: c.inst };
   const d = c.due;
@@ -11590,7 +11661,7 @@ const _uiExports = {
   openAmortModal, openApplicationForm, openBlockDeviceM, openChangePassM, openClientHelpdesk, openClientNotices,
   openCookieModal, openCustomFieldsManager, openFairModal, openFeatureSpotlight,
   openForgotPassModal, openGatewayM, openPNoteForMember, openPassbookM, openPhoneInstallM, openPrivacyModal,
-  openQuickJumpM, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, previewUrgencyImgFile,
+  openQuickJumpM, openRequiredFieldsPrompt, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, previewUrgencyImgFile,
   printAgreementDoc, printGatewayReceipt, printMonthlyTable, printNocDoc, printPassbookDoc, printPromissoryNoteById,
   printPromissoryNoteDoc, printReceiptDoc, printTrustCertificate,
   processDpdpRequest, publishAnnouncement, readPNoteFromDom, refreshLocks, refreshLoginCaptcha,

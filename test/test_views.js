@@ -378,6 +378,25 @@ assert.strictEqual(lastModalEl.open, true, 'Unforced closeM() must NOT dismiss l
 vm.runInContext(`closeM(true);`, context);
 assert.strictEqual(lastModalEl.open, false, 'Forced closeM(true) after server confirmation closes modal');
 
+// Verify Custom Required Field (e.g. Father Number) blocks borrower portal access until submitted
+vm.runInContext(`
+  const prevCfs = S.customFields ? S.customFields.slice() : [];
+  S.customFields = [{ id: 'fld_father_req', label: 'Father Number', te: 'తండ్రి నంబర్', type: 'number', required: true, active: true, ts: Date.now() }];
+  U = { role: 'c', phone: '9494201305' };
+  window.cTab = 'loan';
+  outHtml = client();
+  const lockedHtml = outHtml;
+  S.members[0].customData = Object.assign({}, S.members[0].customData || {}, { fld_father_req: '9876543210' });
+  outHtml = client();
+  window.__reqGateCheck = {
+    lockedHasBlock: lockedHtml.includes('ACCESS LOCKED') && lockedHtml.includes('Father Number') && !lockedHtml.includes('Passbook & Receipts'),
+    unlockedHasKhata: outHtml.includes('Passbook & Receipts') && !outHtml.includes('REQUIRED FIELD VERIFICATION PENDING')
+  };
+  S.customFields = prevCfs;
+`, context);
+assert.strictEqual(context.window.__reqGateCheck.lockedHasBlock, true, 'Missing required custom field must lock borrower portal until submitted');
+assert.strictEqual(context.window.__reqGateCheck.unlockedHasKhata, true, 'Submitting required custom field must unlock borrower portal');
+
 vm.runInContext(`
   openPendingAdminNoticeModal({
     id: 'antc_t1',

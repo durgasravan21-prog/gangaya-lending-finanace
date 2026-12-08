@@ -112,19 +112,45 @@ function resolveFieldDefinitionsServer(rawFields, dbCustomFields) {
 }
 
 function computePendingFieldRequests(db, member) {
-  if (!db || !member || !Array.isArray(db.fieldRequests)) return [];
-  return db.fieldRequests
-    .filter((r) => r && r.active !== false && doesTargetMatchMember(r, member))
-    .filter((r) => !(r.fulfilledBy && r.fulfilledBy[member.id]))
-    .map((r) => ({
-      id: r.id,
-      title: String(r.title || 'Additional Details Requested').slice(0, 120),
-      titleTe: String(r.titleTe || r.title || 'అదనపు వివరాలు అవసరం').slice(0, 120),
-      reason: String(r.reason || '').slice(0, 300),
-      createdAt: Number(r.createdAt || Date.now()),
-      fields: resolveFieldDefinitionsServer(r.fields, db.customFields)
-    }))
-    .filter((r) => r.fields.length > 0);
+  if (!db || !member) return [];
+  const explicitReqs = Array.isArray(db.fieldRequests)
+    ? db.fieldRequests
+        .filter((r) => r && r.active !== false && doesTargetMatchMember(r, member))
+        .filter((r) => !(r.fulfilledBy && r.fulfilledBy[member.id]))
+        .map((r) => ({
+          id: r.id,
+          title: String(r.title || 'Additional Details Requested').slice(0, 120),
+          titleTe: String(r.titleTe || r.title || 'అదనపు వివరాలు అవసరం').slice(0, 120),
+          reason: String(r.reason || '').slice(0, 300),
+          createdAt: Number(r.createdAt || Date.now()),
+          fields: resolveFieldDefinitionsServer(r.fields, db.customFields)
+        }))
+        .filter((r) => r.fields.length > 0)
+    : [];
+
+  const coveredCustomIds = new Set();
+  for (const r of explicitReqs) {
+    for (const f of (r.fields || [])) {
+      if (f && f.customId) coveredCustomIds.add(f.customId);
+    }
+  }
+  const cData = (member.customData && typeof member.customData === 'object') ? member.customData : {};
+  const missingReqCfs = (Array.isArray(db.customFields) ? db.customFields : [])
+    .filter((f) => f && f.active !== false && f.required === true && f.id && !coveredCustomIds.has(f.id))
+    .filter((f) => String(cData[f.id] ?? '').trim() === '');
+
+  if (missingReqCfs.length > 0) {
+    explicitReqs.push({
+      id: 'req_required_custom_fields',
+      title: 'Required Account Fields Missing',
+      titleTe: 'తప్పనిసరి ఖాతా వివరాలు అవసరం',
+      reason: 'Admin marked these field(s) as Required. Please submit and verify them below before accessing your Digital Khata.',
+      createdAt: Math.max(0, ...missingReqCfs.map((f) => Number(f.ts || 0))) || Date.now(),
+      isRequiredCustomFields: true,
+      fields: resolveFieldDefinitionsServer(missingReqCfs.map((f) => 'custom:' + f.id), db.customFields)
+    });
+  }
+  return explicitReqs;
 }
 
 function computePendingAdminNotices(db, member) {
@@ -247,7 +273,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v32',
+      appVer: 'v33',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -426,7 +452,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v32',
+    appVer: 'v33',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -1270,16 +1296,36 @@ module.exports = async (req, res) => {
             return res.status(403).json({ ok: false, error: 'Authentication required to submit requested fields' });
           }
           const reqId = String(body.requestId || '').trim();
-          const reqItem = (Array.isArray(db.fieldRequests) ? db.fieldRequests : []).find((r) => r && r.id === reqId && r.active !== false);
-          if (!reqItem) {
-            return res.status(404).json({ ok: false, error: 'Field request was not found or already closed' });
-          }
-          if (!doesTargetMatchMember(reqItem, m)) {
-            return res.status(403).json({ ok: false, error: 'This field request does not belong to your account' });
-          }
-          const serverFields = resolveFieldDefinitionsServer(reqItem.fields, db.customFields);
-          if (!serverFields.length) {
-            return res.status(400).json({ ok: false, error: 'Invalid server field definition' });
+          const isSyntheticCustom = reqId === 'req_required_custom_fields';
+          let reqItem = null;
+          let serverFields = [];
+          if (isSyntheticCustom) {
+            const cData = (m.customData && typeof m.customData === 'object') ? m.customData : {};
+            const missingCfs = (Array.isArray(db.customFields) ? db.customFields : [])
+              .filter((f) => f && f.active !== false && f.required === true && f.id && String(cData[f.id] ?? '').trim() === '');
+            serverFields = resolveFieldDefinitionsServer(missingCfs.map((f) => 'custom:' + f.id), db.customFields);
+            if (!serverFields.length) {
+              return res.status(200).json({
+                ok: true,
+                fulfilled: true,
+                requestId: reqId,
+                member: Object.assign({}, m, { pass: undefined, hasPass: Boolean(m.pass || m.hasPass), hasDob: Boolean(m.dob) }),
+                pendingFieldRequests: computePendingFieldRequests(db, m),
+                pendingAdminNotices: computePendingAdminNotices(db, m)
+              });
+            }
+          } else {
+            reqItem = (Array.isArray(db.fieldRequests) ? db.fieldRequests : []).find((r) => r && r.id === reqId && r.active !== false);
+            if (!reqItem) {
+              return res.status(404).json({ ok: false, error: 'Field request was not found or already closed' });
+            }
+            if (!doesTargetMatchMember(reqItem, m)) {
+              return res.status(403).json({ ok: false, error: 'This field request does not belong to your account' });
+            }
+            serverFields = resolveFieldDefinitionsServer(reqItem.fields, db.customFields);
+            if (!serverFields.length) {
+              return res.status(400).json({ ok: false, error: 'Invalid server field definition' });
+            }
           }
           const rawValues = (body.values && typeof body.values === 'object' && !Array.isArray(body.values)) ? body.values : {};
           const validatedValues = {};
@@ -1318,8 +1364,10 @@ module.exports = async (req, res) => {
             m.appSubmitted = true;
           }
           m.updatedAt = Date.now();
-          reqItem.fulfilledBy = (reqItem.fulfilledBy && typeof reqItem.fulfilledBy === 'object') ? reqItem.fulfilledBy : {};
-          reqItem.fulfilledBy[m.id] = { ts: Date.now(), ip: callerIp, values: validatedValues };
+          if (reqItem) {
+            reqItem.fulfilledBy = (reqItem.fulfilledBy && typeof reqItem.fulfilledBy === 'object') ? reqItem.fulfilledBy : {};
+            reqItem.fulfilledBy[m.id] = { ts: Date.now(), ip: callerIp, values: validatedValues };
+          }
 
           const prevApp = Array.isArray(db.applications) ? db.applications.find((a) => a && a.phone === m.phone) : null;
           if (prevApp) {
@@ -1337,7 +1385,7 @@ module.exports = async (req, res) => {
             actor: m.name || m.id,
             ip: callerIp,
             action: 'field_request_submitted',
-            targetId: reqItem.id,
+            targetId: reqItem ? reqItem.id : reqId,
             details: `fields=${serverFields.map((f) => f.key).join(',')}`
           });
           const saveRes = await saveDb(db);
@@ -1351,7 +1399,7 @@ module.exports = async (req, res) => {
           return res.status(200).json({
             ok: true,
             fulfilled: true,
-            requestId: reqItem.id,
+            requestId: reqItem ? reqItem.id : reqId,
             member: sanM,
             pendingFieldRequests: computePendingFieldRequests(db, m),
             pendingAdminNotices: computePendingAdminNotices(db, m)
@@ -2309,6 +2357,15 @@ module.exports = async (req, res) => {
         }
 
         if (!isStaffWrite && custMember) {
+          const pendingReqs = computePendingFieldRequests(cloudDb, custMember);
+          if (pendingReqs.length > 0) {
+            return res.status(403).json({
+              ok: false,
+              fieldRequestRequired: true,
+              pendingFieldRequests: pendingReqs,
+              error: 'Complete and submit all Admin-required field(s) before accessing or updating your portal.'
+            });
+          }
           const updated = applyScopedCustomerUpdate(cloudDb, custMember, body, callerIp);
           const cSave = await saveDb(updated);
           const freshCustTok = issueCustomerToken(custMember);
@@ -2503,9 +2560,10 @@ module.exports = async (req, res) => {
         if (cloudDb && typeof cloudDb === 'object') {
           mergeMemberMediaBack(payloadToSave, cloudDb);
           if (!isAdminRole) {
-            // Collectors cannot alter settings, wipe/archive existing members, or mutate admin application decisions
+            // Collectors cannot alter settings, wipe/archive existing members, alter custom fields, or mutate admin application decisions
             payloadToSave.settings = cloudDb.settings;
             payloadToSave.applications = cloudDb.applications;
+            if (Array.isArray(cloudDb.customFields)) payloadToSave.customFields = cloudDb.customFields;
             if (Array.isArray(cloudDb.members)) {
               const existingIds = new Set(cloudDb.members.filter(Boolean).map((x) => x.id));
               const newCollectorsAdded = (Array.isArray(payloadToSave.members) ? payloadToSave.members : []).filter((x) => x && x.id && !existingIds.has(x.id));
@@ -2626,3 +2684,4 @@ module.exports = async (req, res) => {
   return res.status(405).json({ error: 'Method not allowed' });
 };
 module.exports._applyScopedCustomerUpdate = applyScopedCustomerUpdate;
+module.exports._computePendingFieldRequests = computePendingFieldRequests;
