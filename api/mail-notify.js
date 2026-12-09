@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const { loadDb, saveDb, clientIpOf } = require('../lib/store');
 const { BASE_URL, inr, isValidEmail, verifyStoredPassword, parseJsonBody, setApiHeaders, checkRateLimitAsync } = require('../lib/security');
 const { getStaffSession, extractCustomerTokenFromReq, verifyCustomerTokenWithDb } = require('../lib/session');
+const { isDemoMember, isDemoPhone, isDemoPortalOpen } = require('../lib/demoAccount');
 const { computeBorrowerBalancesPaise } = require('../lib/ledgerMath');
 const { isMailConfigured, sendCustomerEmail, notifyAdminEvent } = require('../lib/mailer');
 const { captureException } = require('../lib/monitor');
@@ -294,12 +295,16 @@ module.exports = async (req, res) => {
     if (!isStaffCall) {
       const auth = (body._auth && typeof body._auth === 'object') ? body._auth : {};
       const rawCustTok = extractCustomerTokenFromReq(req, body);
-      let authedMid = '';
-      if (rawCustTok) {
-        const tok = verifyCustomerTokenWithDb(rawCustTok, db);
-        if (tok.ok && tok.mid) {
-          authedMid = tok.mid;
+      const tokRes = rawCustTok ? verifyCustomerTokenWithDb(rawCustTok, db) : null;
+      if (isDemoPhone(auth.phone) || isDemoMember(tokRes && tokRes.member)) {
+        if (!isDemoPortalOpen(db)) {
+          return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account is closed by Admin.' });
         }
+        return res.status(200).json({ ok: true, event, demoSuppressed: true, mailSent: false });
+      }
+      let authedMid = '';
+      if (tokRes && tokRes.member && tokRes.member.id) {
+        authedMid = tokRes.member.id;
       }
       const m = (db.members || []).find((x) => x && !x.arch && ((authedMid && x.id === authedMid) || (!authedMid && auth.phone && x.phone === auth.phone)));
       if (!m || m.blocked || (db.blockedPhones && db.blockedPhones[m.phone])) {

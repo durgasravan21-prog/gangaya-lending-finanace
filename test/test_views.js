@@ -634,4 +634,58 @@ const noticePrintHtml = openedDocs[openedDocs.length - 1].written;
 assert.ok(noticePrintHtml.includes('data-single-page="1"') && noticePrintHtml.includes('max-height: 278mm') && noticePrintHtml.includes('CUSTOM NOTICERY DEMAND NOTICE') && noticePrintHtml.includes('Line one custom notice matter'), 'Manual Noticery Note PDF must render custom title & matter inside strictly single-page A4 print shell');
 
 console.log('[PASS] v37 Single-page Manual Noticery Note, Dashboard IP Request Approval & Strict No-Debug verified.');
+
+// Verify Green Bond Promissory Note (default Green + Both Sides Green Printing + Green/White option) & Demo Open/Close UI
+vm.runInContext(`
+  U = { role: 'a', owner: true, phone: '9000000000' };
+  window.adminIpGate = { ip: '117.251.86.156', lockEnabled: true, allowedIps: ['117.251.86.156'], demoPortalEnabled: false };
+  tab = 'fa';
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('toggleAdminDemoPortal(true)') && context.outHtml.includes('NO DEMO'), 'Admin Dashboard must show closed Demo control with Open Demo Account button');
+vm.runInContext(`
+  window.adminIpGate.demoPortalEnabled = true;
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('toggleAdminDemoPortal(false)') && context.outHtml.includes('DEMO ACCOUNT OPEN'), 'Admin Dashboard must show Close Demo & Clear All button when Demo is Open');
+
+vm.runInContext(`
+  resetPNoteForm();
+  tab = 'pn';
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('pn_paper_color') && context.outHtml.includes('pn_duplex') && context.outHtml.includes('data-paper-color="green"') && context.outHtml.includes('REVERSE SIDE'), 'Promissory Note form must default to Green Bond Paper with both sides (Front + Reverse Endorsement) and expose Green/White option');
+
+const prevPnCount = openedDocs.length;
+vm.runInContext(`
+  printPromissoryNoteDoc({ docType: 'pnote', bName: 'Green Note Signer', lName: 'Lender', amt: 10000, place: 'Guntur', date: '2026-12-09' });
+  printPromissoryNoteDoc({ docType: 'pnote', paperColor: 'white', bName: 'White Note Signer', lName: 'Lender', amt: 10000, place: 'Guntur', date: '2026-12-09' });
+`, context);
+assert.strictEqual(openedDocs.length, prevPnCount + 2);
+const greenNoteHtml = openedDocs[openedDocs.length - 2].written;
+const whiteNoteHtml = openedDocs[openedDocs.length - 1].written;
+assert.ok(greenNoteHtml.includes('data-paper-color="green"') && greenNoteHtml.includes('#d7eedb') && greenNoteHtml.includes('REVERSE SIDE'), 'Green Promissory Note print must render green background on both sides');
+assert.ok(whiteNoteHtml.includes('data-paper-color="white"') && whiteNoteHtml.includes('#ffffff'), 'White Paper option must print crisp white paper cleanly');
+
+// Verify Demo Client Portal (no hardcoded secrets in client JS, Demo Sandbox banner across tabs, zero g_cust_db persistence)
+assert.strictEqual(code.includes('Sravan@21'), false, 'Client bundle assets/app.js must NEVER hardcode demo password Sravan@21');
+const demoPayload = require('../lib/demoAccount').buildDemoClientDbPayload('testver');
+context.__demoPayload = demoPayload;
+vm.runInContext(`
+  var __savedS_beforeDemo = S;
+  S = Object.assign({}, S, __demoPayload);
+  U = { role: 'c', phone: '9000000001', secVer: 1 };
+  window.cTab = 'loan';
+  outHtml = client();
+`, context);
+assert.ok(context.outHtml.includes('DEMO ACCOUNT OPEN · SANDBOX MODE') && context.outHtml.includes('All Client Portal Actions Permitted Visually'), 'Demo account must render DEMO ACCOUNT OPEN SANDBOX banner in client UI');
+for (const ctab of ['passbook', 'agreement', 'notices', 'helpdesk', 'profile']) {
+  vm.runInContext(`window.cTab = '${ctab}'; outHtml = client();`, context);
+  assert.ok(context.outHtml.includes('DEMO ACCOUNT OPEN · SANDBOX MODE'), `Demo client banner must appear cleanly on tab=${ctab}`);
+}
+const savedDemoLocal = vm.runInContext(`openClientNotices('demo_9000000001'); const hadCustDb = Boolean(localStorage.getItem('g_cust_db')); S = __savedS_beforeDemo; U = { role: 'a', owner: true }; hadCustDb;`, context);
+assert.strictEqual(savedDemoLocal, false, 'Demo inspection account must NOT persist data to localStorage g_cust_db');
+assert.ok(code.includes('!S.isDemoAccount && !S.isReadOnlyDemo'), 'loadServerDB must guard g_cust_db writes against demo accounts');
+
+console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

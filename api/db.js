@@ -21,6 +21,11 @@ const {
   getStaffSession, extractCustomerTokenFromReq, verifyCustomerTokenWithDb, verifyLoginCaptcha, touchSessionActivity
 } = require('../lib/session');
 const {
+  DEMO_PHONE, DEMO_MID, isDemoPhone, isDemoMember, isDemoPortalOpen,
+  verifyDemoPassword, verifyDemoOtp, getDemoMember, loadDemoSandbox,
+  applyDemoSandboxUpdate, applyDemoApplicationUpdate, buildDemoClientDbPayload
+} = require('../lib/demoAccount');
+const {
   calculateLoanMetricsPaise, computeBorrowerBalancesPaise, isReasonableLedgerDate
 } = require('../lib/ledgerMath');
 const { captureException } = require('../lib/monitor');
@@ -273,7 +278,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v37',
+      appVer: 'v38',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -311,6 +316,9 @@ function sanitizeDbForResponse(db, opts) {
 
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
+    if (isDemoMember(custMember)) {
+      return buildDemoClientDbPayload('v38', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+    }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
     selfCopy.hasPass = Boolean(selfCopy.pass || selfCopy.hasPass);
@@ -454,7 +462,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v37',
+    appVer: 'v38',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -864,7 +872,15 @@ module.exports = async (req, res) => {
       });
     }
 
+    const demoSandbox = (!isAdmin && custMember && isDemoMember(custMember)) ? await loadDemoSandbox(db) : null;
+
     if (q.media === 'kyc' && q.mid) {
+      if (String(q.mid) === DEMO_MID && demoSandbox) {
+        const dk = demoSandbox.kyc && demoSandbox.kyc[DEMO_MID];
+        if (!dk) return res.status(404).json({ ok: false, error: 'Demo KYC not found' });
+        trace.finish({ status: 200 });
+        return res.status(200).json({ ok: true, mid: DEMO_MID, kyc: dk });
+      }
       const k = db.kyc && db.kyc[String(q.mid)];
       if (!k) return res.status(404).json({ ok: false, error: 'KYC not found' });
       const isOwnerCustomer = Boolean(custMember && custMember.id === String(q.mid));
@@ -876,7 +892,8 @@ module.exports = async (req, res) => {
     }
 
     const scopeTag = isAdmin ? (staffSess.role === 'a' ? 'a' : 'f') : (custMember ? ('c_' + custMember.id) : 'pub');
-    const etag = `W/"gf-rev-${Number(db._rev || 1)}-${scopeTag}-${lite ? 'l' : 'f'}"`;
+    const revForEtag = demoSandbox ? `${Number(db._rev || 1)}.d${Number(demoSandbox._rev || 1)}` : Number(db._rev || 1);
+    const etag = `W/"gf-rev-${revForEtag}-${scopeTag}-${lite ? 'l' : 'f'}"`;
     if (res && typeof res.setHeader === 'function') {
       try { res.setHeader('ETag', etag); } catch (e) {}
     }
@@ -886,7 +903,7 @@ module.exports = async (req, res) => {
       return res.status(304).end();
     }
 
-    const payload = sanitizeDbForResponse(db, { isAdmin, staffRole: staffSess.role || '', custMember, devId: q.dev || '', lite });
+    const payload = sanitizeDbForResponse(db, { isAdmin, staffRole: staffSess.role || '', custMember, demoSandbox, devId: q.dev || '', lite });
     const ALLOWED_SECTIONS = ['members', 'txns', 'rcpts', 'proofs', 'reqs', 'notifs', 'applications', 'auditLogs', 'mailLogs'];
     if (q.section && ALLOWED_SECTIONS.includes(String(q.section))) {
       const secKey = String(q.section);
@@ -931,6 +948,39 @@ module.exports = async (req, res) => {
       if (!parsed.ok) return res.status(parsed.status).json({ ok: false, error: parsed.error });
       const body = parsed.body;
       const callerIp = clientIpOf(req) || 'local';
+      const DEMO_PERMITTED_ACTS = new Set([
+        'customer_phone_status',
+        'customer_login',
+        'resend_customer_otp',
+        'verify_customer_otp',
+        'customer_logout',
+        'ping_activity',
+        'submit_application',
+        'customer_change_password',
+        'request_activation_email',
+        'dpdp_request',
+        ''
+      ]);
+      const postAct = String((body && body.action) || '').trim();
+      if (body && typeof body === 'object' && !DEMO_PERMITTED_ACTS.has(postAct)) {
+        const rawDemoTok = extractCustomerTokenFromReq(req, body);
+        const parsedDemoTok = rawDemoTok ? verifyActionToken(rawDemoTok) : null;
+        if (parsedDemoTok && parsedDemoTok.ok && parsedDemoTok.data && parsedDemoTok.data.demo === true) {
+          return res.status(403).json({
+            ok: false,
+            isDemoAccount: true,
+            error: 'Demo account has zero staff/admin privileges.'
+          });
+        }
+        const targetPhone = String(body.phone || (body.application && body.application.phone) || (body._auth && body._auth.phone) || '').trim();
+        if (isDemoPhone(targetPhone)) {
+          return res.status(403).json({
+            ok: false,
+            isDemoAccount: true,
+            error: 'Demo phone cannot be used for this action.'
+          });
+        }
+      }
       if (body && typeof body === 'object') {
         if (body.action === 'submit_application') {
           const rl = checkRateLimit(`submit_app:${callerIp}`, 10, 10 * 60 * 1000);
@@ -939,9 +989,31 @@ module.exports = async (req, res) => {
             return res.status(429).json({ ok: false, error: `Too many applications from this connection. Please wait ${rl.retryAfterSec}s.` });
           }
           const appIn = (body.application && typeof body.application === 'object') ? body.application : body;
+          const phone = String(appIn.phone || '').trim();
+          const demoTokRaw = extractCustomerTokenFromReq(req, body);
+          const demoTokParsed = demoTokRaw ? verifyActionToken(demoTokRaw) : null;
+          if (isDemoPhone(phone) || (demoTokParsed && demoTokParsed.ok && demoTokParsed.data && demoTokParsed.data.demo === true)) {
+            const demoDb = await loadDb();
+            if (!isDemoPortalOpen(demoDb)) {
+              return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account is closed by Admin.' });
+            }
+            const demoSession = verifyCustomerTokenWithDb(demoTokRaw, demoDb);
+            if (!demoSession || !demoSession.isDemo) {
+              return res.status(403).json({ ok: false, error: 'Sign in with Demo account first before updating Demo profile.' });
+            }
+            await applyDemoApplicationUpdate(demoDb, appIn);
+            return res.status(200).json({
+              ok: true,
+              id: 'DEMO-APP',
+              existingMember: true,
+              isDemoAccount: true,
+              isLoanRequest: Boolean(appIn.isLoanRequest && Number(appIn.amt || 0) > 0),
+              updatedOnly: !appIn.isLoanRequest,
+              mailSent: false
+            });
+          }
           const name = String(appIn.name || '').trim().slice(0, 80);
           const te = String(appIn.te || name).trim().slice(0, 80);
-          const phone = String(appIn.phone || '').trim();
           const email = String(appIn.email || '').trim().toLowerCase().slice(0, 120);
           const dobParsed = parseValidDob(appIn.dob);
           const dob = dobParsed ? dobParsed.dob : '';
@@ -1556,6 +1628,22 @@ module.exports = async (req, res) => {
           const devId = String(body.dev || '').trim();
           if (!isValidPhone(phone)) return res.status(400).json({ ok: false, error: 'Invalid 10-digit phone' });
           const db = await loadDb();
+          if (isDemoPhone(phone)) {
+            if (!isDemoPortalOpen(db)) {
+              return res.status(200).json({ ok: true, exists: false, demoClosed: true });
+            }
+            return res.status(200).json({
+              ok: true,
+              exists: true,
+              hasPass: true,
+              hasDob: true,
+              activated: true,
+              deviceLock: false,
+              deviceLocked: false,
+              villageId: 'demo_vil_1',
+              isDemoAccount: true
+            });
+          }
           if (db.blockedPhones && db.blockedPhones[phone]) {
             return res.status(200).json({
               ok: true,
@@ -1603,6 +1691,36 @@ module.exports = async (req, res) => {
           }
           if (devId && db.blocked && db.blocked[devId]) {
             return res.status(403).json({ ok: false, blocked: true, error: 'Device permanently blocked by Administrator' });
+          }
+          if (isDemoPhone(phone)) {
+            if (!isDemoPortalOpen(db)) {
+              return res.status(403).json({
+                ok: false,
+                demoClosed: true,
+                error: 'Demo inspection account is currently closed by Admin. Ask Admin to click Open Demo first.'
+              });
+            }
+            if (!verifyDemoPassword(rawPwd, passHash)) {
+              return res.status(403).json({ ok: false, attemptsLeft: 4, error: 'Incorrect Password / PIN' });
+            }
+            const demoChallengeId = signActionToken({
+              act: 'demo_cust_otp',
+              mid: DEMO_MID,
+              phone: DEMO_PHONE,
+              demoOpenedAt: Number((db.settings && db.settings.demoOpenedAt) || 0)
+            }, 10 * 60 * 1000);
+            return res.status(200).json({
+              ok: true,
+              requiresOtp: true,
+              challengeId: demoChallengeId,
+              maskedEmail: 'de**@client.local',
+              emailSent: true,
+              resendCooldownSec: 60,
+              cooldownSec: 60,
+              mailStatus: 'FIXED_DEMO_OTP',
+              mailCode: 'DEMO_OTP',
+              isDemoAccount: true
+            });
           }
           const failRec = db.loginFails[phone];
           if (failRec && failRec.lockedUntil && Date.now() < Number(failRec.lockedUntil)) {
@@ -1722,8 +1840,26 @@ module.exports = async (req, res) => {
             res.setHeader('Retry-After', String(rl.retryAfterSec));
             return res.status(429).json({ ok: false, error: `Too many resend requests. Wait ${rl.retryAfterSec}s.` });
           }
-          const db = await loadDb();
           const challengeId = String(body.challengeId || '').trim();
+          const demoResendTok = verifyActionToken(challengeId);
+          if (demoResendTok.ok && demoResendTok.data && demoResendTok.data.act === 'demo_cust_otp') {
+            const dbDemo = await loadDb();
+            if (!isDemoPortalOpen(dbDemo) || Number(demoResendTok.data.demoOpenedAt || 0) !== Number((dbDemo.settings && dbDemo.settings.demoOpenedAt) || 0)) {
+              return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account was closed by Admin.' });
+            }
+            return res.status(200).json({
+              ok: true,
+              challengeId,
+              maskedEmail: 'de**@client.local',
+              emailSent: true,
+              resendCooldownSec: 60,
+              cooldownSec: 60,
+              mailStatus: 'FIXED_DEMO_OTP',
+              mailCode: 'DEMO_OTP',
+              isDemoAccount: true
+            });
+          }
+          const db = await loadDb();
           db.pendingCustomerOtp = Array.isArray(db.pendingCustomerOtp) ? db.pendingCustomerOtp : [];
           const idx = db.pendingCustomerOtp.findIndex((c) => c && c.id === challengeId);
           if (idx === -1) {
@@ -1794,9 +1930,43 @@ module.exports = async (req, res) => {
             res.setHeader('Retry-After', String(rl.retryAfterSec));
             return res.status(429).json({ ok: false, error: `Too many OTP attempts. Wait ${rl.retryAfterSec}s.` });
           }
-          const db = await loadDb();
           const challengeId = String(body.challengeId || '').trim();
           const code = String(body.code || '').trim();
+          const demoVerifyTok = verifyActionToken(challengeId);
+          if (demoVerifyTok.ok && demoVerifyTok.data && demoVerifyTok.data.act === 'demo_cust_otp') {
+            const dbDemo = await loadDb();
+            if (!isDemoPortalOpen(dbDemo) || Number(demoVerifyTok.data.demoOpenedAt || 0) !== Number((dbDemo.settings && dbDemo.settings.demoOpenedAt) || 0)) {
+              return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account is closed by Admin.' });
+            }
+            if (!verifyDemoOtp(code)) {
+              return res.status(403).json({ ok: false, attemptsLeft: 4, error: 'Incorrect 6-digit login OTP' });
+            }
+            await loadDemoSandbox(dbDemo);
+            const dm = getDemoMember();
+            const openedAt = Number((dbDemo.settings && dbDemo.settings.demoOpenedAt) || 0);
+            const demoCustTok = signActionToken({
+              act: 'cust_session',
+              mid: DEMO_MID,
+              phone: DEMO_PHONE,
+              secVer: 1,
+              demo: true,
+              demoOpenedAt: openedAt
+            }, 12 * 3600 * 1000);
+            setHttpOnlySessionCookie(res, 'gf_cust_sess', demoCustTok, 12 * 3600, req);
+            return res.status(200).json({
+              ok: true,
+              custToken: demoCustTok,
+              secVer: 1,
+              mid: DEMO_MID,
+              name: dm.name,
+              te: dm.te,
+              hasDob: true,
+              activated: true,
+              isDemoAccount: true,
+              demoOpenedAt: openedAt
+            });
+          }
+          const db = await loadDb();
           db.pendingCustomerOtp = Array.isArray(db.pendingCustomerOtp) ? db.pendingCustomerOtp : [];
           const idx = db.pendingCustomerOtp.findIndex((c) => c && c.id === challengeId);
           if (idx === -1) {
@@ -1850,6 +2020,9 @@ module.exports = async (req, res) => {
           }
           const cTok = extractCustomerTokenFromReq(req, body);
           const cRes = verifyCustomerTokenWithDb(cTok, db);
+          if (cRes && cRes.isDemo) {
+            return res.status(200).json({ ok: true, active: true, role: 'c', isReadOnlyDemo: true });
+          }
           if (cRes && cRes.nonce) {
             touchSessionActivity(db, { nonce: cRes.nonce });
             await saveDb(db);
@@ -1939,6 +2112,17 @@ module.exports = async (req, res) => {
           const auth = (body._auth && typeof body._auth === 'object') ? body._auth : {};
           const tokStr = extractCustomerTokenFromReq(req, body) || auth.custToken || '';
           const tokM = tokStr ? verifyCustomerToken(tokStr, db) : null;
+          if (tokM && isDemoMember(tokM)) {
+            if (!isDemoPortalOpen(db)) return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account is closed.' });
+            return res.status(200).json({
+              ok: true,
+              custToken: tokStr,
+              secVer: 1,
+              dob: String(body.dob || '1995-01-01').trim(),
+              isDemoAccount: true,
+              message: 'PIN updated for active Demo preview session only (not stored in real DB).'
+            });
+          }
           const m = tokM || (db.members || []).find((x) => x && x.phone === String(body.phone || auth.phone || '').trim() && !x.arch);
           if (!m || m.blocked || (db.blockedPhones && db.blockedPhones[m.phone])) {
             return res.status(403).json({ ok: false, error: 'Authentication required' });
@@ -2101,6 +2285,12 @@ module.exports = async (req, res) => {
           const auth = (body._auth && typeof body._auth === 'object') ? body._auth : {};
           const tokStr = extractCustomerTokenFromReq(req, body) || auth.custToken || '';
           const tokM = tokStr ? verifyCustomerToken(tokStr, db) : null;
+          if (tokM && isDemoMember(tokM)) {
+            if (!isDemoPortalOpen(db)) return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account is closed.' });
+            const sbAct = await applyDemoSandboxUpdate(db, { members: [{ id: DEMO_MID, phone: DEMO_PHONE, activated: true }] });
+            const dmAct = (sbAct && sbAct.members && sbAct.members[0]) || tokM;
+            return res.status(200).json({ ok: true, simulated: true, isDemoAccount: true, to: dmAct.email || 'demo@client.local' });
+          }
           const m = tokM || (db.members || []).find((x) => x && !x.arch && ((body.mid && x.id === body.mid) || (body.phone && x.phone === body.phone)));
           if (!m) return res.status(404).json({ ok: false, error: 'Member not found' });
           const staffSess = getStaffSession(req, body, db);
@@ -2129,6 +2319,27 @@ module.exports = async (req, res) => {
             return res.status(403).json({ ok: false, error: 'Sign in required to submit a DPDP data request' });
           }
           const reqType = body.reqType === 'export' ? 'export' : 'erasure';
+          if (isDemoMember(m)) {
+            if (!isDemoPortalOpen(db)) return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account is closed.' });
+            const sbDpdp = await loadDemoSandbox(db);
+            const dm = (sbDpdp && sbDpdp.members && sbDpdp.members[0]) || m;
+            if (reqType === 'export') {
+              return res.status(200).json({
+                ok: true,
+                reqType: 'export',
+                isDemoAccount: true,
+                exportData: {
+                  exportedAt: new Date().toISOString(),
+                  demoPreviewOnly: true,
+                  member: dm,
+                  txns: (sbDpdp && sbDpdp.txns) || [],
+                  rcpts: (sbDpdp && sbDpdp.rcpts) || [],
+                  proofs: (sbDpdp && sbDpdp.proofs) || []
+                }
+              });
+            }
+            return res.status(200).json({ ok: true, simulated: true, isDemoAccount: true, message: 'Demo erasure request preview acknowledged (not stored in real DB).' });
+          }
           const reason = String(body.reason || '').trim().slice(0, 240);
           const bal = computeBorrowerBalancesPaise(db, m.id);
           db.dpdpRequests = Array.isArray(db.dpdpRequests) ? db.dpdpRequests : [];
@@ -2360,6 +2571,21 @@ module.exports = async (req, res) => {
         }
 
         if (!isStaffWrite && custMember) {
+          if (isDemoMember(custMember)) {
+            if (!isDemoPortalOpen(cloudDb)) {
+              return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account is closed by Admin.' });
+            }
+            const updatedSb = await applyDemoSandboxUpdate(cloudDb, body);
+            return res.status(200).json({
+              ok: true,
+              timestamp: Date.now(),
+              cloud: true,
+              scoped: 'customer',
+              isDemoAccount: true,
+              _rev: Number((updatedSb && updatedSb._rev) || Date.now()),
+              custToken: cookieCustTok || ''
+            });
+          }
           const pendingReqs = computePendingFieldRequests(cloudDb, custMember);
           if (pendingReqs.length > 0) {
             return res.status(403).json({

@@ -791,7 +791,177 @@ async function run() {
   await healthApi({ method: 'POST', query: { rum: '1' }, headers: {}, body: { lcp: 820, cls: 0.01, inp: 35, fcp: 420, ttfb: 85, effectiveType: '3g', path: '/' } }, res);
   assert.strictEqual(res.statusCode, 204, '/api/health?rum=1 RUM beacon must return 204 No Content');
 
-  console.log('[PASS] Customer email footer privacy, 60s OTP cooldown, paginated GET, RUM beacon & SSE AI streaming verified.');
+  // Verify Admin-Controlled Demo Client Portal Account (9000000001 / Sravan@21 / OTP 123456)
+  sec.resetRateLimits();
+  const { DEMO_PHONE, DEMO_MID, loadDemoSandbox } = require('../lib/demoAccount');
+  const paymentGateway = require('../lib/paymentGatewayHandler');
+  const memberCountBeforeDemo = (await loadLiveDbForIp({ fresh: true })).members.length;
+  const proofCountBeforeDemo = ((await loadLiveDbForIp({ fresh: true })).proofs || []).length;
+  const reqCountBeforeDemo = ((await loadLiveDbForIp({ fresh: true })).reqs || []).length;
+
+  // 1) Start with Demo CLOSED ("no demo" default) -> 9000000001 returns exists:false and login is denied 403
+  res = createMockRes();
+  await adminGate({ method: 'POST', headers: { 'x-forwarded-for': allowedIpForAdmin, 'x-staff-token': admIpSessTok }, body: { action: 'close_demo' } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.demoPortalEnabled, false);
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'customer_phone_status', phone: DEMO_PHONE } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.exists, false);
+  assert.strictEqual(res.body.demoClosed, true, 'Closed demo must return demoClosed: true on phone status');
+
+  const demoCapClosed = issueLoginCaptcha();
+  const pDemoClosed = demoCapClosed.question.match(/^(\d+)\s*\+\s*(\d+)/);
+  res = createMockRes();
+  await dbHandler({
+    method: 'POST', headers: {},
+    body: { action: 'customer_login', phone: DEMO_PHONE, password: 'Sravan@21', captchaToken: demoCapClosed.captchaToken, captchaAnswer: String(Number(pDemoClosed[1]) + Number(pDemoClosed[2])) }
+  }, res);
+  assert.strictEqual(res.statusCode, 403, 'Closed demo account must reject login 403');
+  assert.strictEqual(res.body.demoClosed, true);
+
+  // 2) Admin clicks "Open Demo Account" -> Demo Portal opens
+  res = createMockRes();
+  await adminGate({ method: 'POST', headers: { 'x-forwarded-for': allowedIpForAdmin, 'x-staff-token': admIpSessTok }, body: { action: 'open_demo' } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.demoPortalEnabled, true);
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'customer_phone_status', phone: DEMO_PHONE } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.exists, true);
+  assert.strictEqual(res.body.isDemoAccount, true);
+
+  const demoCap1 = issueLoginCaptcha();
+  const pDemo1 = demoCap1.question.match(/^(\d+)\s*\+\s*(\d+)/);
+  res = createMockRes();
+  await dbHandler({
+    method: 'POST', headers: {},
+    body: { action: 'customer_login', phone: DEMO_PHONE, password: 'WrongPass1!', captchaToken: demoCap1.captchaToken, captchaAnswer: String(Number(pDemo1[1]) + Number(pDemo1[2])) }
+  }, res);
+  assert.strictEqual(res.statusCode, 403, 'Demo account must reject wrong password');
+
+  const demoCap2 = issueLoginCaptcha();
+  const pDemo2 = demoCap2.question.match(/^(\d+)\s*\+\s*(\d+)/);
+  res = createMockRes();
+  await dbHandler({
+    method: 'POST', headers: {},
+    body: { action: 'customer_login', phone: DEMO_PHONE, password: 'Sravan@21', captchaToken: demoCap2.captchaToken, captchaAnswer: String(Number(pDemo2[1]) + Number(pDemo2[2])) }
+  }, res);
+  assert.strictEqual(res.statusCode, 200, 'Open demo account must accept Sravan@21 and issue OTP challenge');
+  assert.strictEqual(res.body.requiresOtp, true);
+  assert.strictEqual(res.body.mailCode, 'DEMO_OTP');
+  assert.strictEqual(res.body.isDemoAccount, true);
+  const demoChal = res.body.challengeId;
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'resend_customer_otp', challengeId: demoChal } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.mailCode, 'DEMO_OTP');
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'verify_customer_otp', challengeId: demoChal, code: '000000' } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Demo account must reject OTP codes other than 123456');
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: {}, body: { action: 'verify_customer_otp', challengeId: demoChal, code: '123456' } }, res);
+  assert.strictEqual(res.statusCode, 200, 'Demo account must verify fixed OTP 123456');
+  assert.strictEqual(res.body.isDemoAccount, true);
+  assert.strictEqual(res.body.mid, DEMO_MID);
+  const demoCustTok = res.body.custToken;
+  assert.ok(demoCustTok, 'Demo OTP verification must return signed custToken');
+
+  // 3) While Demo is OPEN, ALL Client Portal actions succeed visibly inside isolated sandbox
+  res = createMockRes();
+  await dbHandler({
+    method: 'POST',
+    headers: { 'x-cust-token': demoCustTok },
+    body: {
+      custToken: demoCustTok,
+      members: [{ id: DEMO_MID, phone: DEMO_PHONE, email: 'inspect@demo.local' }],
+      proofs: [{ id: 'demo_pf_test1', mid: DEMO_MID, amt: 600, mode: 'upi', utr: '998877665544', status: 'pending', d: '2026-12-09' }],
+      chats: { [DEMO_MID]: [{ f: 'c', t: 'Testing demo chat', ts: Date.now() }] }
+    }
+  }, res);
+  assert.strictEqual(res.statusCode, 200, 'Open Demo Client must be permitted to save proofs & chat in isolated sandbox');
+  assert.strictEqual(res.body.isDemoAccount, true);
+
+  res = createMockRes();
+  await dbHandler({
+    method: 'POST',
+    headers: { 'x-cust-token': demoCustTok },
+    body: { action: 'submit_application', custToken: demoCustTok, phone: DEMO_PHONE, name: 'Demo Client Account', email: 'inspect@demo.local', dob: '1995-05-05', address: 'Demo St', isLoanRequest: true, amt: 5000, weeks: 10 }
+  }, res);
+  assert.strictEqual(res.statusCode, 200, 'Open Demo Client must be permitted to update profile & request loan inside sandbox');
+  assert.strictEqual(res.body.isDemoAccount, true);
+
+  res = createMockRes();
+  await paymentGateway({ method: 'POST', headers: { 'x-cust-token': demoCustTok }, body: { action: 'create_order', custToken: demoCustTok, mid: DEMO_MID, amount: 600, gatewayApp: 'PhonePe' } }, res);
+  assert.strictEqual(res.statusCode, 200, 'Open Demo Client must be permitted to test payment gateway order inside sandbox');
+  assert.strictEqual(res.body.isDemoAccount, true);
+
+  res = createMockRes();
+  await dbHandler({ method: 'GET', headers: { 'x-cust-token': demoCustTok }, query: {} }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.scope, 'customer');
+  assert.strictEqual(res.body.isDemoAccount, true);
+  assert.ok(res.body.proofs.some((p) => p && p.id === 'demo_pf_test1'), 'Demo GET /api/db must show newly submitted demo proof visibly');
+  assert.ok(res.body.reqs.length >= 1, 'Demo GET /api/db must show newly requested demo loan visibly');
+
+  res = createMockRes();
+  await mailNotify({ method: 'POST', headers: { 'x-cust-token': demoCustTok }, body: { event: 'payment_proof', custToken: demoCustTok, mid: DEMO_MID, phone: DEMO_PHONE } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.demoSuppressed, true, 'Demo notifications must return 200 demoSuppressed without emailing Admin');
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: { 'x-cust-token': demoCustTok }, body: { action: 'dpdp_request', reqType: 'export', custToken: demoCustTok } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.isDemoAccount, true);
+
+  res = createMockRes();
+  await aiStreamApi({ method: 'POST', query: { json: '1' }, headers: { 'x-cust-token': demoCustTok }, body: { scope: 'client', prompt: 'What is my due amount?', stream: false } }, res);
+  assert.strictEqual(res.statusCode, 200, 'Demo client AI fallback must answer against isolated demo sandbox');
+  assert.strictEqual(res.body.ok, true);
+  assert.ok(typeof res.body.answer === 'string' && !res.body.answer.includes('Portfolio Overview'), 'Demo AI response must never leak Admin portfolio data');
+
+  // Demo STILL has ZERO Admin or Staff privileges
+  res = createMockRes();
+  await adminGate({ method: 'GET', headers: { 'x-cust-token': demoCustTok, 'x-forwarded-for': allowedIpForAdmin } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.authenticatedRole, null, 'Demo client token must NEVER authenticate staff/admin role');
+  assert.strictEqual(res.body.allowedIps, undefined, 'Demo client token must NEVER reveal allowed Admin IPs');
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: { 'x-cust-token': demoCustTok }, body: { action: 'record_payment', custToken: demoCustTok, mid: 'm1', amt: 500 } }, res);
+  assert.strictEqual(res.statusCode, 403, 'Demo client token must be blocked 403 from staff actions');
+
+  // Verify ZERO real DB records were touched
+  const dbDuringDemo = await loadLiveDbForIp({ fresh: true });
+  assert.strictEqual(dbDuringDemo.members.length, memberCountBeforeDemo, 'Demo account must NEVER add rows to persistent db.members');
+  assert.strictEqual((dbDuringDemo.proofs || []).length, proofCountBeforeDemo, 'Demo actions must NEVER add rows to persistent db.proofs');
+  assert.strictEqual((dbDuringDemo.reqs || []).length, reqCountBeforeDemo, 'Demo actions must NEVER add rows to persistent db.reqs');
+  assert.strictEqual(dbDuringDemo.members.some((m) => m && (m.phone === DEMO_PHONE || m.id === DEMO_MID)), false, 'Persistent DB must contain zero records for 9000000001');
+
+  // 4) Admin clicks "Close Demo Account Now" -> ALL demo data is wiped & token rejected
+  res = createMockRes();
+  await adminGate({ method: 'POST', headers: { 'x-forwarded-for': allowedIpForAdmin, 'x-staff-token': admIpSessTok }, body: { action: 'close_demo' } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.demoPortalEnabled, false);
+
+  const clearedSb = await loadDemoSandbox(await loadLiveDbForIp({ fresh: true }));
+  assert.strictEqual(clearedSb, null, 'Closing Demo in Admin must immediately wipe volatile demo sandbox');
+
+  res = createMockRes();
+  await dbHandler({ method: 'GET', headers: { 'x-cust-token': demoCustTok }, query: {} }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.scope, 'public', 'After Admin closes Demo, stale demo token must immediately lose customer scope');
+
+  res = createMockRes();
+  await dbHandler({ method: 'POST', headers: { 'x-cust-token': demoCustTok }, body: { custToken: demoCustTok, members: [{ id: DEMO_MID, phone: DEMO_PHONE }] } }, res);
+  assert.strictEqual(res.statusCode, 403, 'After Admin closes Demo, demo mutations must fail 403');
+
+  console.log('[PASS] Customer email footer privacy, 60s OTP cooldown, paginated GET, RUM beacon, SSE AI streaming & Admin Open/Close Demo Sandbox verified.');
   console.log('ALL SECURITY & API CONTRACT TESTS PASSED! ✓');
 }
 

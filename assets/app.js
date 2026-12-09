@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v37';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v38';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -432,6 +432,8 @@ function getApiAuthPayload(opts){
   return {};
 }
 
+const isDemoPreviewSession = () => Boolean((S && (S.isDemoAccount || S.isReadOnlyDemo)) || (typeof U !== 'undefined' && U.role === 'c' && (S.members || []).some(x => x && (x.isDemoAccount || x.isReadOnlyDemo))));
+
 const save=(opts)=>{
   const nowTs=Date.now();
   if(typeof window!=='undefined'){
@@ -682,6 +684,20 @@ function syncGateFromServerResponse(data) {
   if (Object.prototype.hasOwnProperty.call(data, 'customerOtpEnabled')) {
     g.customerOtpEnabled = data.customerOtpEnabled !== false;
   }
+  if (Object.prototype.hasOwnProperty.call(data, 'demoPortalEnabled')) {
+    _serverGate.demoPortalEnabled = Boolean(data.demoPortalEnabled);
+    g.demoPortalEnabled = Boolean(data.demoPortalEnabled);
+    if (typeof S === 'object' && S && S.settings) S.settings.demoPortalEnabled = Boolean(data.demoPortalEnabled);
+  }
+  if (Object.prototype.hasOwnProperty.call(data, 'demoOpenedAt')) {
+    _serverGate.demoOpenedAt = Number(data.demoOpenedAt || 0);
+    g.demoOpenedAt = Number(data.demoOpenedAt || 0);
+    if (typeof S === 'object' && S && S.settings) S.settings.demoOpenedAt = Number(data.demoOpenedAt || 0);
+  }
+  if (data.demoPhone) {
+    _serverGate.demoPhone = data.demoPhone;
+    g.demoPhone = data.demoPhone;
+  }
   if (Array.isArray(data.allowedIps)) {
     _serverGate.allowedIps = data.allowedIps.slice();
     g.allowedIps = data.allowedIps.slice();
@@ -798,6 +814,62 @@ async function removeSelectedAdminIps() {
     return;
   }
   await manageAdminIp('remove_ips', '', { ips });
+}
+
+function isDemoPortalEnabledClient() {
+  if (typeof window !== 'undefined' && window.adminIpGate && typeof window.adminIpGate.demoPortalEnabled === 'boolean') {
+    return window.adminIpGate.demoPortalEnabled;
+  }
+  return Boolean(typeof S !== 'undefined' && S && S.settings && S.settings.demoPortalEnabled);
+}
+
+async function toggleAdminDemoPortal(enable) {
+  if (typeof safeFetch !== 'function') return;
+  try {
+    const res = await safeFetch('/api/admin-gate', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: enable ? 'open_demo' : 'close_demo' }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (res && res.ok && out && out.ok) {
+      syncGateFromServerResponse(out);
+      if (!enable) {
+        try { localStorage.removeItem('g_cust_db'); } catch (e) {}
+        toast(tr('Demo Account CLOSED & all temporary demo actions cleared ✓', 'డెమో ఖాతా మూసివేయబడింది & అన్ని డెమో వివరాలు క్లియర్ అయ్యాయి ✓'));
+      } else {
+        toast(tr('Demo Account OPENED ✓ (Mobile: 9000000001). Isolated sandbox active.', 'డెమో ఖాతా తెరవబడింది ✓ (మొబైల్: 9000000001)'));
+      }
+      draw();
+    } else {
+      toast((out && out.error) || tr('Could not update Demo portal status', 'డెమో స్థితి మార్చలేకపోయాము'));
+    }
+  } catch (e) {
+    toast(tr('Network error updating Demo portal', 'నెట్‌వర్క్ లోపం'));
+  }
+}
+
+function renderAdminDemoControlCard() {
+  if (typeof U === 'undefined' || U.role !== 'a') return '';
+  const open = isDemoPortalEnabledClient();
+  const dPhone = (typeof window !== 'undefined' && window.adminIpGate && window.adminIpGate.demoPhone) || '9000000001';
+  return `<div class="card" style="padding:12px 16px;border:1px solid ${open ? 'var(--ok-border)' : 'var(--line)'};border-left:4px solid ${open ? 'var(--ok)' : 'var(--brass)'};display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+    <div style="flex:1;min-width:220px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="chip ${open ? 'ok' : 'warn'}">${open ? tr('DEMO ACCOUNT OPEN ✓','డెమో ఖాతా ఓపెన్ ✓') : tr('NO DEMO · CLOSED & CLEARED','డెమో క్లోజ్ · క్లియర్')}</span>
+        <b>${tr('Client Portal Demo Account','క్లయింట్ పోర్టల్ డెమో ఖాతా')}</b> <code style="font-size:12px">${esc(dPhone)}</code>
+      </div>
+      <div class="mute" style="font-size:12px;margin-top:4px">${open
+        ? tr('All Client Portal actions (Proofs, Loans, KYC, Chat, Profile) work visibly in isolated Demo Mode only — ZERO data is ever added to Admin records.', 'అన్ని క్లయింట్ ఆప్షన్లు కేవలం డెమోలో మాత్రమే పనిచేస్తాయి — అసలు రికార్డులలో ఏవీ చేర్చబడవు.')
+        : tr('Demo login is currently closed & wiped clean. Click Open Demo when you want to inspect or test the Client Portal.', 'డెమో ఖాతా ప్రస్తుతం క్లోజ్ చేయబడింది & క్లియర్ ఉంది. పరిశీలించడానికి Open Demo నొక్కండి.')}</div>
+    </div>
+    <div class="row" style="gap:8px">
+      ${open
+        ? `<button type="button" class="bad" onclick="toggleAdminDemoPortal(false)">✕ ${tr('Close Demo & Clear All','డెమో క్లోజ్ & క్లియర్')}</button>`
+        : `<button type="button" class="gold" onclick="toggleAdminDemoPortal(true)">▶ ${tr('Open Demo Account','డెమో ఖాతా తెరువు')}</button>`}
+    </div>
+  </div>`;
 }
 if (isAppInstalled()) {
   window.pwaInstalled = true;
@@ -1098,6 +1170,7 @@ async function loadServerDB(manual){
         setCustomerToken('');
         setU({ role: null, phone: null });
         try { sessionStorage.removeItem('g_u'); } catch (e) {}
+        try { localStorage.removeItem('g_cust_db'); } catch (e) {}
         S = emptyDB();
       }
       if (typeof fetch === 'function' && typeof U !== 'undefined' && isStaff()) {
@@ -1110,6 +1183,8 @@ async function loadServerDB(manual){
       if (Array.isArray(data.announcements)) S.announcements = data.announcements;
       if (Array.isArray(data.customFields)) S.customFields = data.customFields;
       if (data.settings) S.settings = Object.assign({}, S.settings || {}, data.settings);
+      S.isDemoAccount = false;
+      S.isReadOnlyDemo = false;
       window.__firstSyncDone = true;
       if (typeof draw === 'function' && typeof U !== 'undefined' && !_ptConsumeInFlight) draw();
       return;
@@ -1150,6 +1225,8 @@ async function loadServerDB(manual){
       if (data.scope === 'customer') {
         const selfM = data.members[0];
         if (selfM && selfM.id) {
+          S.isDemoAccount = Boolean(data.isDemoAccount || data.isReadOnlyDemo || selfM.isDemoAccount || selfM.isReadOnlyDemo);
+          S.isReadOnlyDemo = Boolean(data.isReadOnlyDemo || selfM.isReadOnlyDemo);
           S.villages = mergeUnique(S.villages || [], data.villages || []);
           S.members = [selfM];
           S.txns = data.txns || [];
@@ -1193,9 +1270,13 @@ async function loadServerDB(manual){
           S.pendingAdminNotices = Array.isArray(data.pendingAdminNotices) ? data.pendingAdminNotices : [];
           if (data.settings) S.settings = Object.assign({}, S.settings || {}, data.settings);
           if (typeof window !== 'undefined') window.__localMutSeq = (window.__localMutSeq || 0) + 1;
-          try{ localStorage.setItem('g_cust_db', JSON.stringify(S)); }catch(e){}
+          if (!S.isDemoAccount && !S.isReadOnlyDemo) {
+            try{ localStorage.setItem('g_cust_db', JSON.stringify(S)); }catch(e){}
+          }
         }
       } else if (remoteCount > 0 || (data.villages && data.villages.length > 0) || hasRemoteSec) {
+        S.isDemoAccount = false;
+        S.isReadOnlyDemo = false;
         if (typeof window !== 'undefined' && (data.scope === 'staff' || data.scope === 'collector')) {
           window.__staffSyncedOnce = true;
           window.__localMutSeq = (window.__localMutSeq || 0) + 1;
@@ -2524,7 +2605,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v37')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v38')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -4024,13 +4105,17 @@ async function cLogin(){
       const lData = await safeJson(lRes);
       if (lRes && lRes.ok && lData && lData.ok) {
         _loginCaptcha = null;
+        if ((lData.isDemoAccount || lData.isReadOnlyDemo) && m) m.isDemoAccount = true;
         if (lData.requiresOtp && lData.challengeId) {
           if ($('#e')) $('#e').textContent = '';
-          _pendingCustOtp = { challengeId: lData.challengeId, phone: p, m, v, maskedEmail: lData.maskedEmail || 'Email', emailSent: lData.emailSent };
+          _pendingCustOtp = { challengeId: lData.challengeId, phone: p, m, v, maskedEmail: lData.maskedEmail || 'Email', emailSent: lData.emailSent, isDemoAccount: Boolean(lData.isDemoAccount || lData.isReadOnlyDemo) };
+          const isDemoOtpChallenge = lData.mailCode === 'DEMO_OTP';
           openM(`<h3>${tr('Borrower Login OTP Verification','రుణగ్రహీత లాగిన్ OTP ధృవీకరణ')}</h3>
-            <p id="cust_otp_status" class="mute" style="line-height:1.5">${lData.emailSent === false
+            <p id="cust_otp_status" class="mute" style="line-height:1.5">${isDemoOtpChallenge
+              ? `<span class="chip ok" style="margin-right:6px">${tr('DEMO PORTAL OPEN','డెమో పోర్టల్')}</span> ${tr('Enter the fixed inspection OTP assigned to this Demo Client account. Actions work inside Demo Mode only and are never added to real records.','ఈ డెమో ఖాతా కోసం కేటాయించిన స్థిర OTP నమోదు చేయండి. చర్యలు కేవలం డెమోలో మాత్రమే పనిచేస్తాయి, అసలు రికార్డులలో చేర్చబడవు.')}`
+              : (lData.emailSent === false
               ? `<span style="color:var(--bad);font-weight:700">${tr('Email OTP could not be delivered right now.', 'ప్రస్తుతం ఈమెయిల్ OTP పంపలేకపోయాము.')}</span> ${tr('Please wait a moment and tap Resend OTP below, or ask Admin to check email settings.', 'దయచేసి కాసేపు ఆగి క్రింది Resend OTP నొక్కండి, లేదా అడ్మిన్‌ను సంప్రదించండి.')}`
-              : `${lData.alreadySent ? tr('Active 6-digit OTP was already emailed to','మీ క్రియాశీల 6-అంకెల OTP ఇప్పటికే ఈమెయిల్‌కు పంపబడింది') : tr('Enter the 6-digit login OTP sent to your registered email','మీ ఈమెయిల్‌కు పంపిన 6-అంకెల OTP నమోదు చేయండి')}: <b>${esc(lData.maskedEmail || 'Email')}</b> (${tr('check Inbox or Spam folder','ఇన్‌బాక్స్ లేదా స్పామ్ చూడండి')})`}</p>
+              : `${lData.alreadySent ? tr('Active 6-digit OTP was already emailed to','మీ క్రియాశీల 6-అంకెల OTP ఇప్పటికే ఈమెయిల్‌కు పంపబడింది') : tr('Enter the 6-digit login OTP sent to your registered email','మీ ఈమెయిల్‌కు పంపిన 6-అంకెల OTP నమోదు చేయండి')}: <b>${esc(lData.maskedEmail || 'Email')}</b> (${tr('check Inbox or Spam folder','ఇన్‌బాక్స్ లేదా స్పామ్ చూడండి')})`)}</p>
             <input id="cust_login_otp" type="text" inputmode="numeric" maxlength="6" placeholder="123456" autofocus onkeydown="if(event.key==='Enter')submitCustomerLoginOtp()">
             <div class="err" id="cust_otp_err"></div>
             <div class="row" style="margin-top:12px;flex-wrap:wrap">
@@ -4118,6 +4203,9 @@ async function resendCustomerLoginOtp() {
           cooldownSet = true;
           startOtpCooldown('#cust_otp_resend_btn', out.retryAfterSec, `⟳ ${tr('Resend OTP','మళ్లీ OTP పంపు')}`);
         }
+      } else if (out.mailCode === 'DEMO_OTP') {
+        if (statEl) statEl.innerHTML = `<span class="chip ok" style="margin-right:6px">${tr('DEMO PORTAL OPEN','డెమో పోర్టల్')}</span> ${tr('Fixed inspection OTP remains active for this Demo account (no email sent).','ఈ డెమో ఖాతా కోసం స్థిర OTP యాక్టివ్‌గా ఉంది (ఈమెయిల్ పంపబడదు).')}`;
+        toast(tr('Demo OTP active ✓', 'డెమో OTP యాక్టివ్ ✓'));
       } else if (out.emailSent) {
         if (statEl) statEl.innerHTML = `${tr('Fresh 6-digit login OTP sent to','కొత్త 6-అంకెల OTP పంపబడింది')}: <b>${esc(out.maskedEmail || pend.maskedEmail || 'Email')}</b> (${tr('check Inbox or Spam folder','ఇన్‌బాక్స్ లేదా స్పామ్ చూడండి')})`;
         toast(tr('Fresh login OTP emailed ✓', 'కొత్త లాగిన్ OTP పంపబడింది ✓'));
@@ -4167,6 +4255,10 @@ async function submitCustomerLoginOtp() {
       if (data.name) pend.m.name = data.name;
       if (data.te) pend.m.te = data.te;
       if (data.secVer) pend.m.secVer = data.secVer;
+      if (data.isDemoAccount || data.isReadOnlyDemo || pend.isDemoAccount || pend.isReadOnlyDemo) {
+        pend.m.isDemoAccount = true;
+        S.isDemoAccount = true;
+      }
       await finishCustomerLogin(pend.m, pend.v, pend.phone);
     } catch (e) {
       if (errEl) errEl.textContent = tr('Network error verifying OTP', 'నెట్‌వర్క్ లోపం');
@@ -4184,7 +4276,9 @@ function saveBorrowerSession(m, v, p) {
   m.trustedDevices = td.slice(-5);
   m.lastLogin = { ts: Date.now(), dev, ua: deviceSummary() };
   _custAuthHash = m.pass || '';
-  recordKnownUser({ role: 'Borrower', name: m.name, te: m.te, phone: p, mid: m.id, village: v ? v.name : '' });
+  if (!m.isDemoAccount && !m.isReadOnlyDemo) {
+    recordKnownUser({ role: 'Borrower', name: m.name, te: m.te, phone: p, mid: m.id, village: v ? v.name : '' });
+  }
   setU({ role: 'c', phone: p, secVer: m.secVer });
 }
 
@@ -4195,7 +4289,12 @@ async function finishCustomerLogin(m, v, p) {
   m.hasPass = true;
   if (!m.consent) m.consent = { ts: Date.now(), by: 'self' };
   saveBorrowerSession(m, v, p);
-  writeBootLoginCache({ phone: p, name: m.name, village: v ? v.name : '' });
+  if (m.isDemoAccount || m.isReadOnlyDemo) {
+    S.isDemoAccount = true;
+    S.members = [m];
+  } else {
+    writeBootLoginCache({ phone: p, name: m.name, village: v ? v.name : '' });
+  }
   if (typeof loadServerDB === 'function') await loadServerDB(true);
   draw();
 }
@@ -5293,6 +5392,7 @@ function staff(){
         </div>
         ${lockBanner}
         ${adm ? renderPendingIpRequestsBanner() : ''}
+        ${adm && tab === 'fa' ? renderAdminDemoControlCard() : ''}
         ${mainContent}
         <p class="ver" style="margin-top:8px">${VER} · <a class="lk" href="#privacy">${tr('Privacy Policy','గోప్యతా విధానం')}</a></p>
       </div>
@@ -7818,7 +7918,7 @@ function loadAiAssistantModule(){
   if(_aiScriptLoading)return _aiScriptLoading;
   _aiScriptLoading=new Promise((resolve)=>{
     const sc=document.createElement('script');
-    sc.src='/assets/ai-assistant.js?v=37';
+    sc.src='/assets/ai-assistant.js?v=38';
     sc.defer=true;
     sc.onload=()=>resolve((typeof window!=='undefined'&&window.__GF_AI_ASSISTANT)||null);
     sc.onerror=()=>resolve(null);
@@ -7963,6 +8063,11 @@ function buildPerPageSignHtml(sp) {
 function printIsolatedDoc(title, bodyHtml, opts) {
   const neutral = Boolean(opts && opts.neutral);
   const singlePage = Boolean(opts && opts.singlePage);
+  const paperColor = (opts && opts.paperColor === 'green') ? 'green' : 'white';
+  const isGreenPaper = paperColor === 'green';
+  const pageBg = isGreenPaper ? '#d7eedb' : '#ffffff';
+  const inkColor = isGreenPaper ? '#0f2b14' : '#141414';
+  const borderCol = isGreenPaper ? '#1b5e20' : '#141414';
   const signPerPage = (!singlePage && opts && opts.signPerPage) ? opts.signPerPage : null;
   const pageSignHtml = signPerPage ? buildPerPageSignHtml(signPerPage) : '';
   const w = window.open('', '_blank', 'width=860,height=920,menubar=no,toolbar=no,location=no,status=no');
@@ -7989,19 +8094,23 @@ function printIsolatedDoc(title, bodyHtml, opts) {
     @page {
       size: A4 portrait;
       margin: ${singlePage ? '8mm 10mm 8mm 10mm' : '12mm 14mm 15mm 14mm'};
+      ${isGreenPaper ? 'background: #d7eedb;' : ''}
       ${singlePage ? '' : `@bottom-center {
         content: "Page " counter(page) " of " counter(pages);
         font-family: "Plus Jakarta Sans", system-ui, sans-serif;
         font-size: 9px;
-        color: #555555;
+        color: ${isGreenPaper ? '#1b5e20' : '#555555'};
       }`}
     }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    html {
+      ${isGreenPaper ? 'background: #d7eedb !important;' : ''}
+    }
     body {
       margin: 0;
       padding: 24px;
-      background: ${neutral ? '#ECECEC' : '#141414'};
-      color: #141414;
+      background: ${isGreenPaper ? '#b8d9be' : (neutral ? '#ECECEC' : '#141414')};
+      color: ${inkColor};
       font-family: "Plus Jakarta Sans", "Noto Sans Telugu", system-ui, -apple-system, sans-serif;
       font-size: 13px;
       line-height: 1.5;
@@ -8009,13 +8118,20 @@ function printIsolatedDoc(title, bodyHtml, opts) {
     .print-doc-container {
       max-width: 780px;
       margin: 0 auto;
-      background: #ffffff;
-      border: ${neutral ? '2px solid #141414' : '1px solid #2b2b2b'};
-      border-top: ${neutral ? '4px solid #141414' : '5px solid #E50914'};
+      background: ${pageBg} !important;
+      border: ${neutral ? `2px solid ${borderCol}` : '1px solid #2b2b2b'};
+      border-top: ${neutral ? `4px solid ${borderCol}` : '5px solid #E50914'};
       border-radius: ${neutral ? '2px' : '6px'};
       padding: 32px;
       box-shadow: ${neutral ? '0 8px 28px rgba(0,0,0,0.12)' : '0 18px 48px rgba(0,0,0,0.55)'};
       position: relative;
+    }
+    .nf-pn-sheet-break {
+      page-break-before: always;
+      break-before: page;
+      margin-top: 24px;
+      padding-top: 20px;
+      border-top: 2px dashed ${isGreenPaper ? '#2e7d32' : '#999999'};
     }
     .print-toolbar {
       max-width: 780px;
@@ -8074,8 +8190,8 @@ function printIsolatedDoc(title, bodyHtml, opts) {
     .nf-page-sign-bar {
       margin-top: 14px;
       padding: 8px 10px 4px;
-      border-top: 1.5px solid #222222;
-      background: #ffffff;
+      border-top: 1.5px solid ${isGreenPaper ? '#1b5e20' : '#222222'};
+      background: ${pageBg};
       display: flex;
       justify-content: space-between;
       align-items: flex-end;
@@ -8094,16 +8210,17 @@ function printIsolatedDoc(title, bodyHtml, opts) {
       min-width: 148px;
     }
     @media print {
-      ${singlePage ? 'html, body { height: 281mm !important; max-height: 281mm !important; overflow: hidden !important; background: #ffffff; padding: 0; }' : 'body { background: #ffffff; padding: 0; }'}
+      ${singlePage ? `html, body { height: 281mm !important; max-height: 281mm !important; overflow: hidden !important; background: ${pageBg} !important; padding: 0; }` : `html, body { background: ${pageBg} !important; padding: 0; }`}
       .print-toolbar { display: none !important; }
-      .print-doc-container { border: ${neutral ? '1.5px solid #141414' : 'none'}; border-top: ${neutral ? '3px solid #141414' : '4px solid #E50914'}; box-shadow: none; padding: ${singlePage ? '10px 14px' : (neutral ? '16px 20px' : '0')}; max-width: 100%; ${singlePage ? 'max-height: 278mm !important; overflow: hidden !important; break-inside: avoid !important; page-break-inside: avoid !important; page-break-after: avoid !important;' : ''} }
+      .print-doc-container { background: ${pageBg} !important; border: ${neutral ? `1.5px solid ${borderCol}` : 'none'}; border-top: ${neutral ? `3px solid ${borderCol}` : '4px solid #E50914'}; box-shadow: none; padding: ${singlePage ? '10px 14px' : (neutral ? '16px 20px' : '0')}; max-width: 100%; ${singlePage ? 'max-height: 278mm !important; overflow: hidden !important; break-inside: avoid !important; page-break-inside: avoid !important; page-break-after: avoid !important;' : ''} }
+      .nf-pn-sheet-break { margin-top: 0 !important; padding-top: 0 !important; border-top: none !important; page-break-before: always !important; break-before: page !important; }
     }
   </style>
 </head>
-<body>
+<body${isGreenPaper ? ' data-paper-color="green"' : ' data-paper-color="white"'}>
   <div class="print-toolbar">
     ${neutral
-      ? `<div style="font-weight:700;display:flex;align-items:center;gap:10px"><span style="font-size:15px;letter-spacing:0.6px;text-transform:uppercase">${singlePage ? 'Manual Noticery Note · 1 Page' : signPerPage ? 'Legal Document · Sign Per Page' : 'Promissory Note'}</span><span style="color:#B3B3B3;font-size:12px">${singlePage ? 'Single A4 Page Document' : 'Neutral A4 Legal Document'}</span></div>`
+      ? `<div style="font-weight:700;display:flex;align-items:center;gap:10px"><span style="font-size:15px;letter-spacing:0.6px;text-transform:uppercase">${singlePage ? 'Manual Noticery Note · 1 Page' : signPerPage ? 'Legal Document · Sign Per Page' : 'Promissory Note'}</span><span style="color:${isGreenPaper ? '#86EFAC' : '#B3B3B3'};font-size:12px">${isGreenPaper ? 'Green Bond Paper (Both Sides Green)' : 'White Paper'}${singlePage ? ' · Single A4 Page' : ''}</span></div>`
       : `<div style="font-weight:700;display:flex;align-items:center;gap:10px"><span style="font-family:'Bebas Neue',sans-serif;font-size:20px;color:#E50914;letter-spacing:1.5px">GANGAYA</span><span style="color:#B3B3B3;font-size:12.5px">${signPerPage ? 'Official PDF · Sign Per Page Active' : 'Official PDF Statement'}</span></div>`}
     <div>
       <button onclick="window.print()">Print / Save PDF</button>
@@ -9030,8 +9147,9 @@ async function ensureKycMedia(id) {
         if (d && d.kyc) {
           S.kyc[id] = Object.assign({}, k, d.kyc);
           try {
-            if (typeof U !== 'undefined' && U.role === 'c') localStorage.setItem('g_cust_db', JSON.stringify(S));
-            else localStorage.setItem('g_db', JSON.stringify(S));
+            if (typeof U !== 'undefined' && U.role === 'c') {
+              if (!isDemoPreviewSession()) localStorage.setItem('g_cust_db', JSON.stringify(S));
+            } else localStorage.setItem('g_db', JSON.stringify(S));
           } catch (e) {}
         }
       }
@@ -9740,6 +9858,7 @@ function vSt(){
             <button type="button" class="ghost" onclick="manageAdminIp('toggle_lock', '', { enabled: ${gate.lockEnabled === false ? 'true' : 'false'} })">${gate.lockEnabled === false ? tr('Enable IP Lock', 'IP లాక్ ఆన్ చేయి') : tr('Disable IP Lock', 'IP లాక్ ఆఫ్ చేయి')}</button>
           </div>
         </div>
+        ${renderAdminDemoControlCard()}
         <div class="card" style="border-top:3px solid var(--ok)">
           <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--ok)">${tr('RBAC, 2FA, BACKUPS & DPDP','RBAC, 2FA, బ్యాకప్ & DPDP')}</div>
           <h3 style="margin:2px 0 10px">${tr('Staff Separation, Daily Snapshots & Privacy Queue','సిబ్బంది భద్రత, రోజువారీ బ్యాకప్ & DPDP')}</h3>
@@ -10479,6 +10598,19 @@ function client(){
 
   const profilePill = `<button class="nf-profile-pill ${tab==='profile'?'on':''}" onclick="window.cTab='profile';draw()" title="${tr('Open Borrower Profile & Settings','ప్రొఫైల్ & సెట్టింగ్స్')}"><div style="width:26px;height:26px;border-radius:3px;background:#E50914;color:#FFFFFF;display:flex;align-items:center;justify-content:center;font-family:'Bebas Neue',sans-serif;font-size:15px">${esc(initialsOf(nm(m)))}</div><span>${esc(nm(m))}</span></button>`;
 
+  const demoPreviewBanner = (isDemoPreviewSession() || m.isDemoAccount || m.isReadOnlyDemo) ? `
+    <div class="nf-band" style="padding-bottom:0;margin-top:8px">
+      <div class="card" style="padding:12px 16px;border:1px solid var(--ok-border);border-left:4px solid var(--ok);background:rgba(70,211,105,0.08);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div>
+          <span class="chip ok" style="margin-right:6px">${tr('DEMO ACCOUNT OPEN · SANDBOX MODE','డెమో ఖాతా · శాండ్‌బాక్స్ మోడ్')}</span>
+          <b>${tr('All Client Portal Actions Permitted Visually','అన్ని క్లయింట్ ఆప్షన్లు పనిచేస్తాయి')}</b>
+          <span class="mute" style="font-size:12px"> — ${tr('Zero data is added to real Admin records; closing Demo in Admin clears everything.','అసలు అడ్మిన్ రికార్డులలో ఏవీ సేవ్ కావు; అడ్మిన్ డెమో క్లోజ్ చేసినప్పుడు అన్నీ క్లియర్ అవుతాయి.')}</span>
+        </div>
+        <button type="button" class="ghost" onclick="out()">${tr('Exit Demo','డెమో ముగించు')}</button>
+      </div>
+    </div>
+  ` : '';
+
   let body = '';
 
   if (tab === 'loan') {
@@ -11006,7 +11138,7 @@ function client(){
     tr('Borrower Portal','రుణగ్రహీత పోర్టల్'),
     `${profilePill}<button class="ghost" onclick="out()">${tr('Sign out','సైన్ అవుట్')}</button>`,
     topClientLinks
-  ) + mobClientNav + body;
+  ) + mobClientNav + demoPreviewBanner + body;
 }
 
 /* Printable Passbook Statement Modal */
@@ -12006,7 +12138,7 @@ const _uiExports = {
   setPNoteActionPreset, setPayStep, setRemFilter, setRemVillage, setSearchQ, shareDueSummary,
   shareR, showR, submitAdmin2faCode, submitAdminNoticeAck, submitApplicationForm, submitCreateFieldRequestAdmin, submitCustomerLoginOtp,
   submitDirectAdminNoticeAdmin, submitDpdpRequest, submitForgotPass, submitPendingFieldRequest, submitReplacementLinkRequest, submitResetTokenPassword, submitUrgencyLoan, switchCollectorView,
-  switchGatewayQrMode, switchPNoteTermMode, thm, toast, toggleA11y, toggleAdmin2faSetting, toggleAnnouncement,
+  switchGatewayQrMode, switchPNoteTermMode, thm, toast, toggleA11y, toggleAdmin2faSetting, toggleAdminDemoPortal, toggleAnnouncement,
   toggleBroadcastField, toggleBroadcastMember, toggleCustomField, toggleCustomerDeviceLock, toggleCustomerOtpSetting,
   toggleEpView, toggleFaq, togglePNoteSelectAndRedraw, toggleShowAllList, unblockDevice, unblockPhone,
   unlockAllDevices, unlockDevice, updateCalcValues, updateClientLoanPreview, updatePNoteLive,
