@@ -17,9 +17,9 @@
 })();
 try{
   if(localStorage.g_a11y==="large")document.documentElement.dataset.a11y="large";
-  if(localStorage.g_cache_ver!=="v33"){
+  if(localStorage.g_cache_ver!=="v34"){
     localStorage.removeItem("g_db");
     localStorage.removeItem("g_cache");
-    localStorage.g_cache_ver="v33";
+    localStorage.g_cache_ver="v34";
   }
 }catch(e){}

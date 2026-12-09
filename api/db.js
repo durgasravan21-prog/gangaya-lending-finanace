@@ -273,7 +273,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v33',
+      appVer: 'v34',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -452,7 +452,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v33',
+    appVer: 'v34',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -2662,6 +2662,21 @@ module.exports = async (req, res) => {
           }
           if (Array.isArray(payloadToSave.members)) {
             payloadToSave.members.forEach(m => { if (m && m.phone) m.blocked = Boolean(payloadToSave.blockedPhones[m.phone]); });
+          }
+          if (isAdminRole && Array.isArray(payloadToSave.customFields)) {
+            const validCfIds = new Set(payloadToSave.customFields.filter(Boolean).map((f) => f.id));
+            const pruneDeletedCustomKeys = (arr) => {
+              if (!Array.isArray(arr)) return;
+              arr.forEach((rec) => {
+                if (rec && rec.customData && typeof rec.customData === 'object') {
+                  for (const k of Object.keys(rec.customData)) {
+                    if (k.startsWith('fld_') && !validCfIds.has(k)) delete rec.customData[k];
+                  }
+                }
+              });
+            };
+            pruneDeletedCustomKeys(payloadToSave.members);
+            pruneDeletedCustomKeys(payloadToSave.applications);
           }
         }
         const saveRes = await saveDb(payloadToSave);

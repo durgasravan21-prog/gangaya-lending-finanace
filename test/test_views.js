@@ -255,10 +255,12 @@ vm.runInContext(`
   targetM.occupation = 'Student';
   targetM.aadhaarLast4 = '4236';
   targetM.address = 'jonnalagadda,guntur,ap';
+  targetM.customData = Object.assign({}, targetM.customData || {}, { fld_lybtrb06: '9398011913' });
   tab = 'mb';
   outHtml = staff();
 `, context);
 assert.ok(context.outHtml.includes('2006-09-09') && context.outHtml.includes('viewCustomerDetailsM'), 'Admin Members tab must show customer DOB and Details & KYC button');
+assert.ok(!context.outHtml.includes('fld_lybtrb06') && !context.outHtml.includes('9398011913'), 'Deleted custom field raw IDs (fld_*) must NOT render on Members cards');
 vm.runInContext(`editMM('2dumvpew');`, context);
 assert.ok(lastModalEl.innerHTML.includes('m_dob') && lastModalEl.innerHTML.includes('2006-09-09'), 'Edit Member modal must expose DOB field');
 vm.runInContext(`

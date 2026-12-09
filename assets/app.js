@@ -96,7 +96,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v33';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v34';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2394,7 +2394,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v33')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v34')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -2516,11 +2516,11 @@ function renderCustomDataTags(customData) {
   if (!customData || typeof customData !== 'object') return '';
   const all = getCustomFields(true);
   const map = new Map(all.map(f => [f.id, f]));
-  const items = Object.entries(customData).filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '');
+  const items = Object.entries(customData).filter(([k, v]) => map.has(k) && v !== undefined && v !== null && String(v).trim() !== '');
   if (!items.length) return '';
   return items.map(([k, v]) => {
     const f = map.get(k);
-    const lbl = f ? tr(f.label, f.te || f.label) : k;
+    const lbl = tr(f.label, f.te || f.label);
     return `<span class="chip" style="font-size:11px"><b>${esc(lbl)}:</b> ${esc(v)}</span>`;
   }).join(' ');
 }
@@ -2621,6 +2621,18 @@ function toggleCustomField(id) {
 function deleteCustomField(id) {
   if (!confirm(tr('Delete this custom field from forms?', 'ఈ కస్టమ్ ఫీల్డ్‌ను తొలగించాలా?'))) return;
   S.customFields = (S.customFields || []).filter(x => x && x.id !== id);
+  (Array.isArray(S.members) ? S.members : []).forEach(m => {
+    if (m && m.customData && typeof m.customData === 'object' && Object.prototype.hasOwnProperty.call(m.customData, id)) {
+      delete m.customData[id];
+      m.updatedAt = Date.now();
+    }
+  });
+  (Array.isArray(S.applications) ? S.applications : []).forEach(a => {
+    if (a && a.customData && typeof a.customData === 'object' && Object.prototype.hasOwnProperty.call(a.customData, id)) {
+      delete a.customData[id];
+      a.updatedAt = Date.now();
+    }
+  });
   save({ immediate: true });
   toast(tr('Custom field removed', 'ఫీల్డ్ తొలగించబడింది'));
   openCustomFieldsManager();
@@ -7564,7 +7576,7 @@ function loadAiAssistantModule(){
   if(_aiScriptLoading)return _aiScriptLoading;
   _aiScriptLoading=new Promise((resolve)=>{
     const sc=document.createElement('script');
-    sc.src='/assets/ai-assistant.js?v=33';
+    sc.src='/assets/ai-assistant.js?v=34';
     sc.defer=true;
     sc.onload=()=>resolve((typeof window!=='undefined'&&window.__GF_AI_ASSISTANT)||null);
     sc.onerror=()=>resolve(null);
