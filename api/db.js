@@ -273,7 +273,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v36',
+      appVer: 'v37',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -300,6 +300,7 @@ function sanitizeDbForResponse(db, opts) {
       pendingAdminNotices: [],
       fieldRequests: [],
       adminNotices: [],
+      ipRequests: [],
       applications: [],
       agentRuns: [],
       auditLogs: [],
@@ -388,6 +389,7 @@ function sanitizeDbForResponse(db, opts) {
       pendingAdminNotices: computePendingAdminNotices(db, custMember),
       fieldRequests: [],
       adminNotices: [],
+      ipRequests: [],
       applications: [],
       agentRuns: [],
       auditLogs: [],
@@ -452,7 +454,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v36',
+    appVer: 'v37',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -474,6 +476,7 @@ function sanitizeDbForResponse(db, opts) {
     customFields: Array.isArray(db.customFields) ? db.customFields : [],
     fieldRequests: isAdminOnly && Array.isArray(db.fieldRequests) ? db.fieldRequests : [],
     adminNotices: isAdminOnly && Array.isArray(db.adminNotices) ? db.adminNotices : [],
+    ipRequests: isAdminOnly && Array.isArray(db.ipRequests) ? db.ipRequests.filter((r) => r && r.status === 'pending') : [],
     applications: isAdminOnly ? dedupeApplications(Array.isArray(db.applications) ? db.applications : []) : [],
     agentRuns: isAdminOnly && Array.isArray(db.agentRuns) ? db.agentRuns : [],
     auditLogs: isAdminOnly && Array.isArray(db.auditLogs) ? db.auditLogs : [],
@@ -2635,6 +2638,7 @@ module.exports = async (req, res) => {
           if (Array.isArray(cloudDb.gatewaySubmissions)) payloadToSave.gatewaySubmissions = cloudDb.gatewaySubmissions;
           if (Array.isArray(cloudDb.fieldRequests)) payloadToSave.fieldRequests = cloudDb.fieldRequests;
           if (Array.isArray(cloudDb.adminNotices)) payloadToSave.adminNotices = cloudDb.adminNotices;
+          if (Array.isArray(cloudDb.ipRequests)) payloadToSave.ipRequests = cloudDb.ipRequests;
           if (cloudDb.lastPortalReplacementAt && typeof cloudDb.lastPortalReplacementAt === 'object') payloadToSave.lastPortalReplacementAt = cloudDb.lastPortalReplacementAt;
           if (cloudDb.sessionLastActive && typeof cloudDb.sessionLastActive === 'object') payloadToSave.sessionLastActive = cloudDb.sessionLastActive;
           if (cloudDb.pending2fa && typeof cloudDb.pending2fa === 'object') payloadToSave.pending2fa = cloudDb.pending2fa;

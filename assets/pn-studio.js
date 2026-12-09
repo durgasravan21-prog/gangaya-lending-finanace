@@ -72,6 +72,8 @@ function buildEmptyPNoteDraft() {
     startDate: dStr,
     repayMode: 'Cash / Collector / Official UPI',
     customClauses: '',
+    customTitle: '',
+    customMatter: '',
     place: '',
     docLang: 'bi',
     bName: '',
@@ -131,8 +133,15 @@ function getPNoteDraft() {
 }
 
 function openPNoteForMember(mid) {
+  const prevDraft = (typeof window !== 'undefined' && window.pnDraft) ? window.pnDraft : null;
+  const preserveNotice = Boolean(prevDraft && prevDraft.docType === 'notice');
   const m = mem(mid);
   const d = buildEmptyPNoteDraft();
+  if (preserveNotice) {
+    d.docType = 'notice';
+    d.customTitle = prevDraft.customTitle || '';
+    d.customMatter = prevDraft.customMatter || '';
+  }
   if (m) {
     const v = vil(m.vid);
     const k = (S.kyc && S.kyc[m.id]) ? S.kyc[m.id] : null;
@@ -162,7 +171,7 @@ function openPNoteForMember(mid) {
     }
   }
   window.pnDraft = d;
-  if (!isStaff()) U.role = 'a';
+  if (!isStaff()) return toast(tr('Staff login required', 'సిబ్బంది లాగిన్ అవసరం'));
   go('pn');
 }
 
@@ -181,6 +190,7 @@ function readPNoteFromDom() {
     penaltyType: 'pn_pen_type', penaltyVal: 'pn_pen_val', penaltyGrace: 'pn_pen_grace',
     penaltyTillDate: 'pn_pen_till', penaltyActionType: 'pn_pen_act_type', penaltyAction: 'pn_pen_action', penaltyNote: 'pn_pen_note',
     docType: 'pn_doc_type', agrBrand: 'pn_agr_brand', startDate: 'pn_start_date', repayMode: 'pn_repay_mode', customClauses: 'pn_custom_clauses',
+    customTitle: 'pn_custom_title', customMatter: 'pn_custom_matter',
     suretyMode: 'pn_sur_mode', sName: 'pn_sname', sRel: 'pn_srel', sPhone: 'pn_sphone', sAddr: 'pn_saddr', sAsset: 'pn_sasset',
     jurisdiction: 'pn_jurisdiction',
     w1Name: 'pn_w1_name', w1Rel: 'pn_w1_rel', w1Addr: 'pn_w1_addr', w1Phone: 'pn_w1_phone',
@@ -570,7 +580,96 @@ function buildManualAgreementBodyHtml(n, forPrint) {
     </div>`;
 }
 
+function buildManualNoticeryNoteBodyHtml(n, forPrint) {
+  const c = extractPNoteContext(n, forPrint);
+  const titleTxt = (n.customTitle || '').trim() || (c.dl === 'te' ? 'మాన్యువల్ నోటీసు / నోటరీ నోట్' : c.dl === 'bi' ? 'MANUAL NOTICERY NOTE / LEGAL NOTICE' : 'NOTICERY NOTE / LEGAL DEMAND NOTICE');
+  const rawMatter = String(n.customMatter || '').trim();
+  const matterParagraphs = rawMatter
+    ? rawMatter.split(/\r?\n/).map(line => line.trim() ? `<p style="margin:0 0 5px">${esc(line)}</p>` : '<div style="height:5px"></div>').join('')
+    : `<p style="margin:0;color:#666666;font-style:italic">[Enter your custom Noticery Note matter above — all Borrower, Lender, Surety &amp; Witness fields below remain synced]</p>`;
+
+  const showWitnessesCompact = (n.includeW1 !== false && ((n.w1Name || '').trim() || (n.w1Addr || '').trim() || (n.w1Phone || '').trim()))
+    || (n.includeW2 !== false && ((n.w2Name || '').trim() || (n.w2Addr || '').trim() || (n.w2Phone || '').trim()));
+
+  return `
+    <div class="nf-noticery-singlepage" style="color:#141414;background:#ffffff;${forPrint ? 'padding:0;' : 'border:1.5px solid #222222;border-radius:6px;padding:14px 16px;'}font-family:'Plus Jakarta Sans','Noto Sans Telugu',Georgia,serif;font-size:11px;line-height:1.4;break-inside:avoid;page-break-inside:avoid">
+      <div style="text-align:center;border-bottom:2px solid #141414;padding-bottom:6px;margin-bottom:8px">
+        <div style="font-size:16px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:#141414">${esc(titleTxt)}</div>
+        ${c.showTe ? `<div style="font-size:12px;font-weight:700;color:#333333;margin-top:1px">${c.dl === 'te' ? 'స్వయంగా వ్రాయబడిన అధికారిక నోటరీ / నోటీసు పత్రం' : 'మాన్యువల్ నోటీసు / నోటరీ పత్రం'}</div>` : ''}
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;background:#f5f5f5;border:1px solid #d4d4d4;border-radius:4px;padding:6px 10px;margin-bottom:8px;font-size:11px">
+        ${(n.mid && (n.noteNo || '').trim()) ? `<div><b>${c.lbl('Ref No','నం.')}:</b> ${esc(n.noteNo.trim())}</div>` : ''}
+        <div><b>${c.lbl('Place','స్థలం')}:</b> ${esc(c.placeDisp)}</div>
+        <div><b>${c.lbl('Date','తేదీ')}:</b> ${esc(c.dateDisp)}</div>
+        <div><b>${c.lbl('Jurisdiction','పరిధి')}:</b> ${esc(c.jurDisp)}</div>
+        ${c.amtNum > 0 ? `<div style="border:1.5px solid #141414;background:#ffffff;padding:2px 9px;font-size:12.5px;font-weight:800">${c.amtDisp}</div>` : ''}
+      </div>
+
+      <div style="display:grid;grid-template-columns:${forPrint ? '1fr 1fr' : 'repeat(auto-fit,minmax(min(100%,230px),1fr))'};gap:8px;margin-bottom:8px;font-size:10.8px">
+        <div style="border:1px solid #d4d4d4;border-radius:4px;padding:6px 9px;background:#fafafa">
+          <div style="font-size:9.5px;font-weight:800;text-transform:uppercase;color:#404040;border-bottom:1px solid #dddddd;padding-bottom:2px;margin-bottom:4px">${c.lbl('Executant / Borrower / Noticee','అప్పు తీసుకున్నవారు')}</div>
+          <div><b>${c.lbl('Name','పేరు')}:</b> ${esc(c.bName)} ${c.bAge}</div>
+          <div><b>${c.lbl('Relation','సంబంధం')}:</b> ${c.bRel}</div>
+          <div><b>${c.lbl('Address','చిరునామా')}:</b> ${esc(c.bAddr)}</div>
+          <div><b>${c.lbl('Mobile','మొబైల్')}:</b> ${esc(c.bPhone)}${c.bId ? ' · ' + c.bId : ''}</div>
+        </div>
+        <div style="border:1px solid #d4d4d4;border-radius:4px;padding:6px 9px;background:#fafafa">
+          <div style="font-size:9.5px;font-weight:800;text-transform:uppercase;color:#404040;border-bottom:1px solid #dddddd;padding-bottom:2px;margin-bottom:4px">${c.lbl('Payee / Lender / Sender','అప్పు ఇచ్చినవారు')}</div>
+          <div><b>${c.lbl('Name','పేరు')}:</b> ${esc(c.lName)}</div>
+          <div><b>${c.lbl('Relation','సంబంధం')}:</b> ${c.lRel}</div>
+          <div><b>${c.lbl('Address','చిరునామా')}:</b> ${esc(c.lAddr)}</div>
+          <div><b>${c.lbl('Mobile','మొబైల్')}:</b> ${esc(c.lPhone)}</div>
+        </div>
+      </div>
+
+      <div style="border:1px solid #141414;border-radius:4px;padding:8px 11px;margin-bottom:8px;background:#ffffff;font-size:11.5px;line-height:1.48;text-align:justify">
+        ${matterParagraphs}
+      </div>
+
+      ${(c.amtNum > 0 || n.penaltyTillDate || (n.penaltyType && n.penaltyType !== 'none') || c.hasSuretyData) ? `
+        <div style="border:1px solid #d4d4d4;border-radius:4px;padding:6px 9px;margin-bottom:8px;background:#fafafa;font-size:10.5px;line-height:1.45">
+          ${c.amtNum > 0 ? `<div><b>${c.lbl('Schedule / Value','వివరాలు')}:</b> ${c.amtDisp} (<i>${esc(c.amtWords)}</i>) · ${c.modeDisp}${n.termType === 'weekly' && n.repay ? ` · Total ${inr(Number(n.repay))} (${inr(Number(n.inst || 0))}/wk × ${esc(n.weeks || '20')} wks)` : ''}</div>` : ''}
+          ${(n.penaltyTillDate || (n.penaltyType && n.penaltyType !== 'none')) ? `<div style="margin-top:2px"><b>${c.lbl('Deadline / Penalty','గడువు / జరిమానా')}:</b> ${c.pTill ? c.pTill + ' · ' : ''}${c.pAct ? esc(c.pAct) : ''}${c.enPenClause ? ' · ' + c.enPenClause : ''}</div>` : ''}
+          ${c.hasSuretyData ? `<div style="margin-top:2px"><b>${c.lbl('Surety / Security','హామీ / పూచీకత్తు')}:</b> ${c.showSuretyPerson ? esc((n.sName || '').trim() || '-') + ((n.sPhone || '').trim() ? ' (' + esc(n.sPhone.trim()) + ')' : '') : ''}${c.showSuretyAsset && (n.sAsset || '').trim() ? ' · Asset: ' + esc(n.sAsset.trim()) : ''}</div>` : ''}
+        </div>
+      ` : ''}
+
+      ${showWitnessesCompact ? `
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;font-size:10px">
+          ${(n.includeW1 !== false) ? `<div style="border:1px solid #d4d4d4;border-radius:4px;padding:5px 8px;background:#fafafa"><b>1. ${c.lbl('Witness','సాక్షి')}:</b> ${esc((n.w1Name||'').trim()||'____________')} ${(n.w1Addr||'').trim()?'· '+esc(n.w1Addr.trim()):''} ${(n.w1Phone||'').trim()?'· '+esc(n.w1Phone.trim()):''}<div style="margin-top:14px;border-top:1px solid #141414;padding-top:2px;font-size:9px;text-align:right">${c.lbl('Sign','సంతకం')}</div></div>` : ''}
+          ${(n.includeW2 !== false) ? `<div style="border:1px solid #d4d4d4;border-radius:4px;padding:5px 8px;background:#fafafa"><b>2. ${c.lbl('Witness','సాక్షి')}:</b> ${esc((n.w2Name||'').trim()||'____________')} ${(n.w2Addr||'').trim()?'· '+esc(n.w2Addr.trim()):''} ${(n.w2Phone||'').trim()?'· '+esc(n.w2Phone.trim()):''}<div style="margin-top:14px;border-top:1px solid #141414;padding-top:2px;font-size:9px;text-align:right">${c.lbl('Sign','సంతకం')}</div></div>` : ''}
+        </div>
+      ` : ''}
+
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:10px;padding-top:8px;border-top:1.5px dashed #888888;break-inside:avoid;page-break-inside:avoid">
+        <div style="display:flex;gap:8px;align-items:flex-end;flex-shrink:0">
+          ${n.includeStamp !== false ? `
+            <div style="width:76px;height:58px;border:1.5px dashed #141414;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;font-size:8.5px;color:#333333;padding:2px">
+              <b>${c.dl === 'te' ? '₹1 రెవెన్యూ' : '₹1 STAMP'}</b>
+              <span style="font-size:7.5px;margin-top:2px">${c.lbl('Sign Across', 'క్రాస్ సంతకం')}</span>
+            </div>` : ''}
+          ${n.includeLti !== false ? `
+            <div style="width:76px;height:58px;border:1px solid #404040;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;text-align:center;font-size:8px;color:#333333;padding:3px">
+              <span>${c.lbl('Left Thumb (LTI)', 'ఎడమ బొటనవేలు')}</span>
+            </div>` : ''}
+        </div>
+        <div style="flex:1;min-width:0;text-align:center">
+          <div style="height:28px;border-bottom:1.5px solid #141414;margin-bottom:3px"></div>
+          <div style="font-size:10px;font-weight:800;color:#141414">${c.lbl('Payee / Lender Sign', 'అప్పు ఇచ్చినవారి సంతకం')}</div>
+          <div style="font-size:9px;color:#404040">${esc(c.lName)}</div>
+        </div>
+        <div style="flex:1;min-width:0;text-align:center">
+          <div style="height:28px;border-bottom:1.5px solid #141414;margin-bottom:3px"></div>
+          <div style="font-size:10px;font-weight:800;color:#141414">${c.lbl('Executant / Borrower Sign', 'అప్పు తీసుకున్నవారి సంతకం')}</div>
+          <div style="font-size:9px;color:#404040">${esc(c.bName)} · ${esc(c.dateDisp)}</div>
+        </div>
+      </div>
+    </div>`;
+}
+
 function buildPromissoryNoteBodyHtml(n, forPrint) {
+  if (n && n.docType === 'notice') return buildManualNoticeryNoteBodyHtml(n, forPrint);
   if (n && n.docType === 'agreement') return buildManualAgreementBodyHtml(n, forPrint);
   const c = extractPNoteContext(n, forPrint);
   return `
@@ -714,7 +813,7 @@ function renderPNoteActionBar(d) {
   const adm = U.role === 'a';
   if (adm) {
     return `
-      <button class="gold grow" onclick="savePNoteRecord(true)">${d.docType==='agreement' ? tr('Save & Print / Download Agreement PDF','సేవ్ చేసి అగ్రిమెంట్ PDF ప్రింట్ చేయండి') : tr('Save & Print / Download Neutral PDF','సేవ్ చేసి ప్రామిసరీ నోట్ PDF ప్రింట్ చేయండి')}</button>
+      <button class="gold grow" onclick="savePNoteRecord(true)">${d.docType==='notice' ? tr('Save & Print Single-Page PDF','సేవ్ చేసి సింగిల్-పేజీ PDF ప్రింట్') : d.docType==='agreement' ? tr('Save & Print / Download Agreement PDF','సేవ్ చేసి అగ్రిమెంట్ PDF ప్రింట్ చేయండి') : tr('Save & Print / Download Neutral PDF','సేవ్ చేసి ప్రామిసరీ నోట్ PDF ప్రింట్ చేయండి')}</button>
       <button class="ghost" onclick="savePNoteRecord(false)">${tr('Save Only','సేవ్ మాత్రమే')}</button>
       <button class="ghost" onclick="printPromissoryNoteDoc(readPNoteFromDom())">${tr('Print Preview Only','ప్రింట్ ప్రివ్యూ')}</button>
       ${(d.id && pNoteStatus(d) === 'pending_review') ? `<button class="gold" onclick="approvePNote('${d.id}', true)">${tr('Approve & Print ✓','ఆమోదించి ప్రింట్ ✓')}</button>` : ''}
@@ -723,7 +822,7 @@ function renderPNoteActionBar(d) {
   const unlocked = isPNoteApproved(d) && !d._dirty;
   if (unlocked) {
     return `
-      <button class="gold grow" onclick="printPromissoryNoteById('${d.id}')">${d.docType==='agreement' ? tr('Print / Download Approved Agreement PDF','ఆమోదించబడిన అగ్రిమెంట్ PDF ప్రింట్') : tr('Print / Download Approved Note PDF','ఆమోదించబడిన ప్రామిసరీ నోట్ PDF ప్రింట్')}</button>
+      <button class="gold grow" onclick="printPromissoryNoteById('${d.id}')">${d.docType==='notice' ? tr('Print Approved Single-Page Note','ఆమోదించిన సింగిల్-పేజీ PDF') : d.docType==='agreement' ? tr('Print / Download Approved Agreement PDF','ఆమోదించబడిన అగ్రిమెంట్ PDF ప్రింట్') : tr('Print / Download Approved Note PDF','ఆమోదించబడిన ప్రామిసరీ నోట్ PDF ప్రింట్')}</button>
       <button class="ghost" onclick="duplicateSavedPNote('${d.id}')">${tr('Duplicate','కాపీ చేయి')}</button>
       <button class="ghost" onclick="savePNoteRecord(false)">${tr('Edit & Resubmit to Admin','మార్చి అడ్మిన్‌కు మళ్లీ పంపు')}</button>
     `;
@@ -797,17 +896,18 @@ function printPromissoryNoteDoc(note) {
     return toast(tr('Print is locked until Admin approves this form.', 'అడ్మిన్ ఆమోదించే వరకు ప్రింట్ లాక్ చేయబడింది.'));
   }
   const cleanTag = String(note.bName || note.noteNo || 'Document').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32);
+  const isNotice = note.docType === 'notice';
   const isAgr = note.docType === 'agreement';
   const isFirmAgr = Boolean(isAgr && note.agrBrand === 'firm');
-  const docTitle = (isAgr ? 'Loan_Agreement_' : 'Promissory_Note_') + cleanTag;
-  const signOpt = note.signPerPage !== false ? {
+  const docTitle = (isNotice ? 'Noticery_Note_' : isAgr ? 'Loan_Agreement_' : 'Promissory_Note_') + cleanTag;
+  const signOpt = (!isNotice && note.signPerPage !== false) ? {
     signerName: (note.bName || '').trim() || '________________________',
     dateStr: note.date || ist(),
     lang: note.docLang || 'bi',
     includeLti: note.includeLti !== false,
     refText: (note.mid && (note.noteNo || '').trim()) ? ('Ref: ' + note.noteNo.trim()) : ''
   } : null;
-  printIsolatedDoc(docTitle, buildPromissoryNoteBodyHtml(note, true), { neutral: !isFirmAgr, signPerPage: signOpt });
+  printIsolatedDoc(docTitle, buildPromissoryNoteBodyHtml(note, true), { neutral: !isFirmAgr, singlePage: isNotice, signPerPage: signOpt });
 }
 
 function savePNoteRecord(alsoPrint) {
@@ -818,7 +918,12 @@ function savePNoteRecord(alsoPrint) {
     if (errEl) errEl.textContent = tr('Enter Borrower / Executant full name', 'అప్పు తీసుకున్నవారి పూర్తి పేరు నమోదు చేయండి');
     return;
   }
-  if (!(Number(d.amt) > 0)) {
+  if (d.docType === 'notice') {
+    if (!(d.customMatter || '').trim()) {
+      if (errEl) errEl.textContent = tr('Enter customized notice / noticery matter in the Matter box', 'దయచేసి కస్టమ్ నోటీసు / నోటరీ మ్యాటర్ వ్రాయండి');
+      return;
+    }
+  } else if (!(Number(d.amt) > 0)) {
     if (errEl) errEl.textContent = tr('Enter a valid Principal amount above 0', '0 కంటే ఎక్కువ అసలు మొత్తం నమోదు చేయండి');
     return;
   }
@@ -871,7 +976,7 @@ function savePNoteRecord(alsoPrint) {
     toast(tr('Saved & sent to Admin for review! Print unlocks once approved.', 'సేవ్ అయి అడ్మిన్ పరిశీలనకు పంపబడింది! ఆమోదం తర్వాత ప్రింట్ అన్‌లాక్ అవుతుంది.'));
   } else {
     save();
-    toast(savedItem.docType === 'agreement' ? tr('Manual Agreement saved', 'మాన్యువల్ ఒప్పందం భద్రపరచబడింది') : tr('Promissory Note saved', 'ప్రామిసరీ నోట్ భద్రపరచబడింది'));
+    toast(savedItem.docType === 'notice' ? tr('Manual Noticery Note saved', 'మాన్యువల్ నోటరీ నోట్ భద్రపరచబడింది') : savedItem.docType === 'agreement' ? tr('Manual Agreement saved', 'మాన్యువల్ ఒప్పందం భద్రపరచబడింది') : tr('Promissory Note saved', 'ప్రామిసరీ నోట్ భద్రపరచబడింది'));
   }
   draw();
   if (adm && alsoPrint) printPromissoryNoteDoc(savedItem);
@@ -903,6 +1008,35 @@ function resetPNoteForm() {
   draw();
 }
 
+function openCustomNoticeryForm() {
+  const d = buildEmptyPNoteDraft();
+  d.docType = 'notice';
+  d.signPerPage = false;
+  window.pnDraft = d;
+  draw();
+}
+
+function fillNoticerySample(kind) {
+  const d = readPNoteFromDom();
+  markPNoteDirtyIfCollector(d);
+  d.docType = 'notice';
+  const bName = (d.bName || '').trim() || 'Borrower';
+  const lName = (d.lName || '').trim() || 'Lender';
+  const amtTxt = Number(d.amt) > 0 ? inr(Number(d.amt)) : 'the outstanding principal and agreed interest';
+  if (kind === 'clear') {
+    d.customTitle = '';
+    d.customMatter = '';
+  } else if (kind === 'surety') {
+    d.customTitle = 'FINAL NOTICE & SURETY RECOVERY MEMORANDUM';
+    d.customMatter = `Notice is hereby given to ${bName} and Surety/Guarantor that despite repeated reminders, ${amtTxt} remains unpaid.\nYou are hereby called upon to settle the full due amount to ${lName} within 7 days from receipt of this notice, failing which the pledged surety/security and legal recovery remedies shall be enforced at your cost and consequences.`;
+  } else {
+    d.customTitle = 'NOTICERY DEMAND NOTICE';
+    d.customMatter = `To ${bName},\nTake formal notice that you borrowed ${amtTxt} from ${lName} at ${d.place || 'the village'} on ${d.date || ist()}.\nYou are requested to clear the pending amount immediately on demand or within 7 days of this notice, failing which appropriate civil and legal recovery action will be initiated without further reference.`;
+  }
+  window.pnDraft = d;
+  draw();
+}
+
 function vPn() {
   const d = getPNoteDraft();
   const adm = U.role === 'a';
@@ -911,7 +1045,7 @@ function vPn() {
   const allSaved = (S.pnotes || []).slice().reverse();
   const pendingReviewList = allSaved.filter(n => pNoteStatus(n) === 'pending_review');
   const statusFiltered = hs === 'all' ? allSaved : allSaved.filter(n => pNoteStatus(n) === hs);
-  const saved = hq ? statusFiltered.filter(n => ((n.bName||'')+(n.lName||'')+(n.place||'')+(n.amt||'')+(n.penaltyAction||'')).toLowerCase().includes(hq)) : statusFiltered;
+  const saved = hq ? statusFiltered.filter(n => ((n.bName||'')+(n.lName||'')+(n.place||'')+(n.amt||'')+(n.penaltyAction||'')+(n.customTitle||'')+(n.customMatter||'')).toLowerCase().includes(hq)) : statusFiltered;
   const ms = active();
   const amtWords = Number(d.amt) > 0 ? (d.docLang === 'te' ? numberToTeluguWords(d.amt) : numberToIndianWords(d.amt)) : tr('Enter amount to convert into words', 'మొత్తం నమోదు చేస్తే అక్షరాలలో కనిపిస్తుంది');
 
@@ -928,7 +1062,7 @@ function vPn() {
         <div class="item" style="background:var(--card);border:1px solid var(--line);border-radius:6px;padding:12px;margin-bottom:8px;flex-wrap:wrap;gap:10px">
           <div>
             <b>${esc(n.bName)}</b> <span class="mute">· ${inr(n.amt)} · ${esc(n.date || '')}</span>
-            <span class="chip ${n.docType==='agreement'?'ok':''}" style="font-size:10px;margin-left:4px">${n.docType==='agreement'?tr('Agreement','ఒప్పందం'):tr('Promissory Note','ప్రామిసరీ నోట్')}</span>
+            <span class="chip ${n.docType==='agreement'?'ok':n.docType==='notice'?'warn':''}" style="font-size:10px;margin-left:4px">${n.docType==='notice'?tr('Noticery Note (1-Page)','నోటరీ నోట్ (1-పేజీ)'):n.docType==='agreement'?tr('Agreement','ఒప్పందం'):tr('Promissory Note','ప్రామిసరీ నోట్')}</span>
             <div class="mute" style="font-size:12px;margin-top:2px">${esc(n.place || '-')} · ${tr('Submitted','సమర్పణ')}: ${n.submittedAt ? timeAgo(n.submittedAt) : (n.ts ? timeAgo(n.ts) : '-')}</div>
           </div>
           <div class="row">
@@ -948,10 +1082,11 @@ function vPn() {
     <div class="card" style="border-top:4px solid var(--brass)">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
         <div>
-          <h3 style="margin:0">${d.docType==='agreement' ? tr('Manual Loan Agreement Preparation (Full Specified Terms)','పూర్తి వివరాలతో మాన్యువల్ రుణ ఒప్పంద పత్రం తయారీ') : tr('Promissory Note Preparation (Neutral Legal Form)','ప్రామిసరీ నోట్ తయారీ (న్యూట్రల్ లీగల్ ఫారం)')}</h3>
-          <p class="mute" style="margin:4px 0 0;font-size:13px">${d.docType==='agreement' ? tr('Create a comprehensive Loan & Surety Agreement with all specified terms, neutral or Gangaya-branded, optionally synced to the borrower app.','అన్ని షరతులతో పూర్తి రుణ ఒప్పందాన్ని (సంస్థ పేరు లేకుండా లేదా గంగయ్య హెడర్‌తో) తయారు చేయండి.') : tr('Prepares a clean standalone Promissory Note for borrowed money with zero firm/business name on the PDF.','ఎలాంటి సంస్థ పేరు లేకుండా నేరుగా అప్పు పత్రం / ప్రామిసరీ నోట్ PDF తయారు చేయండి.')}</p>
+          <h3 style="margin:0">${d.docType==='notice' ? tr('Manual Noticery Note Preparation (Custom Matter · Single Page)','మాన్యువల్ నోటీసు / నోటరీ నోట్ తయారీ (కస్టమ్ మ్యాటర్ · సింగిల్ పేజీ)') : d.docType==='agreement' ? tr('Manual Loan Agreement Preparation (Full Specified Terms)','పూర్తి వివరాలతో మాన్యువల్ రుణ ఒప్పంద పత్రం తయారీ') : tr('Promissory Note Preparation (Neutral Legal Form)','ప్రామిసరీ నోట్ తయారీ (న్యూట్రల్ లీగల్ ఫారం)')}</h3>
+          <p class="mute" style="margin:4px 0 0;font-size:13px">${d.docType==='notice' ? tr('Customize the heading and notice matter yourself while keeping all Borrower, Lender, Surety & Witness fields intact. Prints strictly on 1 single A4 page.','మిగిలిన రుణగ్రహీత, దాత, హామీ & సాక్షి వివరాలు అలాగే ఉంచి మీకు కావలసిన మ్యాటర్‌ను మీరే స్వయంగా వ్రాయండి. కేవలం 1 పేజీలో PDF ప్రింట్ అవుతుంది.') : d.docType==='agreement' ? tr('Create a comprehensive Loan & Surety Agreement with all specified terms, neutral or Gangaya-branded, optionally synced to the borrower app.','అన్ని షరతులతో పూర్తి రుణ ఒప్పందాన్ని (సంస్థ పేరు లేకుండా లేదా గంగయ్య హెడర్‌తో) తయారు చేయండి.') : tr('Prepares a clean standalone Promissory Note for borrowed money with zero firm/business name on the PDF.','ఎలాంటి సంస్థ పేరు లేకుండా నేరుగా అప్పు పత్రం / ప్రామిసరీ నోట్ PDF తయారు చేయండి.')}</p>
         </div>
-        <div class="row">
+        <div class="row" style="gap:6px">
+          <button class="gold" style="padding:7px 12px;font-size:12px" onclick="openCustomNoticeryForm()">+ ${tr('Manual Noticery Note (1-Page)','+ కస్టమ్ నోటరీ నోట్ (1-పేజీ)')}</button>
           <button class="ghost" onclick="resetPNoteForm()">${tr('+ New Blank Form','+ కొత్త ఫారం')}</button>
         </div>
       </div>
@@ -962,6 +1097,7 @@ function vPn() {
           <label for="pn_doc_type">${tr('Document Type','పత్రం రకం')}</label>
           <select id="pn_doc_type" onchange="togglePNoteSelectAndRedraw('docType', this.value)">
             <option value="pnote" ${(d.docType||'pnote')==='pnote'?'selected':''}>${tr('Demand Promissory Note','ప్రామిసరీ నోట్')}</option>
+            <option value="notice" ${d.docType==='notice'?'selected':''}>${tr('Manual Noticery Note (Custom Matter · 1-Page)','మాన్యువల్ నోటరీ నోట్ (కస్టమ్ మ్యాటర్ · 1-పేజీ)')}</option>
             <option value="agreement" ${d.docType==='agreement'?'selected':''}>${tr('Full Manual Loan Agreement','పూర్తి మాన్యువల్ రుణ ఒప్పందం')}</option>
           </select>
         </div>
@@ -1002,6 +1138,32 @@ function vPn() {
           <input id="pn_place" data-live="1" value="${esc(d.place)}" placeholder="e.g. Guntur" oninput="updatePNoteLive()">
         </div>
       </div>
+
+      ${d.docType === 'notice' ? `
+        <div class="nf-pn-card" style="margin-bottom:16px;border-left:4px solid var(--brass);background:rgba(229,9,20,0.05)">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+            <div>
+              <h4 style="margin:0">${tr('Manual Noticery Note Matter Preparation (100% Custom Matter · Single A4 Page)','మాన్యువల్ నోటరీ నోట్ / నోటీసు మ్యాటర్ తయారీ (100% కస్టమ్ మ్యాటర్ · ఒకే పేజీ PDF)')}</h4>
+              <div class="mute" style="font-size:12px;margin-top:2px">${tr('Write your exact notice heading & body paragraphs below. All Borrower, Lender, Principal, Surety, Witness, Revenue Stamp & LTI fields stay intact and auto-fit cleanly onto 1 single A4 page.','క్రింద మీ నోటీసు శీర్షిక & పూర్తి మ్యాటర్ మీరే వ్రాయండి. మిగిలిన అన్ని ఫీల్డ్స్ అలాగే ఉండి 1 సింగిల్ A4 పేజీలో ప్రింట్ అవుతుంది.')}</div>
+            </div>
+            <div class="row" style="gap:6px">
+              <button type="button" class="ghost" style="padding:5px 9px;font-size:11.5px" onclick="fillNoticerySample('demand')">${tr('Demand Sample','డిమాండ్ నమూనా')}</button>
+              <button type="button" class="ghost" style="padding:5px 9px;font-size:11.5px" onclick="fillNoticerySample('surety')">${tr('Surety Notice Sample','హామీ నోటీసు నమూనా')}</button>
+              <button type="button" class="ghost" style="padding:5px 9px;font-size:11.5px" onclick="fillNoticerySample('clear')">${tr('Clear Matter','క్లియర్')}</button>
+            </div>
+          </div>
+          <div class="nf-pn-stack">
+            <div class="nf-pn-field">
+              <label for="pn_custom_title">${tr('Note / Notice Heading (Optional)','నోటీసు / పత్రం శీర్షిక (ఐచ్ఛికం)')}</label>
+              <input id="pn_custom_title" data-live="1" value="${esc(d.customTitle || '')}" placeholder="${tr('e.g. LEGAL DEMAND NOTICE / NOTICERY NOTE','ఉదా: డిమాండ్ నోటీసు / నోటరీ నోట్')}" oninput="updatePNoteLive()">
+            </div>
+            <div class="nf-pn-field">
+              <label for="pn_custom_matter">${tr('Customized Matter / Main Text * (English or Telugu)','కస్టమైజ్డ్ మ్యాటర్ / ప్రధాన విషయం * (English లేదా తెలుగు)')}</label>
+              <textarea id="pn_custom_matter" data-live="1" rows="6" style="width:100%;line-height:1.5" placeholder="${tr('Type or paste your complete customized legal / noticery matter here...\nLine breaks and paragraphs appear directly inside the single-page PDF.','మీరు వ్రాయాలనుకున్న పూర్తి నోటరీ / నోటీసు మ్యాటర్ ఇక్కడ వ్రాయండి... అన్ని పేరాలు ఒకే A4 పేజీలో ప్రింట్ అవుతాయి.')}" oninput="updatePNoteLive()">${esc(d.customMatter || '')}</textarea>
+            </div>
+          </div>
+        </div>
+      ` : ''}
 
       <div class="nf-pn-2col">
         <!-- Borrower / Executant -->
@@ -1350,7 +1512,7 @@ function vPn() {
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
         <h3 style="margin:0">${tr('Live Document Preview','లైవ్ పత్రం ప్రివ్యూ')}</h3>
-        <span class="chip ${(d.docType==='agreement' && d.agrBrand==='firm')?'':'ok'}">${!canPrintPNote(d) ? tr('Draft Preview · Print Unlocks After Admin Approval','ప్రివ్యూ · అడ్మిన్ ఆమోదం తర్వాత ప్రింట్ అన్‌లాక్') : ((d.docType==='agreement' && d.agrBrand==='firm') ? tr('Official Gangaya Header · Ready for A4 Print','గంగయ్య హెడర్‌తో') : tr('Zero Firm Branding · Ready for A4 Print','సంస్థ పేరు లేని స్వచ్ఛమైన పత్రం'))}</span>
+        <span class="chip ${(d.docType==='agreement' && d.agrBrand==='firm')?'':'ok'}">${!canPrintPNote(d) ? tr('Draft Preview · Print Unlocks After Admin Approval','ప్రివ్యూ · అడ్మిన్ ఆమోదం తర్వాత ప్రింట్ అన్‌లాక్') : d.docType==='notice' ? tr('Single A4 Page · Custom Noticery Format','కేవలం 1 A4 పేజీ · కస్టమ్ నోటరీ ఫార్మాట్') : ((d.docType==='agreement' && d.agrBrand==='firm') ? tr('Official Gangaya Header · Ready for A4 Print','గంగయ్య హెడర్‌తో') : tr('Zero Firm Branding · Ready for A4 Print','సంస్థ పేరు లేని స్వచ్ఛమైన పత్రం'))}</span>
       </div>
       <div id="pn_preview_box" style="overflow-x:auto">${buildPromissoryNoteBodyHtml(d, false)}</div>
     </div>
@@ -1377,9 +1539,9 @@ function vPn() {
         return `
         <div class="item">
           <div>
-            <b>${esc(n.bName)}</b> <span class="mute">· ${inr(n.amt)} · ${esc(n.date || '')}</span>
+            <b>${esc(n.bName)}</b> <span class="mute">${Number(n.amt)>0 ? '· ' + inr(n.amt) : ''} · ${esc(n.date || '')}</span>
             ${pNoteStatusChip(n)}
-            <span class="chip ${n.docType==='agreement'?'ok':''}" style="font-size:10px;margin-left:4px">${n.docType==='agreement'?tr('Agreement','ఒప్పందం'):tr('Promissory Note','ప్రామిసరీ నోట్')}</span>
+            <span class="chip ${n.docType==='agreement'?'ok':n.docType==='notice'?'warn':''}" style="font-size:10px;margin-left:4px">${n.docType==='notice'?tr('Noticery Note (1-Page)','నోటరీ నోట్ (1-పేజీ)'):n.docType==='agreement'?tr('Agreement','ఒప్పందం'):tr('Promissory Note','ప్రామిసరీ నోట్')}</span>
             ${(n.docType==='agreement' && n.agrBrand==='firm') ? `<span class="chip warn" style="font-size:10px;margin-left:4px">Gangaya</span>` : ''}
             ${(n.docType==='agreement' && n.mid && n.syncToMember && stOk) ? `<span class="chip ok" style="font-size:10px;margin-left:4px">${tr('Synced ✓','లింక్ ✓')}</span>` : (n.docType==='agreement' && n.mid && n.syncToMember) ? `<span class="chip warn" style="font-size:10px;margin-left:4px">${tr('Sync On Approval','ఆమోదం తర్వాత లింక్')}</span>` : ''}
             <span class="chip" style="font-size:10px;margin-left:4px">${n.docLang==='te'?'Telugu':n.docLang==='en'?'English':'EN+TE'}</span>
@@ -1430,6 +1592,8 @@ function vPn() {
       loadSavedPNote,
       deleteSavedPNote,
       resetPNoteForm,
+      openCustomNoticeryForm,
+      fillNoticerySample,
       vPn
     };
   };

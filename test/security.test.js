@@ -762,6 +762,29 @@ async function run() {
   const sessBadIp = getStaffSession({ headers: { 'x-staff-token': ipTok, 'x-forwarded-for': '8.8.8.8' } }, null, { revokedNonces: [], settings: { adminIpLock: true, allowedAdminIps: ['47.15.155.46'] } });
   assert.strictEqual(sessBadIp.ok, false, 'Admin session token used from unallowed/changed IP must be rejected');
 
+  // Verify unauthorized IP request records pending db.ipRequests & Admin can view + accept/reject on dashboard via /api/admin-gate
+  const beforeIpRes = createMockRes();
+  await adminGate({ method: 'POST', headers: { 'x-forwarded-for': '203.0.113.77' }, body: { action: 'request_ip_email' } }, beforeIpRes);
+  assert.strictEqual(beforeIpRes.statusCode, 200);
+  assert.strictEqual(beforeIpRes.body.recorded, true, 'request_ip_email must record pending request in db.ipRequests');
+
+  const { loadDb: loadLiveDbForIp } = require('../lib/store');
+  const dbWithReq = await loadLiveDbForIp({ fresh: true });
+  const allowedIpForAdmin = (dbWithReq.settings && Array.isArray(dbWithReq.settings.allowedAdminIps) && dbWithReq.settings.allowedAdminIps[0]) || '47.15.155.46';
+  const admIpSessTok = signActionToken({ act: 'staff_session', role: 'a', ip: allowedIpForAdmin }, 60000);
+
+  const listIpReqRes = createMockRes();
+  await adminGate({ method: 'GET', headers: { 'x-forwarded-for': allowedIpForAdmin, 'x-staff-token': admIpSessTok } }, listIpReqRes);
+  assert.strictEqual(listIpReqRes.statusCode, 200);
+  const matchingPending = (listIpReqRes.body.pendingIpRequests || []).find((r) => r && r.ip === '203.0.113.77');
+  assert.ok(matchingPending, 'Admin GET /api/admin-gate must return pending IP requests for dashboard');
+
+  // Reject test request so we don't leave test IP in live allowlist!
+  const rejIpReqRes = createMockRes();
+  await adminGate({ method: 'POST', headers: { 'x-forwarded-for': allowedIpForAdmin, 'x-staff-token': admIpSessTok }, body: { action: 'reject_ip_request', requestId: matchingPending.id, ip: '203.0.113.77' } }, rejIpReqRes);
+  assert.strictEqual(rejIpReqRes.statusCode, 200);
+  assert.strictEqual((rejIpReqRes.body.pendingIpRequests || []).some((r) => r && r.id === matchingPending.id), false, 'Rejected IP request must disappear from pendingIpRequests');
+
   // Verify Core Web Vitals RUM beacon endpoint on /api/health?rum=1
   const healthApi = require('../api/health');
   res = createMockRes();

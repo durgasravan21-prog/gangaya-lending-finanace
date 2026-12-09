@@ -667,6 +667,15 @@ function executeAction(data, db, reason) {
     if (!db.settings.allowedAdminIps.includes(newIp)) {
       db.settings.allowedAdminIps.push(newIp);
     }
+    if (Array.isArray(db.ipRequests)) {
+      db.ipRequests.forEach((r) => {
+        if (r && r.status === 'pending' && String(r.ip || '').trim() === newIp) {
+          r.status = 'approved';
+          r.resolvedAt = Date.now();
+          r.resolvedBy = 'email_link';
+        }
+      });
+    }
     return { done: `IP ${newIp} is now authorized! Re-open ${BASE_URL}/admin on your phone to sign into Admin.` };
   }
 

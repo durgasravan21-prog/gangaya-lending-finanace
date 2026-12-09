@@ -70,6 +70,9 @@ module.exports = async (req, res) => {
         clearHttpOnlySessionCookie(res, 'gf_staff_sess', req);
       }
       const revealIps = allowed && sess.ok && sess.role === 'a';
+      const pendingIpRequests = revealIps && Array.isArray(db.ipRequests)
+        ? db.ipRequests.filter((r) => r && r.status === 'pending').sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0))
+        : undefined;
       return res.status(200).json({
         ok: true,
         ip: callerIp || '127.0.0.1',
@@ -79,7 +82,8 @@ module.exports = async (req, res) => {
         hasDedicatedCollectorKey: Boolean((db.settings && db.settings.collectorPassHash) || COLLECTOR_PASS_HASH),
         admin2faEnabled: Boolean(db.settings && db.settings.admin2faEnabled),
         customerOtpEnabled: !(db.settings && db.settings.customerOtpEnabled === false),
-        allowedIps: revealIps ? (db.settings.allowedAdminIps || []) : undefined
+        allowedIps: revealIps ? (db.settings.allowedAdminIps || []) : undefined,
+        pendingIpRequests
       });
     }
 
@@ -114,22 +118,49 @@ module.exports = async (req, res) => {
         return res.status(200).json({ ok: true, loggedOut: true });
       }
 
-      if (act === 'request_ip_email') {
+      if (act === 'request_ip_email' || act === 'request_ip_access') {
         const rl = await checkRateLimitAsync(`ip_email:${callerIp || 'local'}`, 5, 10 * 60 * 1000);
         if (!rl.allowed) {
           res.setHeader('Retry-After', String(rl.retryAfterSec));
           return res.status(429).json({ ok: false, error: `Too many approval requests. Try again in ${rl.retryAfterSec}s.` });
         }
         const meta = reqMeta(req);
+        const reqIp = normalizeIp(callerIp || 'unknown') || 'unknown';
+        const nowTs = Date.now();
+        db.ipRequests = Array.isArray(db.ipRequests) ? db.ipRequests : [];
+        let existingReq = db.ipRequests.find((r) => r && r.status === 'pending' && normalizeIp(r.ip) === reqIp);
+        if (existingReq) {
+          existingReq.ts = nowTs;
+          existingReq.ua = meta.uaRaw || existingReq.ua || '';
+          existingReq.city = meta.city || existingReq.city || '';
+          existingReq.region = meta.region || existingReq.region || '';
+          existingReq.country = meta.country || existingReq.country || '';
+          existingReq.requestCount = Number(existingReq.requestCount || 1) + 1;
+        } else {
+          existingReq = {
+            id: 'ipr_' + crypto.randomBytes(6).toString('hex'),
+            ip: reqIp,
+            status: 'pending',
+            ua: meta.uaRaw || '',
+            city: meta.city || '',
+            region: meta.region || '',
+            country: meta.country || '',
+            ts: nowTs,
+            requestCount: 1
+          };
+          db.ipRequests.unshift(existingReq);
+        }
+        db.ipRequests = db.ipRequests.slice(0, 60);
+        appendAuditLog(db, { actor: 'public', ip: reqIp, action: 'ip_access_requested', details: `Pending Admin approval for IP ${reqIp}` });
         const sent = await notifyAdminEvent('ip_authorize_request', {
-          ip: callerIp || 'unknown',
+          ip: reqIp,
           ua: meta.uaRaw,
           city: meta.city,
           region: meta.region,
           country: meta.country
         }, db, { force: true });
         await saveDb(db);
-        return res.status(200).json(Object.assign({ ok: Boolean(sent.ok), ip: callerIp }, sent));
+        return res.status(200).json(Object.assign({ ok: true, ip: reqIp, ipRequestId: existingReq.id, recorded: true }, sent));
       }
 
       if (act === 'verify_passkey') {
@@ -375,11 +406,63 @@ module.exports = async (req, res) => {
         if (!target || target.length < 3 || !/^[a-fA-F0-9:.]+$/.test(target)) {
           return res.status(400).json({ ok: false, error: 'Enter a valid IPv4 or IPv6 address' });
         }
+        let dirty = false;
         if (!db.settings.allowedAdminIps.includes(target)) {
           db.settings.allowedAdminIps.push(target);
-          await saveDb(db);
+          dirty = true;
         }
-        return res.status(200).json({ ok: true, ip: callerIp, allowedIps: db.settings.allowedAdminIps, lockEnabled: db.settings.adminIpLock !== false });
+        if (Array.isArray(db.ipRequests)) {
+          db.ipRequests.forEach((r) => {
+            if (r && r.status === 'pending' && normalizeIp(r.ip) === target) {
+              r.status = 'approved';
+              r.resolvedAt = Date.now();
+              r.resolvedBy = 'admin_manual_add';
+              dirty = true;
+            }
+          });
+        }
+        if (dirty) await saveDb(db);
+        const pendingIpRequests = Array.isArray(db.ipRequests) ? db.ipRequests.filter((r) => r && r.status === 'pending') : [];
+        return res.status(200).json({ ok: true, ip: callerIp, allowedIps: db.settings.allowedAdminIps, pendingIpRequests, lockEnabled: db.settings.adminIpLock !== false });
+      }
+
+      if (act === 'approve_ip_request' || act === 'reject_ip_request') {
+        const reqId = String(body.requestId || '').trim();
+        const targetIp = normalizeIp(body.ip || '');
+        db.ipRequests = Array.isArray(db.ipRequests) ? db.ipRequests : [];
+        const matched = db.ipRequests.filter((r) => r && r.status === 'pending' && ((reqId && r.id === reqId) || (targetIp && normalizeIp(r.ip) === targetIp)));
+        const resolvedIp = targetIp || (matched[0] ? normalizeIp(matched[0].ip) : '');
+        if (!matched.length && !resolvedIp) {
+          return res.status(404).json({ ok: false, error: 'Pending IP request not found' });
+        }
+        const isApprove = act === 'approve_ip_request';
+        if (isApprove) {
+          if (!resolvedIp || resolvedIp.length < 3 || !/^[a-fA-F0-9:.]+$/.test(resolvedIp)) {
+            return res.status(400).json({ ok: false, error: 'Invalid requested IP address' });
+          }
+          if (!db.settings.allowedAdminIps.includes(resolvedIp)) {
+            db.settings.allowedAdminIps.push(resolvedIp);
+          }
+        }
+        const nowTs = Date.now();
+        db.ipRequests.forEach((r) => {
+          if (!r || r.status !== 'pending') return;
+          if ((reqId && r.id === reqId) || (resolvedIp && normalizeIp(r.ip) === resolvedIp)) {
+            r.status = isApprove ? 'approved' : 'rejected';
+            r.resolvedAt = nowTs;
+            r.resolvedBy = 'admin_dashboard';
+          }
+        });
+        appendAuditLog(db, {
+          actor: 'admin',
+          ip: callerIp,
+          action: isApprove ? 'ip_request_approved' : 'ip_request_rejected',
+          targetId: reqId || resolvedIp,
+          details: `${isApprove ? 'Approved' : 'Rejected'} IP ${resolvedIp}`
+        });
+        await saveDb(db);
+        const pendingIpRequests = db.ipRequests.filter((r) => r && r.status === 'pending');
+        return res.status(200).json({ ok: true, ip: callerIp, allowedIps: db.settings.allowedAdminIps, pendingIpRequests, lockEnabled: db.settings.adminIpLock !== false });
       }
 
       if (act === 'remove_ip') {

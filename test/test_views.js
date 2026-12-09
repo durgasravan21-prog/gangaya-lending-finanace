@@ -594,4 +594,44 @@ assert.strictEqual(context.outHtml.includes('Not Signed'), false, 'Verified KYC 
 assert.ok(context.outHtml.includes('Uploaded ✓') && context.outHtml.includes('Signed ✓'), 'KYC cards must show Uploaded ✓ and Signed ✓ while media loads');
 
 console.log('[PASS] v36 PDF prints, light theme CSS overrides & KYC media display verified.');
+
+// Verify v37 Manual Noticery Note (custom matter + remaining fields + strictly single page print), Dashboard IP Request Banner & Disabled Frontend Debugging
+assert.strictEqual(pnStudioCode.includes("U.role = 'a'"), false, 'pn-studio.js must NEVER escalate U.role on frontend');
+assert.ok(code.includes('const _debugAllowed = _isTestMode;') && code.includes("'__GF_DEBUG'"), 'app.js must strictly disable frontend debug mode in real browser sessions');
+assert.ok(code.includes('syncGateFromServerResponse') && code.includes('getServerStaffRole'), 'app.js must strictly check server response gate state');
+
+vm.runInContext(`
+  U = { role: 'a', owner: true, phone: '9000000000' };
+  S.ipRequests = [{ id: 'ipr_dash_1', ip: '203.0.113.88', status: 'pending', city: 'Vijayawada', ts: Date.now() }];
+  window.adminIpGate = { ip: '117.251.86.156', lockEnabled: true, allowedIps: ['117.251.86.156'], pendingIpRequests: S.ipRequests.slice() };
+  tab = 'fa';
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('203.0.113.88') && context.outHtml.includes('approve_ip_request') && context.outHtml.includes('reject_ip_request'), 'Admin Dashboard must visibly display pending IP request with Accept & Reject buttons');
+
+vm.runInContext(`
+  openCustomNoticeryForm();
+  tab = 'pn';
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('pn_custom_title') && context.outHtml.includes('pn_custom_matter') && context.outHtml.includes('pn_bname') && context.outHtml.includes('pn_lname') && context.outHtml.includes('pn_w1_name') && context.outHtml.includes('pn_stamp'), 'Manual Noticery Note area must provide custom heading/matter while keeping all remaining Borrower/Lender/Witness/Stamp fields intact');
+
+const prevPrintsCount = openedDocs.length;
+vm.runInContext(`
+  printPromissoryNoteDoc({
+    docType: 'notice',
+    customTitle: 'CUSTOM NOTICERY DEMAND NOTICE',
+    customMatter: 'Line one custom notice matter.\\nLine two settlement deadline within 7 days.',
+    bName: 'Ravi Kumar',
+    lName: 'Srinivas Rao',
+    amt: 15000,
+    place: 'Guntur',
+    date: '2026-12-09'
+  });
+`, context);
+assert.strictEqual(openedDocs.length, prevPrintsCount + 1, 'Manual Noticery Note print must invoke printIsolatedDoc');
+const noticePrintHtml = openedDocs[openedDocs.length - 1].written;
+assert.ok(noticePrintHtml.includes('data-single-page="1"') && noticePrintHtml.includes('max-height: 278mm') && noticePrintHtml.includes('CUSTOM NOTICERY DEMAND NOTICE') && noticePrintHtml.includes('Line one custom notice matter'), 'Manual Noticery Note PDF must render custom title & matter inside strictly single-page A4 print shell');
+
+console.log('[PASS] v37 Single-page Manual Noticery Note, Dashboard IP Request Approval & Strict No-Debug verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

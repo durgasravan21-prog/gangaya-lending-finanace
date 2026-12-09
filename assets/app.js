@@ -5,6 +5,26 @@ if (typeof window !== 'undefined' && window.__G_MOVED) { throw new Error('Moved 
 const _isRealBrowserDom = (typeof document !== 'undefined' && document && document.nodeType === 9) ||
   (typeof location !== 'undefined' && location && /^https?:$/i.test(String(location.protocol || '')));
 const _isTestMode = !_isRealBrowserDom && typeof global.__GF_TEST_HOOK__ === 'function';
+const _debugAllowed = _isTestMode;
+if (_isRealBrowserDom && typeof window !== 'undefined') {
+  try {
+    localStorage.removeItem('debug');
+    localStorage.removeItem('gf_debug');
+    sessionStorage.removeItem('gf_debug');
+  } catch (e) {}
+  try {
+    Object.defineProperty(window, '__GF_DEBUG', { value: false, writable: false, configurable: false });
+    Object.defineProperty(window, 'DEBUG', { value: false, writable: false, configurable: false });
+  } catch (e) {}
+  try {
+    if (typeof location !== 'undefined' && location.search && /[?&](?:debug|dbg)=/i.test(location.search) && typeof history !== 'undefined' && history.replaceState) {
+      const cleaned = location.search.replace(/([?&])(?:debug|dbg)=[^&]*(&|$)/gi, '$1').replace(/[?&]$/, '');
+      history.replaceState(null, '', (location.pathname || '/') + cleaned + (location.hash === '#debug' ? '' : (location.hash || '')));
+    } else if (typeof location !== 'undefined' && /^#debug/i.test(String(location.hash || '')) && typeof history !== 'undefined' && history.replaceState) {
+      history.replaceState(null, '', (location.pathname || '/') + (location.search || ''));
+    }
+  } catch (e) {}
+}
 const _nativeFetch = (typeof fetch === 'function') ? fetch.bind(global) : null;
 const _inflightGetMap = new Map();
 const _inflightPostMap = new Map();
@@ -96,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v36';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v37';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -610,6 +630,15 @@ function triggerDeviceNotification(title, body, targetUrl) {
   }
 }
 
+const _serverGate = {
+  checked: typeof fetch !== 'function',
+  allowed: typeof fetch !== 'function',
+  authenticatedRole: typeof fetch !== 'function' ? 'a' : null,
+  ip: '',
+  lockEnabled: true,
+  allowedIps: [],
+  pendingIpRequests: []
+};
 window.adminIpGate = window.adminIpGate || {
   checked: typeof fetch !== 'function',
   checking: false,
@@ -617,13 +646,60 @@ window.adminIpGate = window.adminIpGate || {
   authenticatedRole: typeof fetch !== 'function' ? 'a' : null,
   ip: '',
   lockEnabled: true,
-  allowedIps: []
+  allowedIps: [],
+  pendingIpRequests: []
 };
+function syncGateFromServerResponse(data) {
+  if (!data || typeof data !== 'object') return;
+  const g = window.adminIpGate || (window.adminIpGate = {});
+  if (Object.prototype.hasOwnProperty.call(data, 'allowed')) {
+    _serverGate.checked = true;
+    _serverGate.allowed = Boolean(data.allowed);
+    g.checked = true;
+    g.allowed = Boolean(data.allowed);
+  }
+  if (Object.prototype.hasOwnProperty.call(data, 'authenticatedRole')) {
+    _serverGate.authenticatedRole = data.authenticatedRole || null;
+    g.authenticatedRole = data.authenticatedRole || null;
+  } else if (data.staffToken && data.role) {
+    _serverGate.authenticatedRole = data.role;
+    g.authenticatedRole = data.role;
+  }
+  if (data.ip) {
+    _serverGate.ip = data.ip;
+    g.ip = data.ip;
+  }
+  if (Object.prototype.hasOwnProperty.call(data, 'lockEnabled')) {
+    _serverGate.lockEnabled = data.lockEnabled !== false;
+    g.lockEnabled = data.lockEnabled !== false;
+  }
+  if (Object.prototype.hasOwnProperty.call(data, 'hasDedicatedCollectorKey')) {
+    g.hasDedicatedCollectorKey = Boolean(data.hasDedicatedCollectorKey);
+  }
+  if (Object.prototype.hasOwnProperty.call(data, 'admin2faEnabled')) {
+    g.admin2faEnabled = Boolean(data.admin2faEnabled);
+  }
+  if (Object.prototype.hasOwnProperty.call(data, 'customerOtpEnabled')) {
+    g.customerOtpEnabled = data.customerOtpEnabled !== false;
+  }
+  if (Array.isArray(data.allowedIps)) {
+    _serverGate.allowedIps = data.allowedIps.slice();
+    g.allowedIps = data.allowedIps.slice();
+  }
+  if (Array.isArray(data.pendingIpRequests)) {
+    _serverGate.pendingIpRequests = data.pendingIpRequests.slice();
+    g.pendingIpRequests = data.pendingIpRequests.slice();
+    if (typeof S === 'object' && S) S.ipRequests = data.pendingIpRequests.slice();
+  }
+}
+function isServerGateChecked() { return _isTestMode ? Boolean(window.adminIpGate && window.adminIpGate.checked) : _serverGate.checked; }
+function isServerIpAllowed() { return _isTestMode ? Boolean(window.adminIpGate && window.adminIpGate.allowed) : _serverGate.allowed; }
+function getServerStaffRole() { return _isTestMode ? (window.adminIpGate && window.adminIpGate.authenticatedRole) : _serverGate.authenticatedRole; }
 
 async function checkAdminIpGate(force) {
   if (typeof safeFetch !== 'function') return;
   const g = window.adminIpGate;
-  if (g.checking || (g.checked && !force)) return;
+  if (g.checking || (isServerGateChecked() && !force)) return;
   g.checking = true;
   try {
     const res = await safeFetch('/api/admin-gate?t=' + Date.now(), {
@@ -632,31 +708,20 @@ async function checkAdminIpGate(force) {
       headers: getStaffHeaders()
     });
     const data = (res && res.ok) ? await safeJson(res) : null;
-    if (res && res.ok && data) {
-      g.checked = true;
-      g.allowed = Boolean(data.allowed);
-      g.authenticatedRole = data.authenticatedRole || null;
-      g.ip = data.ip || '';
-      g.lockEnabled = data.lockEnabled !== false;
-      g.hasDedicatedCollectorKey = Boolean(data.hasDedicatedCollectorKey);
-      g.admin2faEnabled = Boolean(data.admin2faEnabled);
-      g.customerOtpEnabled = data.customerOtpEnabled !== false;
-      if (Array.isArray(data.allowedIps)) g.allowedIps = data.allowedIps;
+    if (res && res.ok && data && data.ok !== false) {
+      syncGateFromServerResponse(data);
       // Never allow stale client sessionStorage state to bypass server authentication
-      if (!g.authenticatedRole && typeof isStaff === 'function' && isStaff()) {
+      if (!getServerStaffRole() && typeof isStaff === 'function' && isStaff()) {
         _staffToken = '';
         setU({ role: null, phone: null });
-        try { sessionStorage.removeItem('g_u'); } catch (e) {}
+        try { sessionStorage.removeItem('g_u'); } catch (ex) {}
         S = emptyDB();
       }
     } else {
-      g.checked = true;
-      g.allowed = false;
-      g.authenticatedRole = null;
+      syncGateFromServerResponse({ allowed: false, authenticatedRole: null });
     }
   } catch (e) {
-    g.checked = true;
-    g.authenticatedRole = null;
+    syncGateFromServerResponse({ allowed: false, authenticatedRole: null });
   } finally {
     g.checking = false;
     if (typeof draw === 'function' && typeof U !== 'undefined') draw();
@@ -665,7 +730,7 @@ async function checkAdminIpGate(force) {
 
 async function requestPhoneIpApproval() {
   if (typeof safeFetch !== 'function') return;
-  toast(tr('Sending IP authorization link to Admin email...', 'అడ్మిన్ ఈమెయిల్‌కు IP ఆమోదం లింక్ పంపుతోంది...'));
+  toast(tr('Sending IP approval request to Admin Dashboard & Owner Email...', 'అడ్మిన్ డ్యాష్‌బోర్డ్ & ఈమెయిల్‌కు IP అభ్యర్థన పంపుతోంది...'));
   try {
     const res = await safeFetch('/api/admin-gate', {
       method: 'POST',
@@ -675,9 +740,9 @@ async function requestPhoneIpApproval() {
     });
     const out = await safeJson(res);
     if (res && res.ok && out && out.ok) {
-      toast(tr('Approval link sent to Administrator email! Check inbox.', 'అడ్మిన్ ఈమెయిల్‌కు లింక్ పంపబడింది! ఇన్‌బాక్స్ చూడండి.'));
+      toast(tr('IP request logged on Admin Dashboard & approval link emailed ✓', 'అడ్మిన్ డ్యాష్‌బోర్డ్‌లో నమోదైంది & ఈమెయిల్ పంపబడింది ✓'));
     } else {
-      toast((out && out.error) || tr('Could not send approval email', 'ఈమెయిల్ పంపలేకపోయాము'));
+      toast((out && out.error) || tr('Could not send approval request', 'అభ్యర్థన పంపలేకపోయాము'));
     }
   } catch (e) {
     toast(tr('Network error sending request', 'నెట్‌వర్క్ లోపం'));
@@ -686,24 +751,6 @@ async function requestPhoneIpApproval() {
 
 async function manageAdminIp(action, ipVal, extra) {
   if (typeof safeFetch !== 'function') return;
-  const gate = (typeof window !== 'undefined' && window.adminIpGate) ? window.adminIpGate : (window.adminIpGate = { allowedIps: [], lockEnabled: true, ip: '' });
-  const prevAllowed = Array.isArray(gate.allowedIps) ? gate.allowedIps.slice() : [];
-  const prevLock = gate.lockEnabled;
-
-  // Optimistic instant UI feedback
-  if (action === 'remove_ip' && ipVal && prevAllowed.length > 1) {
-    gate.allowedIps = prevAllowed.filter(x => x !== ipVal);
-    draw();
-  } else if (action === 'remove_ips' && extra && Array.isArray(extra.ips) && extra.ips.length) {
-    const rmSet = new Set(extra.ips);
-    gate.allowedIps = prevAllowed.filter(x => !rmSet.has(x));
-    if (gate.allowedIps.length === 0) gate.lockEnabled = false;
-    draw();
-  } else if (action === 'toggle_lock' && extra) {
-    gate.lockEnabled = Boolean(extra.enabled);
-    draw();
-  }
-
   try {
     const res = await safeFetch('/api/admin-gate', {
       method: 'POST',
@@ -713,27 +760,25 @@ async function manageAdminIp(action, ipVal, extra) {
     });
     const out = await safeJson(res);
     if (res && res.ok && out && out.ok) {
-      window.adminIpGate.allowedIps = out.allowedIps || [];
-      window.adminIpGate.lockEnabled = out.lockEnabled !== false;
-      window.adminIpGate.ip = out.ip || window.adminIpGate.ip;
-      if (S && S.settings) {
-        S.settings.allowedAdminIps = window.adminIpGate.allowedIps.slice();
-        S.settings.adminIpLock = window.adminIpGate.lockEnabled;
+      syncGateFromServerResponse(out);
+      if (S && S.settings && Array.isArray(out.allowedIps)) {
+        S.settings.allowedAdminIps = out.allowedIps.slice();
+        S.settings.adminIpLock = out.lockEnabled !== false;
       }
-      toast(out.lockDisabledOnEmpty
-        ? tr('All selected IPs removed & IP Lock turned off ✓', 'ఎంచుకున్న IPలన్నీ తొలగించబడ్డాయి & IP లాక్ ఆఫ్ అయింది ✓')
-        : tr('Authorized Admin IPs updated ✓', 'అధీకృత అడ్మిన్ IPలు అప్‌డేట్ అయ్యాయి ✓'));
+      if (action === 'approve_ip_request') {
+        toast(tr('Requested IP approved & added to allowlist ✓', 'కోరిన IP ఆమోదించబడింది & జాబితాలో చేర్చబడింది ✓'));
+      } else if (action === 'reject_ip_request') {
+        toast(tr('IP access request rejected', 'IP అభ్యర్థన తిరస్కరించబడింది'));
+      } else {
+        toast(out.lockDisabledOnEmpty
+          ? tr('All selected IPs removed & IP Lock turned off ✓', 'ఎంచుకున్న IPలన్నీ తొలగించబడ్డాయి & IP లాక్ ఆఫ్ అయింది ✓')
+          : tr('Authorized Admin IPs updated ✓', 'అధీకృత అడ్మిన్ IPలు అప్‌డేట్ అయ్యాయి ✓'));
+      }
       draw();
     } else {
-      gate.allowedIps = prevAllowed;
-      gate.lockEnabled = prevLock;
-      draw();
       toast((out && out.error) || tr('Failed to update IP list', 'IP అప్‌డేట్ విఫలమైంది'));
     }
   } catch (e) {
-    gate.allowedIps = prevAllowed;
-    gate.lockEnabled = prevLock;
-    draw();
     toast(tr('Network error updating IP list', 'నెట్‌వర్క్ లోపం'));
   }
 }
@@ -1013,6 +1058,9 @@ async function loadServerDB(manual){
       if (et && typeof window !== 'undefined') window.__lastDbEtag = et;
     } catch (e) {}
     const data = await res.json();
+    if (!data || data.ok === false) {
+      throw { status: res ? res.status : 500, message: (data && data.error) || 'Invalid server response' };
+    }
     if (!_isTestMode && typeof window !== 'undefined' && data && data.appVer && data.appVer !== CLIENT_APP_VER && !window.__appReloadScheduled && !window.__saveInFlight && !(net && net.syncPending)) {
       let alreadyTriedVer = '';
       try { alreadyTriedVer = sessionStorage.getItem('gf_ver_reloaded') || ''; } catch (e) {}
@@ -1052,6 +1100,12 @@ async function loadServerDB(manual){
         try { sessionStorage.removeItem('g_u'); } catch (e) {}
         S = emptyDB();
       }
+      if (typeof fetch === 'function' && typeof U !== 'undefined' && isStaff()) {
+        _staffToken = '';
+        setU({ role: null, phone: null });
+        try { sessionStorage.removeItem('g_u'); } catch (e) {}
+        S = emptyDB();
+      }
       if (Array.isArray(data.villages) && data.villages.length) S.villages = mergeUnique(S.villages || [], data.villages);
       if (Array.isArray(data.announcements)) S.announcements = data.announcements;
       if (Array.isArray(data.customFields)) S.customFields = data.customFields;
@@ -1063,6 +1117,13 @@ async function loadServerDB(manual){
     if(data && Array.isArray(data.members)){
       if (data.scope === 'customer') {
         _custSessionVerified = true;
+        if (typeof fetch === 'function' && typeof U !== 'undefined' && isStaff()) {
+          _staffToken = '';
+          setU({ role: null, phone: null });
+          try { sessionStorage.removeItem('g_u'); } catch (e) {}
+        }
+      } else if (data.scope === 'collector' && typeof fetch === 'function' && typeof U !== 'undefined' && U.role === 'a') {
+        setU({ role: 'f', owner: false });
       } else if (typeof U !== 'undefined' && U.role === 'c') {
         _custSessionVerified = false;
         setCustomerToken('');
@@ -1185,6 +1246,11 @@ async function loadServerDB(manual){
         if (Array.isArray(data.adminNotices)) S.adminNotices = data.adminNotices;
         if (Array.isArray(data.mailLogs)) S.mailLogs = data.mailLogs;
         if (Array.isArray(data.agentRuns)) S.agentRuns = data.agentRuns;
+        if (Array.isArray(data.ipRequests)) {
+          S.ipRequests = data.ipRequests;
+          if (typeof window !== 'undefined' && window.adminIpGate) window.adminIpGate.pendingIpRequests = data.ipRequests.slice();
+          _serverGate.pendingIpRequests = data.ipRequests.slice();
+        }
         if (data.lastMonthlyReportKey) S.lastMonthlyReportKey = data.lastMonthlyReportKey;
         if (data.lastEveningReportKey) S.lastEveningReportKey = data.lastEveningReportKey;
         syncSecurityState(data);
@@ -1264,7 +1330,7 @@ if (typeof addEventListener === 'function') {
   });
   addEventListener('error', ev => {
     if (ev && ev.message && !/Script error|ResizeObserver/i.test(ev.message)) {
-      const canShowDiag = _isTestMode || (typeof isStaff === 'function' && isStaff());
+      const canShowDiag = Boolean(_debugAllowed);
       window.__appFatalError = {
         code: 'RUNTIME_ERR',
         message: canShowDiag ? ev.message : tr('An unexpected display error occurred. Please reload the app.', 'అనుకోని సాంకేతిక లోపం జరిగింది. దయచేసి యాప్ రీలోడ్ చేయండి.'),
@@ -1277,7 +1343,7 @@ if (typeof addEventListener === 'function') {
     const r = ev && ev.reason;
     const msg = r && r.message ? r.message : String(r || '');
     if (msg && /ReferenceError|TypeError|SyntaxError/i.test(msg)) {
-      const canShowDiag = _isTestMode || (typeof isStaff === 'function' && isStaff());
+      const canShowDiag = Boolean(_debugAllowed);
       window.__appFatalError = {
         code: 'ASYNC_ERR',
         message: canShowDiag ? msg : tr('An unexpected operation error occurred. Please retry.', 'అనుకోని సాంకేతిక లోపం జరిగింది. దయచేసి మళ్లీ ప్రయత్నించండి.')
@@ -1778,10 +1844,10 @@ function normalizeTabRoute(t) {
 function isTabAllowed(t) {
   t = normalizeTabRoute(t);
   if (!t || t === 'privacy' || t === 'apply' || t.startsWith('vr-') || t === 'offline' || t === 'ac=adm') return true;
-  if (t === 'error') return isStaff() || _isTestMode;
+  if (t === 'error') return Boolean(_debugAllowed && isStaff());
   if (MGMT.includes(t)) {
     if (!isStaff()) return false;
-    if (typeof fetch === 'function' && (!window.adminIpGate || !window.adminIpGate.authenticatedRole)) return false;
+    if (typeof fetch === 'function' && !getServerStaffRole()) return false;
     if (U.role === 'f' && ADMIN_ONLY_TABS.includes(t)) return false;
     return true;
   }
@@ -2040,7 +2106,7 @@ function offlineScreenView(errObj) {
 }
 
 function errorScreenView(err) {
-  const canShowDiag = _isTestMode || isStaff();
+  const canShowDiag = Boolean(_debugAllowed);
   const code = (err && err.code) ? String(err.code) : 'APP_ERROR';
   const enMsg = (err && (err.en || err.message)) ? (canShowDiag ? String(err.en || err.message) : tr('An unexpected application issue occurred. Please reload or retry safely.', 'అనుకోని సాంకేతిక లోపం జరిగింది. దయచేసి మళ్లీ ప్రయత్నించండి.')) : 'An unexpected application or server error occurred.';
   const teMsg = (err && err.te) ? String(err.te) : 'అనుకోని సాంకేతిక లేదా సర్వర్ లోపం జరిగింది. దయచేసి మళ్లీ ప్రయత్నించండి.';
@@ -2211,7 +2277,7 @@ function draw(){
       return;
     }
     if (tab === 'error') {
-      if (!(isStaff() || _isTestMode)) {
+      if (!(_debugAllowed && isStaff())) {
         commitAppHtml(a, notFoundView('#error', 'public'));
         return;
       }
@@ -2261,24 +2327,27 @@ function draw(){
     const isAdmUrl = (typeof location !== 'undefined' && ((location.search || '').includes('ac=adm') || (location.hash || '').includes('ac=adm') || curPathLow === '/admin' || curPathLow.startsWith('/admin/')));
 
     if(isAdmUrl){
-      const gate = (typeof window !== 'undefined' && window.adminIpGate) ? window.adminIpGate : { checked: true, allowed: true };
-      if (!gate.checked && typeof fetch === 'function') {
+      if (!isServerGateChecked() && typeof fetch === 'function') {
         checkAdminIpGate(false);
         commitAppHtml(a, head(tr('Verifying IP Access', 'IP తనిఖీ చేస్తోంది'), '') + renderSkeletonCards(3, tr('Verifying Authorized Network IP...', 'అధీకృత నెట్‌వర్క్ IP తనిఖీ చేస్తోంది...')));
         return;
       }
-      if (!gate.allowed && typeof fetch === 'function') {
+      if (!isServerIpAllowed() && typeof fetch === 'function') {
         if (U.role === 'a') setU({ role: null, phone: null });
-        commitAppHtml(a, ipRestrictedView(gate.ip));
+        const curIp = (window.adminIpGate && window.adminIpGate.ip) || _serverGate.ip || '';
+        commitAppHtml(a, ipRestrictedView(curIp));
         return;
       }
-      if (typeof fetch === 'function' && isStaff() && !gate.authenticatedRole) {
+      if (typeof fetch === 'function' && isStaff() && !getServerStaffRole()) {
         setU({ role: null, phone: null });
         try { sessionStorage.removeItem('g_u'); } catch (e) {}
         commitAppHtml(a, passkey());
         return;
       }
       if(isStaff()){
+        if (typeof fetch === 'function' && getServerStaffRole() === 'f' && U.role === 'a') {
+          setU({ role: 'f', owner: false });
+        }
         if (tab === 'ac=adm' || tab === '') tab = 'fa';
         commitAppHtml(a, staff());
       } else {
@@ -2374,7 +2443,7 @@ function draw(){
       }
     }
   } catch (err) {
-    const canShowDiag = _isTestMode || (typeof isStaff === 'function' && isStaff());
+    const canShowDiag = Boolean(_debugAllowed);
     const errObj = {
       code: 'RENDER_ERR',
       message: canShowDiag ? ((err && err.message) || String(err)) : tr('An unexpected display error occurred. Please reload the app.', 'అనుకోని సాంకేతిక లోపం జరిగింది. దయచేసి యాప్ రీలోడ్ చేయండి.')
@@ -2455,7 +2524,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v36')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v37')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -4237,9 +4306,9 @@ async function pkGo(r){
   const btnSel = role === 'f' ? '#pk_btn_f' : '#pk_btn_a';
   return withBtnBusy(btnSel, role === 'f' ? tr('Verifying Collector...', 'కలెక్టర్ తనిఖీ...') : tr('Unlocking Admin...', 'అడ్మిన్ తనిఖీ & కోడ్ పంపుతోంది...'), async () => {
   if($('#e'))$('#e').textContent='';
-  if (role === 'a' && typeof checkAdminIpGate === 'function' && window.adminIpGate && !window.adminIpGate.checked) {
+  if (role === 'a' && typeof checkAdminIpGate === 'function' && !isServerGateChecked()) {
     await checkAdminIpGate(true);
-    if (!window.adminIpGate.allowed) {
+    if (!isServerIpAllowed()) {
       draw();
       return;
     }
@@ -4290,10 +4359,8 @@ async function pkGo(r){
           return ($('#e').textContent = gateData.error || tr('Incorrect CAPTCHA answer. Please retry.', 'CAPTCHA సమాధానం తప్పు.'));
         }
         refreshLoginCaptcha(true);
-        if (gateData && gateData.ipBlocked && r === 'a' && window.adminIpGate) {
-          window.adminIpGate.checked = true;
-          window.adminIpGate.allowed = false;
-          window.adminIpGate.ip = gateData.ip || '';
+        if (gateData && gateData.ipBlocked && r === 'a') {
+          syncGateFromServerResponse({ allowed: false, authenticatedRole: null, ip: gateData.ip || '' });
           toast(gateData.error || tr('Login verification blocked', 'లాగిన్ నిరోధించబడింది'));
           return draw();
         }
@@ -4381,10 +4448,8 @@ async function submitAdmin2faCode() {
       });
       const out = await safeJson(res);
       if (!res || !res.ok || !out || !out.ok) {
-        if (out && out.ipBlocked && window.adminIpGate) {
-          window.adminIpGate.checked = true;
-          window.adminIpGate.allowed = false;
-          window.adminIpGate.ip = out.ip || window.adminIpGate.ip;
+        if (out && out.ipBlocked) {
+          syncGateFromServerResponse({ allowed: false, authenticatedRole: null, ip: out.ip || '' });
           _pending2fa = null;
           closeM();
           toast(out.error || tr('Admin IP verification failed', 'అడ్మిన్ IP తనిఖీ విఫలమైంది'));
@@ -4396,7 +4461,7 @@ async function submitAdmin2faCode() {
       }
       _pending2fa = null;
       closeM();
-      finishStaffLogin(out, out.role || pend.role || 'a');
+      finishStaffLogin(out, out.role);
     } catch (e) {
       if (errEl) errEl.textContent = tr('Network error verifying OTP', 'నెట్‌వర్క్ లోపం');
     }
@@ -4404,19 +4469,20 @@ async function submitAdmin2faCode() {
 }
 
 function finishStaffLogin(gateData, role) {
+  const verifiedRole = (gateData && (gateData.role === 'f' || gateData.role === 'a')) ? gateData.role : (role === 'f' ? 'f' : (role === 'a' ? 'a' : ''));
+  if (!verifiedRole || !gateData || gateData.ok === false) return;
   clearClientAuthCaches();
-  if (window.adminIpGate) {
-    window.adminIpGate.checked = true;
-    window.adminIpGate.allowed = true;
-    window.adminIpGate.authenticatedRole = role;
-    window.adminIpGate.ip = gateData.ip || '';
-  }
+  syncGateFromServerResponse({
+    allowed: true,
+    authenticatedRole: verifiedRole,
+    ip: gateData.ip || ''
+  });
   if (gateData.staffToken) _staffToken = gateData.staffToken;
   fails = 0;
   attemptLog = [];
   try { localStorage.removeItem('g_pk_fails'); } catch (e) {}
-  recordKnownUser({ role: role === 'f' ? 'Collector' : 'Admin' });
-  setU(role === 'f' ? { role: 'f', owner: false } : { role: 'a', owner: true });
+  recordKnownUser({ role: verifiedRole === 'f' ? 'Collector' : 'Admin' });
+  setU(verifiedRole === 'f' ? { role: 'f', owner: false } : { role: 'a', owner: true });
   loadServerDB(true);
   draw();
 }
@@ -4450,6 +4516,7 @@ if(typeof window!=='undefined'&&window.addEventListener){
   window.addEventListener('focus',()=>{if(!isStaff()&&typeof refreshLocks==='function')refreshLocks(true);});
   window.addEventListener('pageshow',(ev)=>{
     if(ev&&ev.persisted&&typeof fetch==='function'){
+      _serverGate.checked=false;_serverGate.authenticatedRole=null;
       if(window.adminIpGate){window.adminIpGate.checked=false;window.adminIpGate.authenticatedRole=null;}
       if(typeof checkAdminIpGate==='function')checkAdminIpGate(true);
     }
@@ -4995,6 +5062,44 @@ async function consumeEmailPortalToken(ptTok) {
 /* ---------- staff shell ---------- */
 const TABS={fa:['Collect','వసూలు'],lg:['Ledger','ఖాతా'],rm:['Reminders','రిమైండర్లు'],nt:['Publish & Email','ప్రచురణ & ఈమెయిల్'],mb:['Members','సభ్యులు'],ac:['Verify','ధృవీకరణ'],nl:['New loans','కొత్త రుణాలు'],rc:['Receipts','రసీదులు'],pn:['Notes & Agreements','నోట్ & ఒప్పందం'],nf:['Notifications','నోటీసులు'],su:['Support','సహాయం'],bg:['Bugs','బగ్‌లు'],st:['Settings','సెట్టింగ్స్'],lk:['Security','భద్రత']};
 
+function getPendingIpRequests() {
+  const fromGate = _isTestMode
+    ? ((typeof window !== 'undefined' && window.adminIpGate && Array.isArray(window.adminIpGate.pendingIpRequests)) ? window.adminIpGate.pendingIpRequests : [])
+    : (Array.isArray(_serverGate.pendingIpRequests) ? _serverGate.pendingIpRequests : []);
+  const fromS = Array.isArray(S && S.ipRequests) ? S.ipRequests : [];
+  const src = fromGate.length ? fromGate : fromS;
+  return src.filter(r => r && r.status === 'pending' && r.ip);
+}
+
+function renderPendingIpRequestsBanner() {
+  if (typeof U === 'undefined' || U.role !== 'a') return '';
+  const reqs = getPendingIpRequests();
+  if (!reqs.length) return '';
+  return `<div class="card" style="border:1.5px solid var(--brass);border-left:5px solid var(--brass);background:rgba(245,158,11,0.08);padding:14px 16px">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+      <div>
+        <span class="chip warn">${reqs.length} ${tr('IP ACCESS REQUEST','IP అనుమతి అభ్యర్థన')}</span>
+        <h3 style="margin:6px 0 0;font-size:16px">${tr('Device / Phone Requesting Admin IP Access','అడ్మిన్ యాక్సెస్ కోసం IP అభ్యర్థన')}</h3>
+      </div>
+      <span class="mute" style="font-size:12px">${tr('Review carefully before accepting','ఆమోదించే ముందు IP తనిఖీ చేయండి')}</span>
+    </div>
+    ${reqs.map(r => {
+      const loc = [r.city, r.region, r.country].filter(Boolean).join(', ');
+      return `<div class="item" style="background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin-top:6px;flex-wrap:wrap;gap:10px">
+        <div>
+          <b><code>${esc(r.ip)}</code></b>
+          ${loc ? `<span class="mute" style="margin-left:6px">· ${esc(loc)}</span>` : ''}
+          <div class="mute" style="font-size:11.5px;margin-top:2px">${r.ts ? new Date(r.ts).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : ''}${r.ua ? ' · ' + esc(String(r.ua).slice(0, 60)) : ''}</div>
+        </div>
+        <div class="row" style="gap:6px">
+          <button type="button" class="gold" onclick="manageAdminIp('approve_ip_request','${esc(r.ip)}',{requestId:'${esc(r.id || '')}'})">${tr('Accept & Allow IP ✓','ఆమోదించి చేర్చు ✓')}</button>
+          <button type="button" class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="manageAdminIp('reject_ip_request','${esc(r.ip)}',{requestId:'${esc(r.id || '')}'})">${tr('Reject ✕','తిరస్కరించు ✕')}</button>
+        </div>
+      </div>`;
+    }).join('')}
+  </div>`;
+}
+
 function getAdminWorkflowSummary() {
   const today = ist();
   const proofs = (S.proofs || []).filter(p => p.status === 'pending' || p.status === 'waiting');
@@ -5011,9 +5116,10 @@ function getAdminWorkflowSummary() {
   const unreadAdminNotifs = getAdminNotificationsFeed().filter(x => x.unread);
   const openBugs = (S.bugs || []).filter(b => b.status === 'open');
   const locks = Object.keys(S.locks || {});
-  const alertsTotal = unreadChats.length + openBugs.length + locks.length;
+  const ipRequests = getPendingIpRequests();
+  const alertsTotal = unreadChats.length + openBugs.length + locks.length + ipRequests.length;
   const totalUrgent = proofs.length + kycSubmitted.length + loanReqs.length + pnotesPending.length + alertsTotal;
-  return { today, proofs, kycSubmitted, loanReqs, pnotesPending, dueToday, overdue, unreadChats, unreadAdminNotifs, openBugs, locks, alertsTotal, totalUrgent };
+  return { today, proofs, kycSubmitted, loanReqs, pnotesPending, dueToday, overdue, unreadChats, unreadAdminNotifs, openBugs, locks, ipRequests, alertsTotal, totalUrgent };
 }
 
 function renderAdminWorkflowStrip(wf) {
@@ -5090,6 +5196,10 @@ function tabBadge(t) {
   if (t === 'pn' && U.role === 'a') {
     const c = wf.pnotesPending.length;
     return c > 0 ? `<span class="tab-badge">${c}</span>` : '';
+  }
+  if (t === 'st' && U.role === 'a') {
+    const c = (wf.ipRequests || []).length;
+    return c > 0 ? `<span class="tab-badge warn-badge">${c}</span>` : '';
   }
   return '';
 }
@@ -5182,6 +5292,7 @@ function staff(){
           <div class="mute" style="font-size:12.5px">${VER} · <a class="lk" href="javascript:void(0)" onclick="hardRefreshApp()">⟳ ${tr('Refresh','రీఫ్రెష్')}</a></div>
         </div>
         ${lockBanner}
+        ${adm ? renderPendingIpRequestsBanner() : ''}
         ${mainContent}
         <p class="ver" style="margin-top:8px">${VER} · <a class="lk" href="#privacy">${tr('Privacy Policy','గోప్యతా విధానం')}</a></p>
       </div>
@@ -5189,7 +5300,7 @@ function staff(){
   `;
 }
 const switchCollectorView=()=>{if(U.role!=='a')return;setU({role:'f',owner:true});if(!COLLECTOR_TABS.includes(tab))go('fa');else draw();};
-const pkGo2=()=>{if(typeof fetch==='function'&&(!window.adminIpGate||window.adminIpGate.authenticatedRole!=='a')){toast(tr('Admin authentication required','అడ్మిన్ లాగిన్ అవసరం'));return draw();}setU({role:'a',owner:true});draw();};
+const pkGo2=()=>{if(typeof fetch==='function'&&getServerStaffRole()!=='a'){toast(tr('Admin authentication required','అడ్మిన్ లాగిన్ అవసరం'));return draw();}setU({role:'a',owner:true});draw();};
 const active=()=>S.members.filter(m=>!m.arch);
 const prog=m=>{const c=loanCycle(m);if(c.isClosed)return 100;return c.repay>0?Math.min(100,Math.round(c.activePaid/c.repay*100)):0};
 
@@ -5335,6 +5446,10 @@ function renderAdminActionCenter(wf) {
         <div><span class="chip bad-t">${wf.locks.length} ${tr('Locked Devices','లాక్ పరికరాలు')}</span></div>
         <button class="gold" style="padding:4px 10px;font-size:11.5px" onclick="go('lk')">${tr('Review Locks','పరిశీలించు')}</button>
       </div>` : ''}
+      ${(wf.ipRequests || []).slice(0,2).map(r => `<div class="nf-wf-qrow">
+        <div><b><code>${esc(r.ip)}</code></b> · <span class="chip warn" style="font-size:10px">${tr('IP Request','IP అభ్యర్థన')}</span></div>
+        <div class="row" style="gap:4px"><button class="gold" style="padding:4px 8px;font-size:11px" onclick="manageAdminIp('approve_ip_request','${esc(r.ip)}',{requestId:'${esc(r.id||'')}'})">${tr('Accept ✓','ఆమోదించు ✓')}</button><button class="ghost" style="padding:4px 8px;font-size:11px;color:var(--bad);border-color:var(--bad)" onclick="manageAdminIp('reject_ip_request','${esc(r.ip)}',{requestId:'${esc(r.id||'')}'})">✕</button></div>
+      </div>`).join('')}
     </div>`);
   }
 
@@ -7703,7 +7818,7 @@ function loadAiAssistantModule(){
   if(_aiScriptLoading)return _aiScriptLoading;
   _aiScriptLoading=new Promise((resolve)=>{
     const sc=document.createElement('script');
-    sc.src='/assets/ai-assistant.js?v=36';
+    sc.src='/assets/ai-assistant.js?v=37';
     sc.defer=true;
     sc.onload=()=>resolve((typeof window!=='undefined'&&window.__GF_AI_ASSISTANT)||null);
     sc.onerror=()=>resolve(null);
@@ -7847,7 +7962,8 @@ function buildPerPageSignHtml(sp) {
 
 function printIsolatedDoc(title, bodyHtml, opts) {
   const neutral = Boolean(opts && opts.neutral);
-  const signPerPage = (opts && opts.signPerPage) ? opts.signPerPage : null;
+  const singlePage = Boolean(opts && opts.singlePage);
+  const signPerPage = (!singlePage && opts && opts.signPerPage) ? opts.signPerPage : null;
   const pageSignHtml = signPerPage ? buildPerPageSignHtml(signPerPage) : '';
   const w = window.open('', '_blank', 'width=860,height=920,menubar=no,toolbar=no,location=no,status=no');
   if (!w) {
@@ -7872,13 +7988,13 @@ function printIsolatedDoc(title, bodyHtml, opts) {
     .chip.warn { background: #FEF3C7; color: #B45309; border: 1px solid #FCD34D; }
     @page {
       size: A4 portrait;
-      margin: 12mm 14mm 15mm 14mm;
-      @bottom-center {
+      margin: ${singlePage ? '8mm 10mm 8mm 10mm' : '12mm 14mm 15mm 14mm'};
+      ${singlePage ? '' : `@bottom-center {
         content: "Page " counter(page) " of " counter(pages);
         font-family: "Plus Jakarta Sans", system-ui, sans-serif;
         font-size: 9px;
         color: #555555;
-      }
+      }`}
     }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     body {
@@ -7978,23 +8094,23 @@ function printIsolatedDoc(title, bodyHtml, opts) {
       min-width: 148px;
     }
     @media print {
-      body { background: #ffffff; padding: 0; }
+      ${singlePage ? 'html, body { height: 281mm !important; max-height: 281mm !important; overflow: hidden !important; background: #ffffff; padding: 0; }' : 'body { background: #ffffff; padding: 0; }'}
       .print-toolbar { display: none !important; }
-      .print-doc-container { border: ${neutral ? '1.5px solid #141414' : 'none'}; border-top: ${neutral ? '3px solid #141414' : '4px solid #E50914'}; box-shadow: none; padding: ${neutral ? '16px 20px' : '0'}; max-width: 100%; }
+      .print-doc-container { border: ${neutral ? '1.5px solid #141414' : 'none'}; border-top: ${neutral ? '3px solid #141414' : '4px solid #E50914'}; box-shadow: none; padding: ${singlePage ? '10px 14px' : (neutral ? '16px 20px' : '0')}; max-width: 100%; ${singlePage ? 'max-height: 278mm !important; overflow: hidden !important; break-inside: avoid !important; page-break-inside: avoid !important; page-break-after: avoid !important;' : ''} }
     }
   </style>
 </head>
 <body>
   <div class="print-toolbar">
     ${neutral
-      ? `<div style="font-weight:700;display:flex;align-items:center;gap:10px"><span style="font-size:15px;letter-spacing:0.6px;text-transform:uppercase">${signPerPage ? 'Legal Document · Sign Per Page' : 'Promissory Note'}</span><span style="color:#B3B3B3;font-size:12px">Neutral A4 Legal Document</span></div>`
+      ? `<div style="font-weight:700;display:flex;align-items:center;gap:10px"><span style="font-size:15px;letter-spacing:0.6px;text-transform:uppercase">${singlePage ? 'Manual Noticery Note · 1 Page' : signPerPage ? 'Legal Document · Sign Per Page' : 'Promissory Note'}</span><span style="color:#B3B3B3;font-size:12px">${singlePage ? 'Single A4 Page Document' : 'Neutral A4 Legal Document'}</span></div>`
       : `<div style="font-weight:700;display:flex;align-items:center;gap:10px"><span style="font-family:'Bebas Neue',sans-serif;font-size:20px;color:#E50914;letter-spacing:1.5px">GANGAYA</span><span style="color:#B3B3B3;font-size:12.5px">${signPerPage ? 'Official PDF · Sign Per Page Active' : 'Official PDF Statement'}</span></div>`}
     <div>
       <button onclick="window.print()">Print / Save PDF</button>
       <button class="close" onclick="window.close()">Close</button>
     </div>
   </div>
-  <div class="print-doc-container">
+  <div class="print-doc-container"${singlePage ? ' data-single-page="1"' : ''}>
     ${neutral ? '' : '<div class="watermark">GANGAYA FINANCE</div>'}
     <div class="doc-content">
       ${wrappedBody}
@@ -8002,6 +8118,15 @@ function printIsolatedDoc(title, bodyHtml, opts) {
   </div>
   <script>
     window.addEventListener('load', () => {
+      if (${singlePage ? 'true' : 'false'}) {
+        try {
+          var c = document.querySelector('.print-doc-container');
+          if (c && c.scrollHeight > 1015) {
+            var s = Math.max(0.60, Math.min(1, 1005 / c.scrollHeight));
+            c.style.zoom = String(s);
+          }
+        } catch (e) {}
+      }
       setTimeout(() => {
         window.focus();
         window.print();
@@ -8466,6 +8591,8 @@ const savePNoteRecord = _pnCall('savePNoteRecord');
 const loadSavedPNote = _pnCall('loadSavedPNote');
 const deleteSavedPNote = _pnCall('deleteSavedPNote');
 const resetPNoteForm = _pnCall('resetPNoteForm');
+const openCustomNoticeryForm = _pnCall('openCustomNoticeryForm');
+const fillNoticerySample = _pnCall('fillNoticerySample');
 function vPn() {
   const m = _mountPnStudioIfReady();
   if (m && typeof m.vPn === 'function') return m.vPn();
@@ -9569,6 +9696,7 @@ function vSt(){
           const ipList = (Array.isArray(gate.allowedIps) && gate.allowedIps.length)
             ? gate.allowedIps
             : ((S.settings && Array.isArray(S.settings.allowedAdminIps)) ? S.settings.allowedAdminIps : ['117.251.86.156', '128.185.168.211']);
+          const pendingIpReqs = getPendingIpRequests();
           return `
         <div class="card" style="border-top:3px solid var(--gold)">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
@@ -9578,6 +9706,13 @@ function vSt(){
             </div>
             <span class="chip ${gate.lockEnabled !== false ? 'ok' : 'warn'}">${gate.lockEnabled !== false ? tr('IP Lock ON ✓', 'IP లాక్ ఆన్ ✓') : tr('IP Lock Off', 'IP లాక్ ఆఫ్')}</span>
           </div>
+          ${pendingIpReqs.length ? `<div style="margin:8px 0 12px;padding:10px 12px;border-radius:6px;background:rgba(245,158,11,0.09);border:1px solid var(--brass)">
+            <b style="font-size:12.5px;color:var(--brass)">${pendingIpReqs.length} ${tr('Pending IP Access Request(s)','పెండింగ్ IP అనుమతి అభ్యర్థనలు')}</b>
+            ${pendingIpReqs.map(r => `<div class="item" style="padding:7px 4px;border-color:var(--line)">
+              <div><code>${esc(r.ip)}</code> <small class="mute">${esc([r.city, r.region].filter(Boolean).join(', '))}</small></div>
+              <div class="row" style="gap:6px"><button type="button" class="gold" style="padding:4px 9px;font-size:11.5px" onclick="manageAdminIp('approve_ip_request','${esc(r.ip)}',{requestId:'${esc(r.id||'')}'})">${tr('Accept ✓','ఆమోదించు ✓')}</button><button type="button" class="ghost" style="padding:4px 9px;font-size:11.5px;color:var(--bad);border-color:var(--bad)" onclick="manageAdminIp('reject_ip_request','${esc(r.ip)}',{requestId:'${esc(r.id||'')}'})">${tr('Reject','వద్దు')}</button></div>
+            </div>`).join('')}
+          </div>` : ''}
           <p class="mute" style="font-size:12.5px;margin:4px 0 10px">
             ${tr('Current IP:', 'ప్రస్తుత IP:')} <b>${esc(gate.ip || tr('Loading...', 'లోడ్ అవుతోంది...'))}</b> ·
             ${tr('Admin Link:', 'అడ్మిన్ లింక్:')} <a href="/admin" style="color:var(--gold);text-decoration:underline">/admin</a>
@@ -11849,12 +11984,12 @@ const _uiExports = {
   clearKycSigPad, closeAdminNoticeAdmin, closeFieldRequestAdmin, closeM, confirmBlockDevice, confirmGatewayOrderAdmin, confirmRequestSignDocs, consumeEmailPortalToken, copyRem, copyTextSafe,
   debounceInput, deleteAnnouncement, deleteCustomField, deleteSavedPNote, disb, dismissOfflineMode, dlP,
   downloadBackup, downloadQrCard, draw, duplicateSavedPNote, editLoanM, editMM,
-  enablePhoneNotifications, exportPassbookCSV, exportPortfolioCSV, finishIntro, focusLoginPhone,
+  enablePhoneNotifications, exportPassbookCSV, exportPortfolioCSV, fillNoticerySample, finishIntro, focusLoginPhone,
   go, goHomeClean, hardRefreshApp, histM, isStaff, jumpToNextDueEp, kycM, kycM_client, kycR,
   kycReuploadPrompt, lng, loadAiAssistantModule, loadSavedPNote, lodge, manageAdminIp, manualBlockSubmit,
   markAdminNotifsSeen, markNotifsRead, markPhoneAppInstalled, markSupportSeen, mem, onVListScroll, openAboutModal, openAgreementM,
   openAmortModal, openApplicationForm, openBlockDeviceM, openChangePassM, openClientHelpdesk, openClientNotices,
-  openCookieModal, openCustomFieldsManager, openFairModal, openFeatureSpotlight,
+  openCookieModal, openCustomFieldsManager, openCustomNoticeryForm, openFairModal, openFeatureSpotlight,
   openForgotPassModal, openGatewayM, openPNoteForMember, openPassbookM, openPhoneInstallM, openPrivacyModal,
   openQuickJumpM, openRequiredFieldsPrompt, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, previewUrgencyImgFile,
   printAgreementDoc, printGatewayReceipt, printMonthlyTable, printNocDoc, printPassbookDoc, printPromissoryNoteById,
