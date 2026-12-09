@@ -393,6 +393,23 @@ module.exports = async (req, res) => {
         return res.status(200).json({ ok: true, ip: callerIp, allowedIps: db.settings.allowedAdminIps, lockEnabled: db.settings.adminIpLock !== false });
       }
 
+      if (act === 'remove_ips') {
+        const toRemove = new Set((Array.isArray(body.ips) ? body.ips : []).map(normalizeIp).filter(Boolean));
+        if (!toRemove.size) {
+          return res.status(400).json({ ok: false, error: 'Select at least one IP address to remove' });
+        }
+        const remaining = db.settings.allowedAdminIps.filter((x) => !toRemove.has(normalizeIp(x)));
+        db.settings.allowedAdminIps = remaining;
+        let lockDisabledOnEmpty = false;
+        if (remaining.length === 0 && db.settings.adminIpLock !== false) {
+          db.settings.adminIpLock = false;
+          lockDisabledOnEmpty = true;
+        }
+        appendAuditLog(db, { actor: 'admin', ip: callerIp, action: 'remove_selected_ips', details: `removed=${toRemove.size} remaining=${remaining.length}` });
+        await saveDb(db);
+        return res.status(200).json({ ok: true, ip: callerIp, allowedIps: db.settings.allowedAdminIps, lockEnabled: db.settings.adminIpLock !== false, lockDisabledOnEmpty });
+      }
+
       if (act === 'toggle_lock') {
         db.settings.adminIpLock = Boolean(body.enabled);
         await saveDb(db);

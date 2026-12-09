@@ -527,4 +527,32 @@ const nfLinkAfter = (context.outHtml.match(/<a[^>]+href="#nf"[^>]*>[\s\S]*?<\/a>
 assert.strictEqual(nfLinkAfter.includes('tab-badge'), false, 'After viewing Admin Notifications, sidebar badge count must reset to 0');
 
 console.log('[PASS] Support view unread count reset & Admin Notifications tab + count reset verified.');
+
+// Verify KYC-before-loan gate, Select-All IP removal UI, client AI mid scoping & contextual save strings
+vm.runInContext(`
+  const _savedTxns = S.txns.slice();
+  const _savedReqs = S.reqs.slice();
+  const _savedKyc = S.kyc;
+  S.txns = S.txns.filter(t => t.mid !== '2dumvpew');
+  S.reqs = S.reqs.filter(r => r.mid !== '2dumvpew');
+  S.kyc = {};
+  U = { role: 'c', phone: S.members.find(x => x.id === '2dumvpew').phone };
+  window.cTab = 'loan';
+  outHtml = client();
+  S.txns = _savedTxns;
+  S.reqs = _savedReqs;
+  S.kyc = _savedKyc;
+`, context);
+assert.ok(context.outHtml.includes('Complete Your KYC Before Applying for a Loan') && !context.outHtml.includes('Submit Loan Request'), 'Customer without KYC must be asked to complete KYC first before applying for a loan');
+
+vm.runInContext(`
+  U = { role: 'a', owner: true, phone: '9000000000' };
+  tab = 'st';
+  window.adminIpGate = { ip: '117.251.86.156', lockEnabled: true, allowedIps: ['117.251.86.156', '152.58.107.85'] };
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('ip_sel_all') && context.outHtml.includes('selectAllAdminIps') && context.outHtml.includes('removeSelectedAdminIps'), 'Admin Security tab must expose Select All IPs and Remove Selected IPs controls');
+assert.strictEqual(code.includes('Saving to Server DB...'), false, 'UI must show contextual action status rather than generic Saving to Server DB...');
+
+console.log('[PASS] KYC-before-loan gate, Select-All IP removal & contextual saving labels verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

@@ -204,12 +204,12 @@ function buildRecordPreviewHtml(data, db) {
     return `
       <div class="proof-panel">
         <div class="proof-head">
-          <span>ADMIN IP ALLOWLIST</span>
+          <span>ADMIN IP APPROVAL</span>
           <span class="chip ${ips.includes(data.id) ? 'ok' : 'warn'}">${ips.includes(data.id) ? 'AUTHORIZED ✓' : 'PENDING'}</span>
         </div>
         <div class="proof-grid">
           <div><span class="k">Requested IP</span><b style="font-family:monospace">${esc(data.id)}</b></div>
-          <div><span class="k">Authorized IPs</span><b style="font-family:monospace">${esc(ips.join(', ') || 'None')}</b></div>
+          <div><span class="k">Approval Status</span><b>${ips.includes(data.id) ? 'Already Approved' : 'Awaiting 1-Tap Confirmation'}</b></div>
         </div>
       </div>`;
   }

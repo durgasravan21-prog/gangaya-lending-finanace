@@ -185,6 +185,7 @@ module.exports = async (req, res) => {
       let firstError = '';
       const hasMailKey = isMailConfigured();
 
+      const dispatchJobs = [];
       for (const m of targeted) {
         const v = villagesMap.get(m.vid) || { name: '-', day: '' };
         const bal = computeMemberDue(db, m.id);
@@ -244,7 +245,7 @@ module.exports = async (req, res) => {
             pairs.push(['Weekly Installment & Left', `${inr(bal.inst)}/wk (${bal.remWeeks} weeks remaining)`]);
           }
           const isPayMail = Boolean(bal.due > 0 && (badge.includes('REMINDER') || /reminder|due|pay/i.test(subjectBase)));
-          const emailRes = await sendCustomerEmail(email, {
+          dispatchJobs.push(() => sendCustomerEmail(email, {
             member: m,
             openPay: isPayMail,
             payAmt: isPayMail ? (bal.inst > 0 ? Math.min(bal.due, bal.inst) : bal.due) : 0,
@@ -258,8 +259,14 @@ module.exports = async (req, res) => {
               ? `Pay ${inr(bal.inst > 0 ? Math.min(bal.due, bal.inst) : bal.due)} via GangayaPay (One-Time Link) →`
               : (!m.appSubmitted ? 'Open Your Portal & Complete Application →' : 'Open Your Portal (One-Time Link) →'),
             ctaUrl: (!m.appSubmitted ? undefined : undefined)
-          }, db);
+          }, db).catch((err) => ({ ok: false, error: (err && err.message) || 'Mail dispatch failed' })));
+        }
+      }
 
+      if (dispatchJobs.length) {
+        const results = await Promise.allSettled(dispatchJobs.map((fn) => fn()));
+        for (const r of results) {
+          const emailRes = r.status === 'fulfilled' ? r.value : { ok: false, error: 'Mail dispatch rejected' };
           if (emailRes && emailRes.ok) {
             emailsSent++;
           } else {

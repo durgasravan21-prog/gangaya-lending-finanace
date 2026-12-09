@@ -34,7 +34,7 @@
         credentials: 'same-origin',
         headers: headers,
         signal: _activeCtrl ? _activeCtrl.signal : undefined,
-        body: JSON.stringify(Object.assign({ prompt: prompt }, o.authBody || {}))
+        body: JSON.stringify(Object.assign({}, o.authBody || {}, { prompt: prompt }))
       });
 
       if (!res || !res.ok || !res.body || typeof res.body.getReader !== 'function') {

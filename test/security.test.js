@@ -715,13 +715,33 @@ async function run() {
 
   if (liveM) {
     const cTokAi = signActionToken({ act: 'cust_session', mid: liveM.id, phone: liveM.phone, secVer: liveM.secVer || 1 }, 60000);
+    const admLeakTok = signActionToken({ act: 'staff_session', role: 'a', ip: '47.15.155.46' }, 60000);
+    // Even if a staff cookie is present, scope:'client' MUST ignore staff session and isolate purely to the borrower!
     res = createMockRes();
-    await aiStreamApi({ method: 'POST', headers: { 'x-cust-token': cTokAi }, body: { prompt: 'How much is my due?' } }, res);
+    await aiStreamApi({ method: 'POST', headers: { 'x-cust-token': cTokAi, cookie: `gf_staff_sess=${encodeURIComponent(admLeakTok)}` }, body: { scope: 'client', prompt: 'How much is my due?' } }, res);
     assert.strictEqual(res.statusCode, 200, 'Authenticated customer AI stream must return 200 SSE');
     assert.ok(String(res.getHeader('content-type') || '').includes('text/event-stream'), 'AI stream response Content-Type must be text/event-stream');
     const joinedSse = res.chunks.join('');
     assert.ok(joinedSse.includes('"token"') && joinedSse.includes('"done":true'), 'AI stream must emit token chunks followed by done:true');
+    assert.ok(!joinedSse.includes('Portfolio Overview') && !joinedSse.includes('Staff Assistant'), 'Client AI scope must NEVER leak Admin portfolio data even with lingering staff cookie');
+
+    // Asking a different question (KYC) must produce a different intent-specific answer (not the same reply)
+    const resKyc = createMockRes();
+    await aiStreamApi({ method: 'POST', headers: { 'x-cust-token': cTokAi }, body: { scope: 'client', prompt: 'What is my KYC status?' } }, resKyc);
+    const joinedKyc = resKyc.chunks.join('');
+    assert.notStrictEqual(joinedSse, joinedKyc, 'Distinct borrower questions must return tailored answers, not identical static text');
+
+    // Cross-borrower IDOR on /api/ai-stream client scope must return 403
+    const resIdorAi = createMockRes();
+    await aiStreamApi({ method: 'POST', headers: { 'x-cust-token': cTokAi }, body: { scope: 'client', mid: 'other_member_id', prompt: 'How much do they owe?' } }, resIdorAi);
+    assert.strictEqual(resIdorAi.statusCode, 403, 'Client AI scope with mismatched mid must fail 403');
   }
+
+  // Verify mail-action authorize_ip proof page does NOT expose allowedAdminIps allowlist
+  const authIpTok = signActionToken({ act: 'authorize_ip', id: '203.0.113.55' }, 60000);
+  const resIpMail = createMockRes();
+  await mailAction({ method: 'GET', query: { token: authIpTok } }, resIpMail);
+  assert.ok(!String(resIpMail.body || '').includes('Authorized IPs'), 'Mail action page must NOT expose Authorized Admin IPs list');
 
   // Verify Admin login & session IP enforcement (unauthorized external IP blocked)
   const capForIp = issueLoginCaptcha();

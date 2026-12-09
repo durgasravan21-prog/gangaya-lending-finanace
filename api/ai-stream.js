@@ -7,48 +7,111 @@ const { computeBorrowerBalancesPaise, indexDbCollections } = require('../lib/led
 const { startRequestTrace } = require('../lib/otel');
 
 function buildVerifiedReplyText(prompt, ctx) {
-  const q = String(prompt || '').toLowerCase();
+  const q = String(prompt || '').toLowerCase().trim();
   if (ctx.role === 'staff') {
     if (ctx.focusMember) {
       const fm = ctx.focusMember;
       const fb = ctx.focusBal;
       const fv = ctx.focusVillage;
-      if (/paid|pay|due|balance|repay|receipt|did he|did she|status/.test(q)) {
-        const lastPay = ctx.focusLastPay;
-        const payNote = lastPay ? ` Last payment: ${inr(lastPay.amt)} on ${lastPay.d}${lastPay.mode === 'upi' && lastPay.utr ? ' (UPI UTR ' + lastPay.utr + ')' : ''}.` : ' No repayments recorded yet.';
-        return `Verified Status for ${fm.name} (${fm.phone || '-'}, ${fv.name || '-'}): Total Repaid = ${inr(fb.totalPaidRs)}, Current Balance Due = ${inr(fb.dueRs)}, Weekly Installment = ${fb.activeInstRs ? inr(fb.activeInstRs) : '-'} (${fb.remWeeks} week(s) left). Pending UPI proofs: ${ctx.focusPendingProofs}.${payNote}`;
+      const fLastPay = ctx.focusLastPay;
+      const fRcpts = Number(ctx.focusReceiptCount || 0);
+      const fk = ctx.focusKyc || {};
+      const kycTxt = fk.status === 'verified' ? 'Verified & Locked ✓' : fk.status === 'submitted' ? 'Submitted (Pending Admin Verify)' : 'Pending (Not Submitted)';
+      const payNote = fLastPay ? `Last payment: ${inr(fLastPay.amt)} on ${fLastPay.d}${fLastPay.mode === 'upi' && fLastPay.utr ? ' (UTR ' + fLastPay.utr + ')' : ''}.` : 'No repayments recorded yet.';
+
+      if (/kyc|aadhaar|xerox|doc|sign|verify/.test(q)) {
+        return `KYC Status for ${fm.name}: ${kycTxt}. Aadhaar last 4: ${fm.aadhaarLast4 || fk.aadhaar || 'Not added'}. Review/lock docs in Admin Studio -> Verify.`;
       }
-      if (/reply|draft|message|remind/.test(q)) {
-        return `Polite reply draft for ${fm.name}: "Namaskaram ${fm.name} garu, thank you for messaging Gangaya Finance. Your current Khata balance due is ${inr(fb.dueRs)} (weekly installment ${fb.activeInstRs ? inr(fb.activeInstRs) : inr(fb.dueRs)}). Please let us know if you need any receipt or UPI help."`;
+      if (/last pay|receipt|history|utr|recent|transaction|did he|did she/.test(q)) {
+        return `Payment & Receipt History for ${fm.name}: ${fRcpts} official receipt(s) issued, Total Paid = ${inr(fb.totalPaidRs)}, Pending UPI proofs = ${ctx.focusPendingProofs}. ${payNote}`;
       }
-      return `${fm.name} (${fv.name || '-'}): Paid ${inr(fb.totalPaidRs)}, Due ${inr(fb.dueRs)}, Weekly ${fb.activeInstRs ? inr(fb.activeInstRs) : '-'}, Pending proofs ${ctx.focusPendingProofs}. Ask about payments, dues, or reply drafts.`;
+      if (/principal|loan|repay|installment|weekly|week|tenure|cycle/.test(q)) {
+        return `Loan Terms for ${fm.name} (${fv.name || '-'}): Active Principal = ${inr(fb.activePrincipalRs)}, Total Repayable = ${inr(fb.activeRepayableRs)}, Weekly Installment = ${fb.activeInstRs ? inr(fb.activeInstRs) : '-'}, Remaining = ${fb.dueRs > 0 ? inr(fb.dueRs) + ' (' + fb.remWeeks + ' wk left)' : 'Cleared (Rs. 0)'}.`;
+      }
+      if (/reply|draft|message|remind|whatsapp|send/.test(q)) {
+        return `Suggested reply to ${fm.name}: "Namaskaram ${fm.name} garu, your current Gangaya Finance balance due is ${inr(fb.dueRs)}${fb.activeInstRs ? ' (weekly installment ' + inr(fb.activeInstRs) + ')' : ''}. Kindly pay via GangayaPay UPI or on ${fv.day || 'collection day'}. Thank you!"`;
+      }
+      if (/due|balance|owe|left|status|paid|pay/.test(q)) {
+        return `Account Status for ${fm.name} (${fm.phone || '-'}, ${fv.name || '-'}): Current Balance Due = ${inr(fb.dueRs)}, Total Paid = ${inr(fb.totalPaidRs)}, Weekly = ${fb.activeInstRs ? inr(fb.activeInstRs) : '-'} (${fb.remWeeks} wk left). Pending UPI proofs: ${ctx.focusPendingProofs}. ${payNote}`;
+      }
+      if (/hi|hello|hey|help/.test(q)) {
+        return `Viewing ${fm.name} (#${String(fm.id || '').toUpperCase()} · ${fv.name || '-'}). Ask me about their current balance due, last payment & UTR, KYC status (${kycTxt}), or ask to draft a polite reminder message.`;
+      }
+      return `Focus Borrower — ${fm.name} (${fv.name || '-'}, KYC: ${kycTxt}): Due = ${inr(fb.dueRs)}, Total Paid = ${inr(fb.totalPaidRs)}, Receipts = ${fRcpts}, Pending proofs = ${ctx.focusPendingProofs}. ${payNote}`;
     }
+
     const s = ctx.summary;
-    if (/overdue|due|collect|pending/.test(q)) {
-      return `Live Portfolio Snapshot: There are ${s.activeMembers} active borrowers across ${s.villagesCount} villages with a combined outstanding balance of ${inr(s.totalDueRs)}. Currently pending verification: ${s.pendingProofs} UPI proof(s), ${s.pendingLoans} loan request(s), and ${s.pendingApps} onboarding application(s). Use Collect (#fa) for field recording and Verify (#ac) to issue receipts.`;
+    if (/overdue|due|collect|portfolio|total|summary/.test(q)) {
+      return `Portfolio Overview: ${s.activeMembers} active borrowers across ${s.villagesCount} village(s). Total Collected = ${inr(s.totalCollectedRs)}, Net Outstanding Due = ${inr(s.totalDueRs)}. Open Collect (#fa) for weekly route collections.`;
+    }
+    if (/pending|queue|proof|loan|app|verify|approval/.test(q)) {
+      return `Pending Queues Right Now: ${s.pendingProofs} UPI payment proof(s) in Verify (#ac), ${s.pendingLoans} loan request(s) in New Loans (#nl), and ${s.pendingApps} onboarding application(s).`;
     }
     if (/reply|draft|message|remind/.test(q)) {
-      return `Suggested polite reminder draft: "Namaskaram from Gangaya Finance. This is a gentle reminder for your weekly installment. Kindly pay via GangayaPay UPI inside your Digital Khata or keep cash ready on your village collection day. Thank you."`;
+      return `General Reminder Draft: "Namaskaram from Gangaya Finance. Please check your Digital Khata for your current balance due and pay your weekly installment via GangayaPay UPI or on your village collection day. Thank you."`;
     }
-    return `Gangaya Studio AI Summary: Portfolio tracks ${s.activeMembers} active borrowers (${inr(s.totalDueRs)} net due, ${inr(s.totalCollectedRs)} collected overall). Pending queues: ${s.pendingLoans} loan requests, ${s.pendingProofs} payment proofs. Ask about dues, reminders, or drafting customer messages.`;
+    if (/hi|hello|hey|help/.test(q)) {
+      return `Staff Assistant Ready: ${s.activeMembers} active borrowers tracked. Select a customer thread on the left to ask about that specific customer's payments, KYC, or dues, or ask about pending queues.`;
+    }
+    return `Staff Portfolio Summary: ${s.activeMembers} active borrowers · ${inr(s.totalDueRs)} outstanding · ${inr(s.totalCollectedRs)} collected · Queues: ${s.pendingLoans} loan req(s), ${s.pendingProofs} UPI proof(s), ${s.pendingApps} app(s). Select any customer on the left for borrower-specific answers.`;
   }
 
+  // Strictly scoped to the authenticated borrower ONLY — zero access to portfolio or other borrowers
   const m = ctx.member;
   const b = ctx.bal;
   const v = ctx.village;
-  if (/due|balance|left|repay|owe|how much/.test(q)) {
-    if (b.dueRs <= 0) {
-      return `Hello ${m.name}, your Khata account (#${String(m.id || '').toUpperCase()}) currently has Rs. 0 balance due. Total repaid so far is ${inr(b.totalPaidRs)} with 0% pre-closure penalty. You may request a fresh loan cycle from My Khata.`;
+  const lastPay = ctx.lastPay;
+  const rcptCount = Number(ctx.receiptCount || 0);
+  const latestRcpt = ctx.latestReceipt;
+  const pendingProofs = Number(ctx.pendingProofs || 0);
+  const kycStatus = String(ctx.kycStatus || 'pending');
+
+  if (/\b(other|everyone|anyone else|another customer|another member|all member|all borrower|total due|portfolio|someone else)\b/i.test(q)) {
+    return `For your privacy and security, I only have access to your own Khata account (${m.name}, #${String(m.id || '').toUpperCase()}). I cannot view or share any other member's information.`;
+  }
+  if (/^(hi|hello|hey|namaste|namaskaram|help|menu)\b/i.test(q) || /\bwhat can you\b/.test(q)) {
+    return `Namaskaram ${m.name}! I can answer questions strictly about your own Khata (#${String(m.id || '').toUpperCase()}): ask "What is my balance due?", "What is my loan principal?", "When was my last payment?", "Check my KYC status", or "How to pay via UPI?".`;
+  }
+  if (/kyc|aadhaar|aadhar|xerox|thumb|signature|document|docs|lock/.test(q)) {
+    if (kycStatus === 'verified') {
+      return `Your KYC & Aadhaar documents are Verified and Permanently Locked ✓. You are cleared to apply for loans or view your agreement under Agreement & KYC.`;
     }
-    return `Hello ${m.name}, your current verified balance due is ${inr(b.dueRs)}. Weekly installment is ${b.activeInstRs ? inr(b.activeInstRs) : '-'} (${b.remWeeks} week(s) remaining), and total paid so far is ${inr(b.totalPaidRs)}. Early full closure carries 0% pre-closure penalty.`;
+    if (kycStatus === 'submitted') {
+      return `Your KYC documents have been submitted and are pending Admin verification. Once verified, you can apply for new loans directly in My Khata.`;
+    }
+    return `Your KYC is currently pending. Please complete KYC first (upload Aadhaar photo, digital signature, and signed thumb xerox) under Agreement & KYC before applying for a new loan.`;
   }
-  if (/pay|upi|utr|receipt|how to/.test(q)) {
-    return `To pay your installment (${b.activeInstRs ? inr(b.activeInstRs) : inr(b.dueRs)}): open My Khata, tap Pay Installment Now to pay via GangayaPay UPI, submit your 12-digit UTR & payment screenshot, and Admin will verify it to issue an instant QR-verified GF receipt.`;
+  if (/last pay|recent pay|history|receipt|rcpt|utr|latest/.test(q)) {
+    const lpTxt = lastPay ? `Your last recorded repayment was ${inr(lastPay.amt)} on ${lastPay.d}${lastPay.mode === 'upi' && lastPay.utr ? ' (UTR ' + lastPay.utr + ')' : ' (Cash)'}.` : 'No repayments have been recorded on your account yet.';
+    const rcTxt = latestRcpt ? ` You have ${rcptCount} verified receipt(s); latest is #${latestRcpt.id} (${inr(latestRcpt.amt)}).` : ' No digital receipts issued yet.';
+    const pfTxt = pendingProofs > 0 ? ` You also have ${pendingProofs} UPI proof(s) awaiting Admin verification.` : '';
+    return `${lpTxt}${rcTxt}${pfTxt}`;
   }
-  if (/visit|day|village|when/.test(q)) {
-    return `Your registered village is ${v.name || '-'} and the weekly collection visit day is ${v.day || 'scheduled weekly'}. Verified receipts and due updates appear automatically in your Notifications and Passbook tabs.`;
+  if (/principal|borrowed|loan amount|repayable|total loan|tenure|interest|pre.?clos|penalty/.test(q)) {
+    if (!b.activePrincipalRs && !b.allPrincipalRs) {
+      return `You currently have no active disbursed loan. Complete KYC under Agreement & KYC if pending, then request a loan in My Khata (0% pre-closure penalty on all loans).`;
+    }
+    return `Your Loan Details: Principal = ${inr(b.activePrincipalRs || b.allPrincipalRs)}, Total Repayable = ${inr(b.activeRepayableRs || b.allRepayableRs)}, Weekly Installment = ${b.activeInstRs ? inr(b.activeInstRs) : '-'}, Total Paid = ${inr(b.totalPaidRs)}, Pre-closure Fee = 0% anytime.`;
   }
-  return `Namaskaram ${m.name}! Account #${String(m.id || '').toUpperCase()} (${v.name || 'Member'}) — Current Balance Due: ${inr(b.dueRs)} | Total Paid: ${inr(b.totalPaidRs)} | Weekly Installment: ${b.activeInstRs ? inr(b.activeInstRs) : 'Rs. 0'} | Pre-closure fee: 0%. Ask me about your balance, UPI payment steps, receipts, or collection day.`;
+  if (/urgency|emergency|quarter|limit|trust|score/.test(q)) {
+    return `Urgency Loans are available once per calendar quarter with supporting emergency proof documents (subject to KYC completion and limit eligibility). View your Trust Score & Quarterly Urgency card in My Khata.`;
+  }
+  if (/due|balance|left|repay|owe|how much|remaining|close|noc/.test(q)) {
+    if (b.dueRs <= 0) {
+      return `Hello ${m.name}, your Khata account (#${String(m.id || '').toUpperCase()}) has Rs. 0 balance due (Loan Cleared ✓). Total repaid is ${inr(b.totalPaidRs)} across ${rcptCount} receipt(s). You can download your NOC in My Khata.`;
+    }
+    return `Hello ${m.name}, your current verified balance due is ${inr(b.dueRs)}. Weekly installment is ${b.activeInstRs ? inr(b.activeInstRs) : '-'} (${b.remWeeks} week(s) left), and you have paid ${inr(b.totalPaidRs)} so far. Pre-closure fee is 0%.`;
+  }
+  if (/pay|upi|proof|how to|qr|phonepe|gpay|scanner/.test(q)) {
+    return `To pay (${b.activeInstRs ? inr(b.activeInstRs) + ' weekly' : inr(b.dueRs) + ' due'}): open My Khata, tap Pay Installment Now, complete GangayaPay UPI payment, and submit your 12-digit UTR & screenshot. Instant verification issues a QR-verified receipt.`;
+  }
+  if (/visit|day|village|when|collect|schedule/.test(q)) {
+    return `Your registered village is ${v.name || '-'} and weekly collection visits take place on ${v.day || 'your scheduled village visit day'}.`;
+  }
+  if (/pin|password|otp|email|profile|phone|dob/.test(q)) {
+    return `Your profile (${m.name} · ${m.phone}) has email ${m.email ? m.email : 'not yet added'}. You can update your PIN, notification preferences, or email anytime inside the Profile tab.`;
+  }
+  return `For your account (${m.name} · #${String(m.id || '').toUpperCase()}): Due = ${inr(b.dueRs)}, Paid = ${inr(b.totalPaidRs)} (${rcptCount} receipts), Weekly = ${b.activeInstRs ? inr(b.activeInstRs) : 'Rs. 0'}, KYC = ${kycStatus.toUpperCase()}, Visit Day = ${v.day || '-'}. Ask a specific question about your balance, last payment, KYC, loan terms, or UPI payment steps.`;
 }
 
 function streamWordsAsSse(res, fullText, meta) {
@@ -139,12 +202,16 @@ module.exports = async (req, res) => {
     }
 
     const db = await trace.traceSpan('db_load', () => loadDb());
-    const staffSess = getStaffSession(req, body, db);
-    const custTok = !staffSess.ok ? extractCustomerTokenFromReq(req, body) : '';
+    const reqScope = String(body.scope || '').trim().toLowerCase();
+    const staffSess = reqScope === 'client' ? { ok: false } : getStaffSession(req, body, db);
+    const custTok = (!staffSess.ok || reqScope === 'client') ? extractCustomerTokenFromReq(req, body) : '';
     const custRes = custTok ? verifyCustomerTokenWithDb(custTok, db) : null;
     const custMember = custRes ? custRes.member : null;
     if (!staffSess.ok && !custMember) {
       return res.status(403).json({ ok: false, error: 'Sign in required to use Khata AI Assistant' });
+    }
+    if (!staffSess.ok && custMember && body.mid && String(body.mid).trim() !== String(custMember.id)) {
+      return res.status(403).json({ ok: false, error: 'Access denied: cannot view another borrower account' });
     }
 
     let ctx;
@@ -177,15 +244,24 @@ module.exports = async (req, res) => {
       const focusPays = focusMember ? (db.txns || []).filter((t) => t && t.mid === focusMember.id && t.type === 'pay') : [];
       const focusLastPay = focusPays.length ? focusPays[focusPays.length - 1] : null;
       const focusPendingProofs = focusMember ? (db.proofs || []).filter((p) => p && p.mid === focusMember.id && p.status === 'pending').length : 0;
-      ctx = { role: 'staff', summary, focusMember, focusBal, focusVillage, focusLastPay, focusPendingProofs };
+      const focusReceiptCount = focusMember ? (db.rcpts || []).filter((r) => r && r.mid === focusMember.id).length : 0;
+      const focusKyc = focusMember && db.kyc ? (db.kyc[focusMember.id] || null) : null;
+      ctx = { role: 'staff', summary, focusMember, focusBal, focusVillage, focusLastPay, focusPendingProofs, focusReceiptCount, focusKyc };
       systemContext = focusMember
-        ? `You are Gangaya Finance Staff AI Assistant answering about borrower ${focusMember.name} (${focusMember.phone || '-'}). Verified facts ONLY: Paid=${inr(focusBal.totalPaidRs)}, Due=${inr(focusBal.dueRs)}, Weekly=${inr(focusBal.activeInstRs)}, PendingProofs=${focusPendingProofs}${focusLastPay ? `, LastPay=${inr(focusLastPay.amt)} on ${focusLastPay.d}` : ''}. Portfolio totalDue=${inr(summary.totalDueRs)}. Keep answers under 90 words.`
+        ? `You are Gangaya Finance Staff AI Assistant answering ONLY about borrower ${focusMember.name} (${focusMember.phone || '-'}, ${focusVillage.name || '-'}). Verified facts ONLY: Principal=${inr(focusBal.activePrincipalRs)}, Paid=${inr(focusBal.totalPaidRs)}, Due=${inr(focusBal.dueRs)}, Weekly=${inr(focusBal.activeInstRs)}, Receipts=${focusReceiptCount}, KYC=${focusKyc && focusKyc.status ? focusKyc.status : 'pending'}, PendingProofs=${focusPendingProofs}${focusLastPay ? `, LastPay=${inr(focusLastPay.amt)} on ${focusLastPay.d}` : ''}. Keep answers under 90 words and tailored to the exact question.`
         : `You are Gangaya Finance Staff AI Assistant. Use ONLY these verified live figures: ${JSON.stringify(summary)}. Keep answers under 90 words.`;
     } else {
       const bal = computeBorrowerBalancesPaise(db, custMember.id);
       const village = (db.villages || []).find((v) => v && v.id === custMember.vid) || { name: '-', day: '' };
-      ctx = { role: 'customer', member: custMember, bal, village };
-      systemContext = `You are Gangaya Finance Borrower Assistant for ${custMember.name}. Verified facts ONLY: Due=${inr(bal.dueRs)}, Paid=${inr(bal.totalPaidRs)}, Weekly=${inr(bal.activeInstRs)}, RemWeeks=${bal.remWeeks}, Village=${village.name} (${village.day}), PreclosureFee=0%. Keep answers under 85 words.`;
+      const myPays = (db.txns || []).filter((t) => t && t.mid === custMember.id && t.type === 'pay');
+      const lastPay = myPays.length ? myPays[myPays.length - 1] : null;
+      const myRcpts = (db.rcpts || []).filter((r) => r && r.mid === custMember.id);
+      const latestReceipt = myRcpts.length ? myRcpts[myRcpts.length - 1] : null;
+      const pendingProofs = (db.proofs || []).filter((p) => p && p.mid === custMember.id && p.status === 'pending').length;
+      const kRec = db.kyc && db.kyc[custMember.id];
+      const kycStatus = kRec && kRec.status ? (kRec.redo ? 'redo_required' : kRec.status) : 'pending';
+      ctx = { role: 'customer', member: custMember, bal, village, lastPay, receiptCount: myRcpts.length, latestReceipt, pendingProofs, kycStatus };
+      systemContext = `You are Gangaya Finance Borrower Assistant strictly scoped to ONLY ${custMember.name} (#${String(custMember.id || '').toUpperCase()}). NEVER reveal any other borrower or portfolio total. Verified self facts ONLY: Principal=${inr(bal.activePrincipalRs || bal.allPrincipalRs)}, Due=${inr(bal.dueRs)}, Paid=${inr(bal.totalPaidRs)}, Weekly=${inr(bal.activeInstRs)}, RemWeeks=${bal.remWeeks}, Receipts=${myRcpts.length}${latestReceipt ? ' (latest #' + latestReceipt.id + ')' : ''}${lastPay ? `, LastPay=${inr(lastPay.amt)} on ${lastPay.d}` : ''}, PendingProofs=${pendingProofs}, KYC=${kycStatus}, Village=${village.name} (${village.day}), PreclosureFee=0%. Answer ONLY what the borrower asked in under 85 words.`;
     }
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');

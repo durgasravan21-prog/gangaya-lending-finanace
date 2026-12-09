@@ -96,7 +96,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v34';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v35';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -426,7 +426,7 @@ const save=(opts)=>{
   };
   writeLocalSafe();
   clearTimeout(syncTimer);
-  const delay=(opts&&opts.immediate)?10:400;
+  const delay=(opts&&opts.immediate)?10:120;
   syncTimer=setTimeout(async()=>{
     if(typeof fetch!=='function')return;
     const authPart = getApiAuthPayload(opts);
@@ -460,7 +460,7 @@ const save=(opts)=>{
       } else {
         const errMsg = (data && data.error) || ('HTTP '+(res?res.status:'ERR'));
         if(window.appNet) window.appNet.saveError = errMsg;
-        if (typeof toast === 'function') toast(tr('Cloud DB sync failed — please check internet & retry', 'డేటాబేస్ సేవ్ కాలేదు — దయచేసి మళ్లీ ప్రయత్నించండి'));
+        if (typeof toast === 'function') toast(tr('Could not save changes — please check internet & retry', 'మార్పులు సేవ్ కాలేదు — ఇంటర్నెట్ తనిఖీ చేసి మళ్లీ ప్రయత్నించండి'));
       }
     }catch(e){
       if(window.appNet){
@@ -686,6 +686,24 @@ async function requestPhoneIpApproval() {
 
 async function manageAdminIp(action, ipVal, extra) {
   if (typeof safeFetch !== 'function') return;
+  const gate = (typeof window !== 'undefined' && window.adminIpGate) ? window.adminIpGate : (window.adminIpGate = { allowedIps: [], lockEnabled: true, ip: '' });
+  const prevAllowed = Array.isArray(gate.allowedIps) ? gate.allowedIps.slice() : [];
+  const prevLock = gate.lockEnabled;
+
+  // Optimistic instant UI feedback
+  if (action === 'remove_ip' && ipVal && prevAllowed.length > 1) {
+    gate.allowedIps = prevAllowed.filter(x => x !== ipVal);
+    draw();
+  } else if (action === 'remove_ips' && extra && Array.isArray(extra.ips) && extra.ips.length) {
+    const rmSet = new Set(extra.ips);
+    gate.allowedIps = prevAllowed.filter(x => !rmSet.has(x));
+    if (gate.allowedIps.length === 0) gate.lockEnabled = false;
+    draw();
+  } else if (action === 'toggle_lock' && extra) {
+    gate.lockEnabled = Boolean(extra.enabled);
+    draw();
+  }
+
   try {
     const res = await safeFetch('/api/admin-gate', {
       method: 'POST',
@@ -698,14 +716,43 @@ async function manageAdminIp(action, ipVal, extra) {
       window.adminIpGate.allowedIps = out.allowedIps || [];
       window.adminIpGate.lockEnabled = out.lockEnabled !== false;
       window.adminIpGate.ip = out.ip || window.adminIpGate.ip;
-      toast(tr('Authorized Admin IPs updated ✓', 'అధీకృత అడ్మిన్ IPలు అప్‌డేట్ అయ్యాయి ✓'));
+      if (S && S.settings) {
+        S.settings.allowedAdminIps = window.adminIpGate.allowedIps.slice();
+        S.settings.adminIpLock = window.adminIpGate.lockEnabled;
+      }
+      toast(out.lockDisabledOnEmpty
+        ? tr('All selected IPs removed & IP Lock turned off ✓', 'ఎంచుకున్న IPలన్నీ తొలగించబడ్డాయి & IP లాక్ ఆఫ్ అయింది ✓')
+        : tr('Authorized Admin IPs updated ✓', 'అధీకృత అడ్మిన్ IPలు అప్‌డేట్ అయ్యాయి ✓'));
       draw();
     } else {
+      gate.allowedIps = prevAllowed;
+      gate.lockEnabled = prevLock;
+      draw();
       toast((out && out.error) || tr('Failed to update IP list', 'IP అప్‌డేట్ విఫలమైంది'));
     }
   } catch (e) {
+    gate.allowedIps = prevAllowed;
+    gate.lockEnabled = prevLock;
+    draw();
     toast(tr('Network error updating IP list', 'నెట్‌వర్క్ లోపం'));
   }
+}
+
+function selectAllAdminIps(checked) {
+  const boxes = typeof document !== 'undefined' && document.querySelectorAll ? document.querySelectorAll('input[name="ip_sel_chk"]') : [];
+  boxes.forEach((b) => { b.checked = Boolean(checked); });
+  const master = typeof document !== 'undefined' ? $('#ip_sel_all') : null;
+  if (master) master.checked = Boolean(checked);
+}
+
+async function removeSelectedAdminIps() {
+  const boxes = typeof document !== 'undefined' && document.querySelectorAll ? document.querySelectorAll('input[name="ip_sel_chk"]:checked') : [];
+  const ips = Array.from(boxes).map((b) => String(b.value || '').trim()).filter(Boolean);
+  if (!ips.length) {
+    toast(tr('Select at least one IP address to remove', 'తొలగించడానికి కనీసం ఒక IPని ఎంచుకోండి'));
+    return;
+  }
+  await manageAdminIp('remove_ips', '', { ips });
 }
 if (isAppInstalled()) {
   window.pwaInstalled = true;
@@ -2394,7 +2441,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v34')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v35')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -2711,57 +2758,63 @@ async function publishAnnouncement() {
     ts: Date.now()
   };
   S.announcements.unshift(ann);
-  try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
-  if (typeof safeFetch === 'function') {
-    await safeFetch('/api/db', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(Object.assign({}, S, getApiAuthPayload()))
-    }).catch(() => {});
-  }
-
-  if (alsoBroadcast && typeof safeFetch === 'function') {
-    safeFetch('/api/mail-notify', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(Object.assign({
-        event: 'broadcast_customer_email',
-        payload: {
-          vid,
-          filterMode: 'all',
-          subject: title,
-          badge: category,
-          message,
-          includeLoanSummary: false,
-          requireAck: reqAck,
-          sendEmail: true,
-          sendInApp: true
-        }
-      }, getApiAuthPayload()))
-    }).catch(() => {});
-  } else if (reqAck && typeof safeFetch === 'function') {
-    await safeFetch('/api/db', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(Object.assign({
-        action: 'send_admin_notice',
-        title,
-        message,
-        tone,
-        targetMode: vid === 'all' ? 'all' : 'village',
-        targetVid: vid === 'all' ? '' : vid,
-        sendEmail: false
-      }, getApiAuthPayload()))
-    }).catch(() => {});
-  }
-
   if ($('#pub_title')) $('#pub_title').value = '';
   if ($('#pub_msg')) $('#pub_msg').value = '';
-  toast(tr('Published live in app for all matching participants ✓', 'యాప్‌లో అందరికీ ప్రచురించబడింది ✓'));
+  try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
+  toast(tr('Publishing notice live...', 'ప్రకటన ప్రచురిస్తోంది...'));
   draw();
+
+  if (typeof safeFetch === 'function') {
+    const syncJobs = [
+      safeFetch('/api/db', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(Object.assign({}, S, getApiAuthPayload()))
+      }).catch(() => null)
+    ];
+    if (alsoBroadcast) {
+      syncJobs.push(safeFetch('/api/mail-notify', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(Object.assign({
+          event: 'broadcast_customer_email',
+          payload: {
+            vid,
+            filterMode: 'all',
+            subject: title,
+            badge: category,
+            message,
+            includeLoanSummary: false,
+            requireAck: reqAck,
+            sendEmail: true,
+            sendInApp: true
+          }
+        }, getApiAuthPayload()))
+      }).catch(() => null));
+    } else if (reqAck) {
+      syncJobs.push(safeFetch('/api/db', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(Object.assign({
+          action: 'send_admin_notice',
+          title,
+          message,
+          tone,
+          targetMode: vid === 'all' ? 'all' : 'village',
+          targetVid: vid === 'all' ? '' : vid,
+          sendEmail: false
+        }, getApiAuthPayload()))
+      }).then(r => safeJson(r)).then(out => {
+        if (out && Array.isArray(out.adminNotices)) { S.adminNotices = out.adminNotices; draw(); }
+      }).catch(() => null));
+    }
+    Promise.allSettled(syncJobs).then(() => {
+      toast(tr('Published live in app for all matching participants ✓', 'యాప్‌లో అందరికీ ప్రచురించబడింది ✓'));
+    });
+  }
 }
 
 function toggleAnnouncement(id, field) {
@@ -2769,16 +2822,16 @@ function toggleAnnouncement(id, field) {
   if (!a) return;
   if (field === 'pin') a.pinned = !a.pinned;
   else if (field === 'active') a.active = (a.active === false);
-  save();
-  toast(tr('Notice updated ✓', 'ప్రకటన అప్‌డేట్ అయింది ✓'));
+  save({ immediate: true });
+  toast(tr(field === 'active' ? (a.active === false ? 'Notice closed ✓' : 'Notice reopened ✓') : 'Notice updated ✓', 'ప్రకటన అప్‌డేట్ అయింది ✓'));
   draw();
 }
 
 function deleteAnnouncement(id) {
   if (!confirm(tr('Delete this published announcement?', 'ఈ ప్రకటనను తొలగించాలా?'))) return;
   S.announcements = (S.announcements || []).filter(x => x && x.id !== id);
-  save();
-  toast(tr('Announcement deleted', 'ప్రకటన తొలగించబడింది'));
+  save({ immediate: true });
+  toast(tr('Announcement deleted ✓', 'ప్రకటన తొలగించబడింది ✓'));
   draw();
 }
 
@@ -5368,7 +5421,7 @@ async function savePay(id,mode){
   if(!['cash','upi'].includes(mode))return $('#pe').textContent='Invalid mode';
   const btn=$('#save_pay_btn');
   if(_nativeFetch||typeof fetch==='function'){
-    if(btn){btn.disabled=true;btn.textContent=tr('Saving to Server DB...','డేటాబేస్‌లో సేవ్ అవుతోంది...');}
+    if(btn){btn.disabled=true;btn.textContent=tr('Recording payment & issuing receipt...','చెల్లింపు నమోదు & రసీదు జారీ చేస్తోంది...');}
     try{
       const rcptNo='RCPT'+String(Date.now()).slice(-6);
       const res=await safeFetch('/api/db',{
@@ -5388,7 +5441,7 @@ async function savePay(id,mode){
       const out=res?await res.json().catch(()=>null):null;
       if(!res||!res.ok||!out||!out.ok){
         if(btn){btn.disabled=false;btn.textContent=tr('Record payment','చెల్లింపు నమోదు');}
-        return $('#pe').textContent=(out&&out.error)||tr('Server sync failed — payment NOT saved and email NOT sent. Please retry.','సర్వర్ సింక్ విఫలమైంది — రసీదు సేవ్ కాలేదు మరియు మెయిల్ పంపబడలేదు. దయచేసి మళ్లీ ప్రయత్నించండి.');
+        return $('#pe').textContent=(out&&out.error)||tr('Could not record payment — please retry.','చెల్లింపు నమోదు విఫలమైంది — మళ్లీ ప్రయత్నించండి.');
       }
       if(!S.txns.some(x=>x&&x.id===out.txn.id))S.txns.push(out.txn);
       if(!S.rcpts.some(x=>x&&x.id===out.rcpt.id))S.rcpts.push(out.rcpt);
@@ -5401,7 +5454,7 @@ async function savePay(id,mode){
       try{localStorage.setItem('g_db',JSON.stringify(S))}catch(ex){}
       closeM();chime();
       setTimeout(()=>showR(out.rcpt.id),0);
-      toast(tr('Payment synced to DB & receipt emailed ✓','చెల్లింపు డేటాబేస్‌లో సేవ్ & రసీదు పంపబడింది ✓'));
+      toast(tr('Payment recorded & receipt emailed ✓','చెల్లింపు నమోదైంది & రసీదు పంపబడింది ✓'));
       draw();
       return;
     }catch(netErr){
@@ -5950,6 +6003,15 @@ async function submitCreateFieldRequestAdmin() {
 
 async function closeFieldRequestAdmin(reqId) {
   if (!isStaff() || U.role !== 'a' || !reqId) return;
+  const reqObj = (Array.isArray(S.fieldRequests) ? S.fieldRequests : []).find(x => x && x.id === reqId);
+  const prevActive = reqObj ? reqObj.active : undefined;
+  if (reqObj) {
+    reqObj.active = false;
+    reqObj.closedAt = Date.now();
+    try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
+    toast(tr('Field request closed ✓', 'ఫీల్డ్ అభ్యర్థన మూసివేయబడింది ✓'));
+    draw();
+  }
   try {
     const res = await safeFetch('/api/db', {
       method: 'POST',
@@ -5960,10 +6022,15 @@ async function closeFieldRequestAdmin(reqId) {
     const out = await safeJson(res);
     if (res && res.ok && out && out.ok) {
       if (Array.isArray(out.fieldRequests)) S.fieldRequests = out.fieldRequests;
-      toast(tr('Field request closed ✓', 'ఫీల్డ్ అభ్యర్థన మూసివేయబడింది ✓'));
+      if (!reqObj) { toast(tr('Field request closed ✓', 'ఫీల్డ్ అభ్యర్థన మూసివేయబడింది ✓')); draw(); }
+    } else if (reqObj) {
+      reqObj.active = prevActive;
+      toast((out && out.error) || tr('Could not close field request', 'మూసివేయడం విఫలమైంది'));
       draw();
     }
-  } catch (e) {}
+  } catch (e) {
+    if (reqObj) { reqObj.active = prevActive; draw(); }
+  }
 }
 
 async function submitDirectAdminNoticeAdmin() {
@@ -5982,7 +6049,8 @@ async function submitDirectAdminNoticeAdmin() {
     return;
   }
   const btn = $('#an_adm_btn');
-  if (btn) btn.disabled = true;
+  const prevTxt = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = tr('Sending notice...', 'నోటీసు పంపుతోంది...'); }
   try {
     const res = await safeFetch('/api/db', {
       method: 'POST',
@@ -6012,12 +6080,21 @@ async function submitDirectAdminNoticeAdmin() {
   } catch (e) {
     if (errEl) errEl.textContent = tr('Network error sending notice', 'నెట్‌వర్క్ లోపం');
   } finally {
-    if (btn) btn.disabled = false;
+    if (btn) { btn.disabled = false; if (prevTxt) btn.textContent = prevTxt; }
   }
 }
 
 async function closeAdminNoticeAdmin(noticeId) {
   if (!isStaff() || U.role !== 'a' || !noticeId) return;
+  const nObj = (Array.isArray(S.adminNotices) ? S.adminNotices : []).find(x => x && x.id === noticeId);
+  const prevActive = nObj ? nObj.active : undefined;
+  if (nObj) {
+    nObj.active = false;
+    nObj.closedAt = Date.now();
+    try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
+    toast(tr('Notice closed ✓', 'నోటీసు మూసివేయబడింది ✓'));
+    draw();
+  }
   try {
     const res = await safeFetch('/api/db', {
       method: 'POST',
@@ -6028,10 +6105,15 @@ async function closeAdminNoticeAdmin(noticeId) {
     const out = await safeJson(res);
     if (res && res.ok && out && out.ok) {
       if (Array.isArray(out.adminNotices)) S.adminNotices = out.adminNotices;
-      toast(tr('Notice closed ✓', 'నోటీసు మూసివేయబడింది ✓'));
+      if (!nObj) { toast(tr('Notice closed ✓', 'నోటీసు మూసివేయబడింది ✓')); draw(); }
+    } else if (nObj) {
+      nObj.active = prevActive;
+      toast((out && out.error) || tr('Could not close notice', 'మూసివేయడం విఫలమైంది'));
       draw();
     }
-  } catch (e) {}
+  } catch (e) {
+    if (nObj) { nObj.active = prevActive; draw(); }
+  }
 }
 
 function vNt() {
@@ -6697,7 +6779,7 @@ if(_nativeFetch||typeof fetch==='function'){
     const now=Date.now();p.status='verified';p.updatedAt=now;p.ts=Math.max(p.ts||0,now);p.receiptId=out.rcpt.id;
     note(p.mid,`UPI payment of Rs. ${p.amt} verified & credited. Receipt #${out.rcpt.id}.`,`మీ ${inr(p.amt)} UPI చెల్లింపు ధృవీకరించబడి జమ చేయబడింది. రసీదు #${out.rcpt.id}.`);
     try{localStorage.setItem('g_db',JSON.stringify(S))}catch(ex){}
-    chime();toast(tr('Payment synced to DB & receipt emailed ✓','చెల్లింపు డేటాబేస్‌లో జమ & రసీదు పంపబడింది ✓'));draw();return;
+    chime();toast(tr('UPI payment verified & receipt emailed ✓','UPI చెల్లింపు ధృవీకరించబడింది & రసీదు పంపబడింది ✓'));draw();return;
   }catch(e){return toast(tr('Network error — proof NOT approved','నెట్‌వర్క్ లోపం — మళ్లీ ప్రయత్నించండి'));}
 }
 const e=rec(p.mid,p.amt,'upi',p.utr,'Client',{skipReceiptEmail:true});if(e)return toast(e);
@@ -6784,12 +6866,15 @@ return appsCard + `<div class="card"><h3>${adm?tr('Disburse a loan','రుణ�
 })+nlPaged.pagerHtml;})()}</div>`}
 const lf=()=>[$('#lm').value,+$('#la').value,+$('#lr').value,+$('#li').value];
 function calcNewLoanPreview(v){const a=Number(v);const rEl=$('#lr'),iEl=$('#li');if(a>0){const r=Math.round(a*1.2),i=Math.max(1,Math.round(r/20));if(rEl&&(!rEl.value||rEl.dataset.auto==='1')){rEl.value=r;rEl.dataset.auto='1';}if(iEl&&(!iEl.value||iEl.dataset.auto==='1')){iEl.value=i;iEl.dataset.auto='1';}}else{if(rEl&&rEl.dataset.auto==='1')rEl.value='';if(iEl&&iEl.dataset.auto==='1')iEl.value='';}}
+const isBorrowerKycDone=m=>{const k=m&&S.kyc&&S.kyc[m.id];return Boolean(k&&(k.status==='verified'||k.status==='submitted')&&!k.redo);};
 function disb(){let[m,a,r,i]=lf();if(a>0&&(!r||r<=0))r=Math.round(a*1.2);if(r>0&&(!i||i<=0))i=Math.max(1,Math.round(r/20));const e=mkLoan(m,a,r,i,'Admin');if(e)return $('#le').textContent=e;toast(tr('Loan disbursed','రుణం మంజూరైంది'));draw()}
 function reqL(){
   let[m,a,r,i]=lf();
+  const targetM=mem(m);
+  if(targetM && !isBorrowerKycDone(targetM)) return $('#le').textContent=tr(`KYC not completed for ${nm(targetM)} — please have the customer complete KYC first before applying for a loan.`, `${nm(targetM)} KYC పూర్తి కాలేదు — రుణం అభ్యర్థించే ముందు దయచేసి ముందుగా KYC పూర్తి చేయండి.`);
   if(a>0&&(!r||r<=0))r=Math.round(a*1.2);
   if(r>0&&(!i||i<=0))i=Math.max(1,Math.round(r/20));
-  const e=loanErr(mem(m),a,r,i);
+  const e=loanErr(targetM,a,r,i);
   if(e)return $('#le').textContent=e;
   const reqItem = {id:uid(),mid:m,amt:a,repay:r,inst:i,by:'Collector',status:'pending',d:ist(),ts:Date.now()};
   S.reqs.push(reqItem);
@@ -7129,6 +7214,24 @@ const applyUI=m=>{
     `;
   }
 
+  if (!isBorrowerKycDone(m)) {
+    return `
+      <div class="card" style="border-top:3px solid #E50914">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <div>
+            <span class="chip bad-t">${tr('KYC REQUIRED FIRST','ముందుగా KYC పూర్తి చేయాలి')}</span>
+            <h3 style="margin:8px 0 4px">${tr('Complete Your KYC Before Applying for a Loan','రుణం దరఖాస్తు చేసే ముందు KYC పూర్తి చేయండి')}</h3>
+          </div>
+        </div>
+        <p class="mute" style="margin:4px 0 12px">${tr('Your Digital KYC (Aadhaar Photo, Digital Signature & Signed Thumb Xerox) is not submitted yet. Please complete KYC first before applying for a loan.','మీ డిజిటల్ KYC (ఆధార్ ఫోటో, డిజిటల్ సంతకం & వేలిముద్ర జిరాక్స్) ఇంకా సమర్పించబడలేదు. రుణానికి దరఖాస్తు చేసే ముందు దయచేసి ముందుగా KYC పూర్తి చేయండి.')}</p>
+        <div class="row">
+          <button type="button" class="gold grow" onclick="kycM_client('${m.id}')">${tr('Complete KYC First →','ముందుగా KYC పూర్తి చేయండి →')}</button>
+          <button type="button" class="ghost" onclick="window.cTab='agreement';draw()">${tr('Open Agreement & KYC Tab','ఒప్పందం & KYC చూడండి')}</button>
+        </div>
+      </div>
+    `;
+  }
+
   const defAmt=window.prefillLoanAmt||'';
   const defWks=window.prefillLoanWeeks||20;
   const pv=calcLoanMetrics(Number(defAmt)||10000,defWks);
@@ -7162,6 +7265,13 @@ const applyUI=m=>{
   `;
 };
 function applyL(id){
+  const m=mem(id);
+  if(m && !isBorrowerKycDone(m)){
+    if($('#re')) $('#re').textContent=tr('Please complete KYC first before applying for a loan.','రుణానికి దరఖాస్తు చేసే ముందు దయచేసి ముందుగా KYC పూర్తి చేయండి.');
+    toast(tr('Please complete KYC first before applying for a loan','రుణానికి దరఖాస్తు చేసే ముందు ముందుగా KYC పూర్తి చేయండి'));
+    kycM_client(m.id);
+    return;
+  }
   const a=+$('#ra').value;
   if(!(a>0))return $('#re').textContent=tr('Enter an amount above 0','0 కంటే ఎక్కువ మొత్తం నమోదు చేయండి');
   const w=Number(window.prefillLoanWeeks||20);
@@ -7385,6 +7495,9 @@ async function submitUrgencyLoan(mid) {
   const errEl = $('#ure');
   const setErr = (msg) => { if (errEl) errEl.textContent = msg; return; };
   if (!m) return setErr(tr('Member record not found', 'సభ్యుడు కనుగొనబడలేదు'));
+  if (!isBorrowerKycDone(m)) {
+    return setErr(tr('Please complete KYC first under Agreement & KYC before applying for an urgency loan.', 'అత్యవసర రుణానికి దరఖాస్తు చేసే ముందు దయచేసి ముందుగా KYC పూర్తి చేయండి.'));
+  }
 
   const st = getMemberQuarterlyUrgencyStatus(m.id);
   if (!st.eligible) {
@@ -7576,7 +7689,7 @@ function loadAiAssistantModule(){
   if(_aiScriptLoading)return _aiScriptLoading;
   _aiScriptLoading=new Promise((resolve)=>{
     const sc=document.createElement('script');
-    sc.src='/assets/ai-assistant.js?v=34';
+    sc.src='/assets/ai-assistant.js?v=35';
     sc.defer=true;
     sc.onload=()=>resolve((typeof window!=='undefined'&&window.__GF_AI_ASSISTANT)||null);
     sc.onerror=()=>resolve(null);
@@ -7597,13 +7710,15 @@ async function askKhataAiStream(scope, mid){
     return;
   }
   const focusMid = mid || (scope === 'staff' && typeof window !== 'undefined' ? (window.suM || '') : '');
+  const reqHeaders = scope === 'staff' ? getStaffHeaders() : {};
+  const baseAuth = scope === 'staff' ? getApiAuthPayload() : getApiAuthPayload();
   await mod.streamKhataAi({
     prompt,
     outEl,
     statusEl:stEl,
     btnEl,
-    headers:getStaffHeaders(),
-    authBody:Object.assign(getApiAuthPayload(), focusMid ? { mid: focusMid } : {}),
+    headers:reqHeaders,
+    authBody:Object.assign({}, baseAuth, { scope: scope === 'staff' ? 'staff' : 'client' }, focusMid ? { mid: focusMid } : {}),
     loadingLabel:tr('Streaming...','వస్తోంది...'),
     thinkingLabel:tr('Connecting to Khata AI...','AI కనెక్ట్ అవుతోంది...'),
     streamingLabel:tr('Streaming answer live...','సమాధానం లైవ్‌లో వస్తోంది...')
@@ -7624,7 +7739,7 @@ const msgs=id=>S.chats[id]||(S.chats[id]=[]);
 const thread=(id,me)=>msgs(id).map(x=>{const sender=(x.f==='m'||x.f==='c'||x.from==='m')?'c':(x.from==='admin'||x.f==='a'?'a':x.f);const txt=x.t||x.text||'';const isSelf=sender===me||(me==='a'&&sender==='a');return `<div style="text-align:${isSelf?'right':'left'};margin:6px 0"><span class="chip" style="display:inline-block;max-width:85%;white-space:pre-wrap;text-align:left;border-color:${isSelf?'var(--brass)':'var(--line)'}">${esc(txt)}</span></div>`;}).join('')||`<p class="mute">${tr('No messages yet. Start the conversation below!','సందేశాలు ఇంకా లేవు. క్రింద నుండి సందేశం పంపండి!')}</p>`;
 function send(id,f){const i=$('#cm'),t=(i?i.value:'').trim().slice(0,500);if(!t)return;const arr=msgs(id);if(f!=='c'){arr.forEach(m=>{if(isIncomingChatMsg(m))m.seenByAdmin=true;});}arr.push({f,t,ts:Date.now()});draw();if(f==='c'){syncAndNotifyAdmin('support_message',{mid:id,text:t});}else{if(typeof note==='function')note(id,`Admin sent you a support message: ${t}`,`అడ్మిన్ నుండి సందేశం: ${t}`);save({immediate:true});toast(tr('Message sent to customer ✓','కస్టమర్‌కు సందేశం పంపబడింది ✓'));}$('#cm')?.focus()}
 const chatBox=(id,me)=>`<div style="max-height:280px;overflow:auto">${thread(id,me)}</div><div class="row" style="margin-top:10px"><input id="cm" class="grow" maxlength="500" data-live="1" placeholder="${tr('Type a message','సందేశం టైప్ చేయండి')}" onkeydown="if(event.key==='Enter')send('${id}','${me}')"><button class="gold" onclick="send('${id}','${me}')">${tr('Send','పంపు')}</button></div>`;
-const chatUI=m=>`<div class="card"><h3>${tr('Help & Support','సహాయం మరియు మద్దతు')}</h3>${chatBox(m.id,'c')}${aiWidgetHtml('client')}</div>`;
+const chatUI=m=>`<div class="card"><h3>${tr('Help & Support','సహాయం మరియు మద్దతు')}</h3>${chatBox(m.id,'c')}${aiWidgetHtml('client', m.id)}</div>`;
 
 /* Receipts & Offline Vector SVG QR Generator */
 function buildQrSvg(text, size) {
@@ -9416,13 +9531,18 @@ function vSt(){
             ${tr('Current IP:', 'ప్రస్తుత IP:')} <b>${esc(gate.ip || tr('Loading...', 'లోడ్ అవుతోంది...'))}</b> ·
             ${tr('Admin Link:', 'అడ్మిన్ లింక్:')} <a href="/admin" style="color:var(--gold);text-decoration:underline">/admin</a>
           </p>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <label class="chk" style="margin:0;font-size:12px"><input type="checkbox" id="ip_sel_all" onchange="selectAllAdminIps(this.checked)"><span><b>${tr('Select All IPs','అన్ని IPలు ఎంచుకోండి')}</b> (${ipList.length})</span></label>
+            ${ipList.length ? `<button type="button" class="ghost" style="padding:5px 10px;font-size:12px;color:var(--bad);border-color:var(--bad)" onclick="removeSelectedAdminIps()">✕ ${tr('Remove Selected IPs','ఎంచుకున్న IPలు తొలగించు')}</button>` : ''}
+          </div>
           <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">
             ${ipList.map(ip => `
               <span class="chip ok" style="display:inline-flex;align-items:center;gap:6px">
+                <input type="checkbox" name="ip_sel_chk" value="${esc(ip)}" style="width:14px;height:14px;margin:0;accent-color:#E50914" aria-label="Select IP ${esc(ip)}">
                 <span>${esc(ip)}</span>
                 ${ipList.length > 1 ? `<button type="button" onclick="manageAdminIp('remove_ip','${esc(ip)}')" style="background:none;border:0;color:inherit;cursor:pointer;font-weight:800;padding:0 2px" title="${tr('Remove IP','తొలగించు')}">×</button>` : ''}
               </span>
-            `).join('')}
+            `).join('') || `<span class="mute" style="font-size:12px">${tr('No restricted IPs configured (IP Lock is OFF).','నియంత్రిత IPలు లేవు (IP లాక్ ఆఫ్ లో ఉంది).')}</span>`}
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
             <input id="ip_add_in" type="text" placeholder="${tr('Enter Phone Public IPv4 (e.g. 117.251.x.x)', 'ఫోన్ IPv4 నమోదు చేయండి')}" style="flex:1;min-width:190px">
@@ -11677,12 +11797,12 @@ const _uiExports = {
   printAgreementDoc, printGatewayReceipt, printMonthlyTable, printNocDoc, printPassbookDoc, printPromissoryNoteById,
   printPromissoryNoteDoc, printReceiptDoc, printTrustCertificate,
   processDpdpRequest, publishAnnouncement, readPNoteFromDom, refreshLocks, refreshLoginCaptcha,
-  rejL, rejLM, rejP, rejPM, rejectApplicationLocal, rejectGatewayOrderAdmin, rejectPNoteConfirm, rejectPNotePrompt, reqL,
+  rejL, rejLM, rejP, rejPM, rejectApplicationLocal, rejectGatewayOrderAdmin, rejectPNoteConfirm, rejectPNotePrompt, removeSelectedAdminIps, reqL,
   requestGatewayAdminConfirm, requestPhoneIpApproval, requestSignDocsM, resendAdmin2faCode, resendCustomerLoginOtp, resetFaFilters, resetMemFilters,
   resetMemberDeviceLock, resetMemberPass, resetPNoteForm, resetRemFilters, retryCloudSync,
   revokeCustomerDevices, runAutoRemindersNow, runPaymentAgentNow, runServerBackupNow, saveEditLoan, saveEditM,
   saveEmailSettings, saveKyc, saveNewM, saveNewPass, saveNewV, savePNoteRecord, savePay,
-  saveSettings, saveWaitDate, scrollEpStrip, selectAllBroadcast, selectCalcPlan, selectGatewayApp, send,
+  saveSettings, saveWaitDate, scrollEpStrip, selectAllAdminIps, selectAllBroadcast, selectCalcPlan, selectGatewayApp, send,
   sendBroadcastEmails, sendCustomerActivationEmail, sendEveningReportNow, sendMonthlyReportNow,
   sendRem, sendTestAdminEmail, setA, setCollectorPasskey, setHomePlanCat, setListPage, setMemVillage,
   setPNoteActionPreset, setPayStep, setRemFilter, setRemVillage, setSearchQ, shareDueSummary,
