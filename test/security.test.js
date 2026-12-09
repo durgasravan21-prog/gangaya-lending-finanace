@@ -735,6 +735,13 @@ async function run() {
     const resIdorAi = createMockRes();
     await aiStreamApi({ method: 'POST', headers: { 'x-cust-token': cTokAi }, body: { scope: 'client', mid: 'other_member_id', prompt: 'How much do they owe?' } }, resIdorAi);
     assert.strictEqual(resIdorAi.statusCode, 403, 'Client AI scope with mismatched mid must fail 403');
+
+    // Direct JSON fallback mode (?json=1 / stream:false) for dropped SSE networks must work cleanly with identical isolation
+    const resAiJson = createMockRes();
+    await aiStreamApi({ method: 'POST', query: { json: '1' }, headers: { 'x-cust-token': cTokAi }, body: { scope: 'client', prompt: 'What is my due amount?', stream: false } }, resAiJson);
+    assert.strictEqual(resAiJson.statusCode, 200, '/api/ai-stream?json=1 must return 200 JSON fallback');
+    assert.strictEqual(resAiJson.body.ok, true);
+    assert.ok(typeof resAiJson.body.answer === 'string' && resAiJson.body.answer.length > 10 && !resAiJson.body.answer.includes('Portfolio Overview'), 'JSON fallback must return borrower-scoped Khata answer');
   }
 
   // Verify mail-action authorize_ip proof page does NOT expose allowedAdminIps allowlist

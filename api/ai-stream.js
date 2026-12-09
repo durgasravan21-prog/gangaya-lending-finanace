@@ -116,17 +116,22 @@ function buildVerifiedReplyText(prompt, ctx) {
 
 function streamWordsAsSse(res, fullText, meta) {
   const words = String(fullText || '').match(/\S+\s*/g) || [String(fullText || '')];
+  const chunks = [];
+  for (let idx = 0; idx < words.length; idx += 3) {
+    chunks.push(words.slice(idx, idx + 3).join(''));
+  }
   return new Promise((resolve) => {
     let i = 0;
     const step = () => {
-      if (i >= words.length) {
+      if (res.writableEnded || res.destroyed) return resolve();
+      if (i >= chunks.length) {
         res.write(`data: ${JSON.stringify(Object.assign({ done: true }, meta || {}))}\n\n`);
         res.end();
         return resolve();
       }
-      res.write(`data: ${JSON.stringify({ token: words[i], done: false })}\n\n`);
+      res.write(`data: ${JSON.stringify({ token: chunks[i], done: false })}\n\n`);
       i += 1;
-      setTimeout(step, 16);
+      setTimeout(step, 5);
     };
     step();
   });
@@ -140,42 +145,65 @@ function streamGeminiSse(apiKey, systemPrompt, userPrompt, res) {
       contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
       generationConfig: { temperature: 0.2, maxOutputTokens: 260 }
     });
+    let emitted = 0;
+    let settled = false;
+    const finishOrReject = (err) => {
+      if (settled) return;
+      settled = true;
+      if (emitted > 0) {
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            res.write(`data: ${JSON.stringify({ done: true, source: 'gemini' })}\n\n`);
+            res.end();
+          } catch (e) {}
+        }
+        return resolve();
+      }
+      return reject(err || new Error('Gemini stream unavailable'));
+    };
+    const processLines = (lines) => {
+      for (const ln of lines) {
+        if (!ln || !ln.startsWith('data:')) continue;
+        const raw = ln.slice(5).trim();
+        if (!raw || raw === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(raw);
+          const parts = parsed && parsed.candidates && parsed.candidates[0] && parsed.candidates[0].content && parsed.candidates[0].content.parts;
+          const tok = Array.isArray(parts) ? parts.map((p) => p.text || '').join('') : '';
+          if (tok) {
+            emitted += 1;
+            res.write(`data: ${JSON.stringify({ token: tok, done: false })}\n\n`);
+          }
+        } catch (e) {}
+      }
+    };
     const req = https.request({
       hostname: 'generativelanguage.googleapis.com',
       path: `/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`,
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(bodyStr) },
-      timeout: 12000
+      timeout: 8000
     }, (apiRes) => {
       if (apiRes.statusCode < 200 || apiRes.statusCode >= 300) {
         apiRes.resume();
-        return reject(new Error('Upstream AI HTTP ' + apiRes.statusCode));
+        return finishOrReject(new Error('Upstream AI HTTP ' + apiRes.statusCode));
       }
       let buf = '';
       apiRes.on('data', (chunk) => {
         buf += chunk.toString('utf8');
         const lines = buf.split(/\r?\n/);
         buf = lines.pop() || '';
-        for (const ln of lines) {
-          if (!ln.startsWith('data:')) continue;
-          const raw = ln.slice(5).trim();
-          if (!raw || raw === '[DONE]') continue;
-          try {
-            const parsed = JSON.parse(raw);
-            const parts = parsed && parsed.candidates && parsed.candidates[0] && parsed.candidates[0].content && parsed.candidates[0].content.parts;
-            const tok = Array.isArray(parts) ? parts.map((p) => p.text || '').join('') : '';
-            if (tok) res.write(`data: ${JSON.stringify({ token: tok, done: false })}\n\n`);
-          } catch (e) {}
-        }
+        processLines(lines);
       });
       apiRes.on('end', () => {
-        res.write(`data: ${JSON.stringify({ done: true, source: 'gemini' })}\n\n`);
-        res.end();
-        resolve();
+        if (buf.trim()) processLines(buf.split(/\r?\n/));
+        finishOrReject(new Error('Empty Gemini stream'));
       });
+      apiRes.on('error', (err) => finishOrReject(err));
+      apiRes.on('aborted', () => finishOrReject(new Error('Upstream AI stream aborted')));
     });
-    req.on('error', reject);
-    req.on('timeout', () => { req.destroy(); reject(new Error('AI request timed out')); });
+    req.on('error', (err) => finishOrReject(err));
+    req.on('timeout', () => { req.destroy(); finishOrReject(new Error('AI request timed out')); });
     req.write(bodyStr);
     req.end();
   });
@@ -262,6 +290,13 @@ module.exports = async (req, res) => {
       const kycStatus = kRec && kRec.status ? (kRec.redo ? 'redo_required' : kRec.status) : 'pending';
       ctx = { role: 'customer', member: custMember, bal, village, lastPay, receiptCount: myRcpts.length, latestReceipt, pendingProofs, kycStatus };
       systemContext = `You are Gangaya Finance Borrower Assistant strictly scoped to ONLY ${custMember.name} (#${String(custMember.id || '').toUpperCase()}). NEVER reveal any other borrower or portfolio total. Verified self facts ONLY: Principal=${inr(bal.activePrincipalRs || bal.allPrincipalRs)}, Due=${inr(bal.dueRs)}, Paid=${inr(bal.totalPaidRs)}, Weekly=${inr(bal.activeInstRs)}, RemWeeks=${bal.remWeeks}, Receipts=${myRcpts.length}${latestReceipt ? ' (latest #' + latestReceipt.id + ')' : ''}${lastPay ? `, LastPay=${inr(lastPay.amt)} on ${lastPay.d}` : ''}, PendingProofs=${pendingProofs}, KYC=${kycStatus}, Village=${village.name} (${village.day}), PreclosureFee=0%. Answer ONLY what the borrower asked in under 85 words.`;
+    }
+
+    const wantsJson = (req.query && String(req.query.json) === '1') || body.stream === false;
+    if (wantsJson) {
+      const answer = buildVerifiedReplyText(prompt, ctx);
+      trace.finish({ status: 200 });
+      return res.status(200).json({ ok: true, answer, source: 'verified_khata_engine' });
     }
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');

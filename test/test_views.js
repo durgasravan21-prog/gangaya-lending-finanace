@@ -555,4 +555,43 @@ assert.ok(context.outHtml.includes('ip_sel_all') && context.outHtml.includes('se
 assert.strictEqual(code.includes('Saving to Server DB...'), false, 'UI must show contextual action status rather than generic Saving to Server DB...');
 
 console.log('[PASS] KYC-before-loan gate, Select-All IP removal & contextual saving labels verified.');
+
+// Verify v36 PDF print helpers (printMonthlyTable arg order, Trust Certificate, Gateway Receipt, no CSP Google Fonts), KYC hasAadhar indicator & light theme CSS contrast
+const appCss = fs.readFileSync(path.join(__dirname, '..', 'assets/app.css'), 'utf8');
+assert.ok(appCss.includes(':root[data-theme=light] .nf-stage') && appCss.includes(':root[data-theme=light] .nf-sidebar') && appCss.includes(':root[data-theme=light] .nf-trust-box'), 'Light theme CSS must override dark hero, sidebar, and trust box containers cleanly');
+assert.ok(code.includes('queueKycMediaLoad'), 'KYC view must include automatic queueKycMediaLoad recovery when lightweight db strips raw photos');
+
+const openedDocs = [];
+context.__capturePrints = openedDocs;
+vm.runInContext(`
+  window.open = function() {
+    const entry = { written: '', open() {}, write(h) { this.written += h; }, close() {} };
+    __capturePrints.push(entry);
+    return { document: entry };
+  };
+  document.getElementById = function(id) {
+    if (id === 'nfMonthlyTableWrap') return { innerHTML: '<table><tr><td>guntur</td><td>Rs. 20,000</td></tr></table>' };
+    return null;
+  };
+  U = { role: 'a', owner: true };
+  printMonthlyTable('December 2026');
+  U = { role: 'c', phone: '9494201305' };
+  printTrustCertificate('p46ii57o');
+`, context);
+assert.strictEqual(openedDocs.length, 2, 'Monthly Report and Trust Certificate must both invoke window.open + write full HTML documents');
+assert.ok(openedDocs[0].written.includes('<title>Monthly-Report-December-2026</title>') && openedDocs[0].written.includes('guntur'), 'printMonthlyTable must pass clean filename as title and actual table body into document');
+assert.ok(openedDocs[1].written.includes('<title>Trust-Certificate-p46ii57o</title>') && openedDocs[1].written.includes('Trust & Credit Certificate'), 'printTrustCertificate must render verified Trust Certificate HTML');
+assert.strictEqual(openedDocs[0].written.includes('fonts.googleapis.com'), false, 'Printed PDF HTML must use self-hosted fonts instead of blocked fonts.googleapis.com');
+
+vm.runInContext(`
+  S.kyc = { p46ii57o: { status: 'verified', addr: 'guntur', aadhaar: '4327', consent: Date.now(), hasAadhar: true, hasXerox: true, hasSign: true } };
+  U = { role: 'c', phone: '9494201305' };
+  window.cTab = 'agreement';
+  outHtml = client();
+`, context);
+assert.strictEqual(context.outHtml.includes('Not Uploaded'), false, 'Verified KYC with hasAadhar/hasXerox must NEVER render Not Uploaded');
+assert.strictEqual(context.outHtml.includes('Not Signed'), false, 'Verified KYC with hasSign must NEVER render Not Signed');
+assert.ok(context.outHtml.includes('Uploaded ✓') && context.outHtml.includes('Signed ✓'), 'KYC cards must show Uploaded ✓ and Signed ✓ while media loads');
+
+console.log('[PASS] v36 PDF prints, light theme CSS overrides & KYC media display verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

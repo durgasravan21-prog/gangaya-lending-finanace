@@ -96,7 +96,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v35';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v36';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1108,7 +1108,21 @@ async function loadServerDB(manual){
             return (old && !p.img && old.img) ? Object.assign({}, p, { img: old.img }) : p;
           });
           S.notifs = data.notifs || [];
-          S.kyc = data.kyc || {};
+          const nextCustKyc = {};
+          if (data.kyc && typeof data.kyc === 'object') {
+            const prevCustKyc = S.kyc || {};
+            for (const [mid, rk] of Object.entries(data.kyc)) {
+              if (!rk || typeof rk !== 'object') continue;
+              const ok = prevCustKyc[mid] || {};
+              const merged = Object.assign({}, ok, rk);
+              if (!rk.photo && ok.photo) merged.photo = ok.photo;
+              if (!rk.aadharPhoto && ok.aadharPhoto) merged.aadharPhoto = ok.aadharPhoto;
+              if (!rk.xeroxPhoto && ok.xeroxPhoto) merged.xeroxPhoto = ok.xeroxPhoto;
+              if (!rk.digSign && ok.digSign) merged.digSign = ok.digSign;
+              nextCustKyc[mid] = merged;
+            }
+          }
+          S.kyc = nextCustKyc;
           S.chats = data.chats || {};
           S.bugs = data.bugs || [];
           S.pnotes = data.pnotes || [];
@@ -2441,7 +2455,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v35')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v36')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -3310,7 +3324,7 @@ function login(){
           <span class="nf-hd-tag">0% ${tr('PENALTY','పెనాల్టీ')}</span>
           <span class="nf-hd-tag">QR ${tr('PASSBOOK','పాస్‌బుక్')}</span>
         </div>
-        <p style="font-size:16px;color:#CCCCCC;line-height:1.65;margin:0 0 22px;max-width:600px">
+        <p class="nf-hero-desc">
           ${tr('Direct doorstep weekly money lending for families, small shops, and farmers across Andhra Pradesh. Every rupee, installment episode, and QR receipt streams live in your personal digital Khata.','ఆంధ్రప్రదేశ్ గ్రామాల్లోని కుటుంబాలు, చిరు వ్యాపారులు మరియు రైతుల కోసం డోర్‌స్టెప్ వారపు రుణ సేవలు. ప్రతి రూపాయి మరియు QR రసీదు మీ డిజిటల్ ఖాతాలో లైవ్‌గా కనిపిస్తాయి.')}
         </p>
         <div class="row">
@@ -3324,7 +3338,7 @@ function login(){
       <div class="nf-auth-dock">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
           <h2 style="margin:0">${tr('Sign In','ఖాతాలోకి ప్రవేశించండి')}</h2>
-          <span class="chip" style="border-color:#E50914;color:#FF4D4F;background:#24080A">${tr('Member Portal','సభ్యుల పోర్టల్')}</span>
+          <span class="chip nf-portal-chip">${tr('Member Portal','సభ్యుల పోర్టల్')}</span>
         </div>
         <p class="mute" style="font-size:13px;margin:0 0 10px">${tr('Use your 10-digit registered mobile number to check dues, pay UPI, or apply for credit.','బకాయి చూడటానికి లేదా చెల్లించడానికి మీ 10 అంకెల మొబైల్ నంబర్ నమోదు చేయండి.')}</p>
         ${(() => {
@@ -5122,7 +5136,7 @@ function staff(){
     : (U.owner ? `<button class="ghost" style="width:100%" onclick="pkGo2()">${tr('Back to Admin','అడ్మిన్‌కు తిరిగి')}</button>` : '');
 
   const topBtns = `<button class="ghost" onclick="openQuickJumpM()">⌘ ${tr('Quick Jump','త్వరిత శోధన')}</button>` + (adm ? `<button class="ghost" onclick="switchCollectorView()">${tr('Collector','కలెక్టర్')}</button>` : (U.owner ? `<button class="ghost" onclick="pkGo2()">${tr('Admin','అడ్మిన్')}</button>` : '')) + `<button class="ghost" onclick="out()">${tr('Sign out','సైన్ అవుట్')}</button>`;
-  const roleTag = `<span class="chip" style="border-color:#E50914;color:#FF4D4F;background:#24080A">${adm ? tr('Admin Studio','అడ్మిన్ స్టూడియో') : tr('Collector Hub','కలెక్టర్ హబ్')}</span>`;
+  const roleTag = `<span class="chip nf-portal-chip">${adm ? tr('Admin Studio','అడ్మిన్ స్టూడియో') : tr('Collector Hub','కలెక్టర్ హబ్')}</span>`;
 
   let mainContent = '';
   try {
@@ -5587,7 +5601,7 @@ function printMonthlyTable(monthLabel){
     </div>
     ${w.innerHTML}
   </div>`;
-  printIsolatedDoc(body,'Monthly-Report-'+String(monthLabel||'').replace(/\s+/g,'-'));
+  printIsolatedDoc('Monthly-Report-' + String(monthLabel || '').replace(/\s+/g, '-'), body);
 }
 
 /* Ledger */
@@ -7648,7 +7662,7 @@ function printTrustCertificate(mid) {
       <p style="font-size:12px;color:#555;margin-top:16px;text-align:center">Verified digital record generated by ${esc(firm)}. Zero hidden charges &amp; 0% pre-closure penalty.</p>
     </div>
   `;
-  printDocument(html, `Trust-Certificate-${m.id}`);
+  printIsolatedDoc(`Trust-Certificate-${m.id}`, html);
 }
 
 function openQuickJumpM() {
@@ -7689,7 +7703,7 @@ function loadAiAssistantModule(){
   if(_aiScriptLoading)return _aiScriptLoading;
   _aiScriptLoading=new Promise((resolve)=>{
     const sc=document.createElement('script');
-    sc.src='/assets/ai-assistant.js?v=35';
+    sc.src='/assets/ai-assistant.js?v=36';
     sc.defer=true;
     sc.onload=()=>resolve((typeof window!=='undefined'&&window.__GF_AI_ASSISTANT)||null);
     sc.onerror=()=>resolve(null);
@@ -7848,8 +7862,14 @@ function printIsolatedDoc(title, bodyHtml, opts) {
 <head>
   <meta charset="utf-8">
   <title>${esc(title)}</title>
-  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Noto+Sans+Telugu:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
   <style>
+    @font-face { font-family: 'Bebas Neue'; font-style: normal; font-weight: 400; font-display: swap; src: url('${(typeof location!=='undefined'&&location.origin&&location.origin!=='null')?location.origin:''}/assets/fonts/bebas-neue-400.woff2') format('woff2'); }
+    @font-face { font-family: 'Plus Jakarta Sans'; font-style: normal; font-weight: 400 800; font-display: swap; src: url('${(typeof location!=='undefined'&&location.origin&&location.origin!=='null')?location.origin:''}/assets/fonts/plus-jakarta-sans.woff2') format('woff2'); }
+    @font-face { font-family: 'Noto Sans Telugu'; font-style: normal; font-weight: 400; font-display: swap; src: url('${(typeof location!=='undefined'&&location.origin&&location.origin!=='null')?location.origin:''}/assets/fonts/noto-sans-telugu-400.woff2') format('woff2'); }
+    :root { --line: #E2E8F0; --ok: #15803D; --warn: #B45309; --mute: #525252; }
+    .chip { display: inline-block; padding: 2px 8px; border-radius: 3px; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+    .chip.ok { background: #DCFCE7; color: #15803D; border: 1px solid #86EFAC; }
+    .chip.warn { background: #FEF3C7; color: #B45309; border: 1px solid #FCD34D; }
     @page {
       size: A4 portrait;
       margin: 12mm 14mm 15mm 14mm;
@@ -7994,6 +8014,7 @@ function printIsolatedDoc(title, bodyHtml, opts) {
   w.document.write(html);
   w.document.close();
 }
+const printDocument = (bodyHtml, title, opts) => printIsolatedDoc(title, bodyHtml, opts);
 
 function printReceiptDoc(r) {
   if (!r) return;
@@ -8532,9 +8553,16 @@ const kycUI = m => {
   const aImg = k ? safeMediaUrl(k.aadharPhoto || k.photo || '') : '';
   const xImg = k ? safeMediaUrl(k.xeroxPhoto || '') : '';
   const sImg = k ? safeMediaUrl(k.digSign || '') : '';
+  const aMissing = Boolean(k && k.hasAadhar && !aImg);
+  const xMissing = Boolean(k && k.hasXerox && !xImg);
+  const sMissing = Boolean(k && k.hasSign && !sImg);
+  if ((aMissing || xMissing || sMissing) && typeof queueKycMediaLoad === 'function') {
+    queueKycMediaLoad(m.id);
+  }
+  const hasAnyKycInfo = Boolean(aImg || xImg || sImg || aMissing || xMissing || sMissing || (k && k.addr));
   const canSubmit = !k || Boolean(k.redo || k.signRequested || k.status === 'requested');
 
-  if (!k || (!aImg && !xImg && !k.addr && canSubmit)) {
+  if (!k || (!hasAnyKycInfo && canSubmit)) {
     const reqMsg = (k && (k.signNote || k.redoReason)) || tr('Submit your address, Aadhaar photo, signed & thumb-stamped loan xerox photo, and app signature.', 'మీ చిరునామా, ఆధార్ ఫోటో, సంతకం మరియు బొటనవేలి ముద్రతో కూడిన జిరాక్స్ ఫోటో మరియు యాప్ సంతకం సమర్పించండి.');
     return `
       <div class="card" style="border-left:4px solid var(--brass)">
@@ -8585,16 +8613,16 @@ const kycUI = m => {
         </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:10px">
           <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px;text-align:center">
-            <div style="font-size:11px;font-weight:700;margin-bottom:6px">${tr('Aadhaar Photo','ఆధార్ ఫోటో')} ${aImg?'✓':''}</div>
-            ${aImg ? `<img src="${aImg}" alt="Aadhaar Photo" style="max-width:100%;height:76px;object-fit:cover;border-radius:4px">` : `<div class="mute" style="padding:20px 0">${tr('Not Uploaded','లేరు')}</div>`}
+            <div style="font-size:11px;font-weight:700;margin-bottom:6px">${tr('Aadhaar Photo','ఆధార్ ఫోటో')} ${(aImg||aMissing)?'✓':''}</div>
+            ${aImg ? `<img src="${aImg}" alt="Aadhaar Photo" loading="lazy" decoding="async" style="max-width:100%;height:76px;object-fit:cover;border-radius:4px">` : aMissing ? `<div style="padding:16px 0;color:var(--ok);font-size:12px;font-weight:700">${tr('Uploaded ✓','అప్‌లోడ్ అయింది ✓')}<div class="mute" style="font-size:11px;font-weight:500">${tr('Loading preview...','ఫోటో లోడ్ అవుతోంది...')}</div></div>` : `<div class="mute" style="padding:20px 0">${tr('Not Uploaded','లేరు')}</div>`}
           </div>
           <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px;text-align:center">
-            <div style="font-size:11px;font-weight:700;margin-bottom:6px">${tr('Signed + Thumb Xerox','సంతకం + వేలిముద్ర జిరాక్స్')} ${xImg?'✓':''}</div>
-            ${xImg ? `<img src="${xImg}" alt="Signed Xerox" style="max-width:100%;height:76px;object-fit:cover;border-radius:4px">` : `<div class="mute" style="padding:20px 0">${tr('Not Uploaded','లేదు')}</div>`}
+            <div style="font-size:11px;font-weight:700;margin-bottom:6px">${tr('Signed + Thumb Xerox','సంతకం + వేలిముద్ర జిరాక్స్')} ${(xImg||xMissing)?'✓':''}</div>
+            ${xImg ? `<img src="${xImg}" alt="Signed Xerox" loading="lazy" decoding="async" style="max-width:100%;height:76px;object-fit:cover;border-radius:4px">` : xMissing ? `<div style="padding:16px 0;color:var(--ok);font-size:12px;font-weight:700">${tr('Uploaded ✓','అప్‌లోడ్ అయింది ✓')}<div class="mute" style="font-size:11px;font-weight:500">${tr('Loading preview...','ఫోటో లోడ్ అవుతోంది...')}</div></div>` : `<div class="mute" style="padding:20px 0">${tr('Not Uploaded','లేదు')}</div>`}
           </div>
           <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px;text-align:center">
-            <div style="font-size:11px;font-weight:700;margin-bottom:6px">${tr('App Digital Sign','యాప్ సంతకం')} ${sImg?'✓':''}</div>
-            ${sImg ? `<img src="${sImg}" alt="Signature" style="max-width:100%;height:76px;object-fit:contain;background:#FFFFFF;border-radius:4px">` : `<div class="mute" style="padding:20px 0">${tr('Not Signed','లేదు')}</div>`}
+            <div style="font-size:11px;font-weight:700;margin-bottom:6px">${tr('App Digital Sign','యాప్ సంతకం')} ${(sImg||sMissing)?'✓':''}</div>
+            ${sImg ? `<img src="${sImg}" alt="Signature" loading="lazy" decoding="async" style="max-width:100%;height:76px;object-fit:contain;background:#FFFFFF;border-radius:4px">` : sMissing ? `<div style="padding:16px 0;color:var(--ok);font-size:12px;font-weight:700">${tr('Signed ✓','సంతకం ఉంది ✓')}<div class="mute" style="font-size:11px;font-weight:500">${tr('Loading preview...','ఫోటో లోడ్ అవుతోంది...')}</div></div>` : `<div class="mute" style="padding:20px 0">${tr('Not Signed','లేదు')}</div>`}
           </div>
         </div>
         ${isVerifiedLocked ? `<div class="mute" style="margin-top:10px;color:var(--ok) !important">✓ ${tr('Verified by Admin and permanently locked. Modifications are disabled.','అడ్మిన్ ద్వారా ధృవీకరించబడి శాశ్వతంగా లాక్ చేయబడింది.')}</div>` : ''}
@@ -8840,28 +8868,51 @@ function kycReuploadPrompt(id) {
   `);
 }
 
+const _kycMediaFetching = {};
+const _kycMediaAttempted = {};
+function queueKycMediaLoad(id) {
+  if (!id || _kycMediaFetching[id] || _kycMediaAttempted[id] || typeof safeFetch !== 'function') return;
+  _kycMediaAttempted[id] = true;
+  Promise.resolve().then(() => ensureKycMedia(id)).then((updated) => {
+    if (updated && (updated.aadharPhoto || updated.photo || updated.xeroxPhoto || updated.digSign)) {
+      if (typeof window !== 'undefined' && typeof draw === 'function' && window.cTab === 'agreement') {
+        draw();
+      }
+    }
+  }).catch(() => {});
+}
+
 async function ensureKycMedia(id) {
   const k = S.kyc && S.kyc[id];
   if (!k || typeof safeFetch !== 'function') return k;
   const needsMedia = (k.hasAadhar && !(k.aadharPhoto || k.photo)) || (k.hasXerox && !k.xeroxPhoto) || (k.hasSign && !k.digSign);
   if (!needsMedia) return k;
-  try {
-    const auth = getApiAuthPayload();
-    const qs = new URLSearchParams({ media: 'kyc', mid: id });
-    const hdrs = getStaffHeaders({});
-    if (auth._auth) {
-      qs.set('custToken', auth._auth.custToken || '');
-      qs.set('phone', auth._auth.phone || '');
-    }
-    const res = await safeFetch('/api/db?' + qs.toString(), { cache: 'no-store', credentials: 'same-origin', headers: hdrs });
-    if (res && res.ok) {
-      const d = await safeJson(res);
-      if (d && d.kyc) {
-        S.kyc[id] = Object.assign({}, k, d.kyc);
+  if (_kycMediaFetching[id]) return _kycMediaFetching[id];
+  _kycMediaFetching[id] = (async () => {
+    try {
+      const auth = getApiAuthPayload();
+      const qs = new URLSearchParams({ media: 'kyc', mid: id });
+      const hdrs = getStaffHeaders({});
+      if (auth._auth) {
+        qs.set('custToken', auth._auth.custToken || '');
+        qs.set('phone', auth._auth.phone || '');
       }
-    }
-  } catch (e) {}
-  return S.kyc[id];
+      const res = await safeFetch('/api/db?' + qs.toString(), { cache: 'no-store', credentials: 'same-origin', headers: hdrs });
+      if (res && res.ok) {
+        const d = await safeJson(res);
+        if (d && d.kyc) {
+          S.kyc[id] = Object.assign({}, k, d.kyc);
+          try {
+            if (typeof U !== 'undefined' && U.role === 'c') localStorage.setItem('g_cust_db', JSON.stringify(S));
+            else localStorage.setItem('g_db', JSON.stringify(S));
+          } catch (e) {}
+        }
+      }
+    } catch (e) {}
+    delete _kycMediaFetching[id];
+    return S.kyc[id];
+  })();
+  return _kycMediaFetching[id];
 }
 
 async function ensureProofImg(id) {
@@ -8989,15 +9040,15 @@ async function viewCustomerDetailsM(id) {
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:8px;margin-top:8px">
           <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:6px;text-align:center">
             <div style="font-size:11px;font-weight:700">${tr('Aadhaar','ఆధార్')}</div>
-            ${aImg ? `<img src="${aImg}" alt="Aadhaar" style="max-width:100%;max-height:140px;object-fit:contain;margin-top:4px">` : `<div class="mute" style="padding:14px 0;font-size:11px">${tr('Not uploaded','లేదు')}</div>`}
+            ${aImg ? `<img src="${aImg}" alt="Aadhaar" loading="lazy" decoding="async" style="max-width:100%;max-height:140px;object-fit:contain;margin-top:4px">` : k.hasAadhar ? `<div style="padding:14px 0;font-size:11px;color:var(--ok);font-weight:700">${tr('Uploaded ✓','అప్‌లోడ్ అయింది ✓')}</div>` : `<div class="mute" style="padding:14px 0;font-size:11px">${tr('Not uploaded','లేదు')}</div>`}
           </div>
           <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:6px;text-align:center">
             <div style="font-size:11px;font-weight:700">${tr('Signed Xerox','సంతకం జిరాక్స్')}</div>
-            ${xImg ? `<img src="${xImg}" alt="Signed Xerox" style="max-width:100%;max-height:140px;object-fit:contain;margin-top:4px">` : `<div class="mute" style="padding:14px 0;font-size:11px">${tr('Not uploaded','లేదు')}</div>`}
+            ${xImg ? `<img src="${xImg}" alt="Signed Xerox" loading="lazy" decoding="async" style="max-width:100%;max-height:140px;object-fit:contain;margin-top:4px">` : k.hasXerox ? `<div style="padding:14px 0;font-size:11px;color:var(--ok);font-weight:700">${tr('Uploaded ✓','అప్‌లోడ్ అయింది ✓')}</div>` : `<div class="mute" style="padding:14px 0;font-size:11px">${tr('Not uploaded','లేదు')}</div>`}
           </div>
           <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:6px;text-align:center">
             <div style="font-size:11px;font-weight:700">${tr('Digital Sign','డిజిటల్ సంతకం')}</div>
-            ${sImg ? `<img src="${sImg}" alt="Signature" style="max-width:100%;max-height:90px;object-fit:contain;background:#FFF;margin-top:4px">` : `<div class="mute" style="padding:14px 0;font-size:11px">${tr('Not signed','లేదు')}</div>`}
+            ${sImg ? `<img src="${sImg}" alt="Signature" loading="lazy" decoding="async" style="max-width:100%;max-height:90px;object-fit:contain;background:#FFF;margin-top:4px">` : k.hasSign ? `<div style="padding:14px 0;font-size:11px;color:var(--ok);font-weight:700">${tr('Signed ✓','సంతకం ఉంది ✓')}</div>` : `<div class="mute" style="padding:14px 0;font-size:11px">${tr('Not signed','లేదు')}</div>`}
           </div>
         </div>
       ` : `<p class="mute" style="margin:6px 0 0;font-size:12.5px">${tr('No Aadhaar or Xerox KYC photos uploaded by this customer yet.','ఈ కస్టమర్ ఇంకా KYC ఫోటోలు అప్‌లోడ్ చేయలేదు.')}</p>`}
@@ -10291,7 +10342,7 @@ function client(){
     </nav>
   `;
 
-  const profilePill = `<button onclick="window.cTab='profile';draw()" title="${tr('Open Borrower Profile & Settings','ప్రొఫైల్ & సెట్టింగ్స్')}" style="display:flex;align-items:center;gap:8px;padding:3px 10px 3px 4px;border-radius:4px;background:${tab==='profile'?'#290A0D':'#1A1A1A'};border:1px solid ${tab==='profile'?'#E50914':'#333333'};cursor:pointer"><div style="width:26px;height:26px;border-radius:3px;background:#E50914;color:#FFFFFF;display:flex;align-items:center;justify-content:center;font-family:'Bebas Neue',sans-serif;font-size:15px">${esc(initialsOf(nm(m)))}</div><span style="font-size:12.5px;font-weight:700;color:#FFFFFF">${esc(nm(m))}</span></button>`;
+  const profilePill = `<button class="nf-profile-pill ${tab==='profile'?'on':''}" onclick="window.cTab='profile';draw()" title="${tr('Open Borrower Profile & Settings','ప్రొఫైల్ & సెట్టింగ్స్')}"><div style="width:26px;height:26px;border-radius:3px;background:#E50914;color:#FFFFFF;display:flex;align-items:center;justify-content:center;font-family:'Bebas Neue',sans-serif;font-size:15px">${esc(initialsOf(nm(m)))}</div><span>${esc(nm(m))}</span></button>`;
 
   let body = '';
 
@@ -10332,19 +10383,19 @@ function client(){
 
             <div style="margin:18px 0 8px;display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:14px">
               <div>
-                <div style="font-size:11.5px;color:#A3A3A3;text-transform:uppercase;letter-spacing:1px;font-weight:700">${tr('Balance Due','బకాయి మొత్తం')}</div>
-                <div class="amt" style="font-size:48px;line-height:1;color:#FFFFFF !important;margin-top:4px">${inr(d)}</div>
+                <div class="nf-stage-lbl">${tr('Balance Due','బకాయి మొత్తం')}</div>
+                <div class="amt nf-stage-amt">${inr(d)}</div>
               </div>
               ${d > 0 && nc.shortLabel ? `
                 <div>
-                  <div style="font-size:11px;color:#A3A3A3;text-transform:uppercase">${tr('Next Collection Visit','తదుపరి వసూలు రోజు')}</div>
-                  <div style="font-size:15.5px;font-weight:700;color:#FFFFFF">${esc(nc.shortLabel)} · <span style="color:${nc.isToday?'#E50914':'#46D369'}">${esc(nc.label)}</span></div>
+                  <div class="nf-stage-lbl" style="font-size:11px">${tr('Next Collection Visit','తదుపరి వసూలు రోజు')}</div>
+                  <div class="nf-stage-val" style="font-size:15.5px;font-weight:700">${esc(nc.shortLabel)} · <span style="color:${nc.isToday?'#E50914':'var(--ok)'}">${esc(nc.label)}</span></div>
                 </div>
               ` : ''}
             </div>
 
             <div class="bar" style="background:#2A2A2A;height:8px;max-width:520px"><i style="width:${prog(m)}%;background:#E50914"></i></div>
-            <div style="display:flex;justify-content:space-between;max-width:520px;font-size:12px;color:#B3B3B3;margin-top:6px">
+            <div class="nf-stage-lbl" style="display:flex;justify-content:space-between;max-width:520px;font-size:12px;text-transform:none;letter-spacing:0;font-weight:500;margin-top:6px">
               <span>${inr(p)} ${tr('paid','చెల్లించారు')} (${prog(m)}%)</span>
               <span>${tr('Total Repayable','మొత్తం')}: ${inr(l.repay)}</span>
             </div>
@@ -10360,12 +10411,12 @@ function client(){
           <!-- Trust Score & Visit Telemetry Box -->
           <div class="nf-trust-box">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-              <span style="font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:#B3B3B3;font-weight:700">${tr('Trust Score','ట్రస్ట్ స్కోర్')}</span>
+              <span class="nf-stage-lbl" style="font-size:11px;letter-spacing:1.2px">${tr('Trust Score','ట్రస్ట్ స్కోర్')}</span>
               <span class="chip ${ts.score>=700?'ok':''}">${esc(ts.tier)}</span>
             </div>
             <div style="display:flex;align-items:baseline;gap:10px;margin-top:6px">
-              <span class="amt" style="font-size:44px;color:#FFFFFF">${ts.score}</span>
-              <span style="font-size:13px;color:#8E8E8E">/ 900</span>
+              <span class="amt nf-stage-val" style="font-size:44px">${ts.score}</span>
+              <span class="nf-trust-lbl" style="font-size:13px">/ 900</span>
             </div>
             <div class="nf-trust-meter">
               <div class="nf-trust-seg ${segCount>=1?'on s1':''}"></div>
@@ -10373,23 +10424,23 @@ function client(){
               <div class="nf-trust-seg ${segCount>=3?'on s3':''}"></div>
               <div class="nf-trust-seg ${segCount>=4?'on s4':''}"></div>
             </div>
-            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;border-top:1px solid #2A2A2A;padding-top:12px;margin-top:12px;font-size:13px">
+            <div class="nf-trust-divider" style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
               <div>
-                <div style="color:#8E8E8E;font-size:10.5px;text-transform:uppercase">${tr('Weekly Due','వారపు వాయిదా')}</div>
-                <b style="color:#FFFFFF;font-size:15px">${c.isClosed ? '₹0' : inr(l.inst)}</b>
+                <div class="nf-trust-lbl">${tr('Weekly Due','వారపు వాయిదా')}</div>
+                <b class="nf-stage-val" style="font-size:15px">${c.isClosed ? '₹0' : inr(l.inst)}</b>
               </div>
               <div>
-                <div style="color:#8E8E8E;font-size:10.5px;text-transform:uppercase">${tr('Remaining','మిగిలినవి')}</div>
-                <b style="color:#FFFFFF;font-size:15px">${c.isClosed ? tr('0 Wks','0 వా') : remInst + ' ' + tr('Wks','వారాలు')}</b>
+                <div class="nf-trust-lbl">${tr('Remaining','మిగిలినవి')}</div>
+                <b class="nf-stage-val" style="font-size:15px">${c.isClosed ? tr('0 Wks','0 వా') : remInst + ' ' + tr('Wks','వారాలు')}</b>
               </div>
               <div>
-                <div style="color:#8E8E8E;font-size:10.5px;text-transform:uppercase">${tr('Unlocked Limit','అర్హత పరిమితి')}</div>
-                <b style="color:#46D369;font-size:15px">${inr(ts.limit)}</b>
+                <div class="nf-trust-lbl">${tr('Unlocked Limit','అర్హత పరిమితి')}</div>
+                <b style="color:var(--ok);font-size:15px">${inr(ts.limit)}</b>
               </div>
             </div>
-            <div style="border-top:1px solid #2A2A2A;padding-top:10px;margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-              <span style="font-size:11.5px;color:#A3A3A3">${ts.score >= 800 ? tr('Top Platinum Limit Unlocked ✓','అత్యున్నత స్థాయి ✓') : `${tr('Next','తదుపరి')}: ${esc(ts.nextTierName)} (${inr(ts.nextTierLimit)})`}</span>
-              <button class="ghost" style="padding:4px 10px;font-size:11.5px;border-color:#444;color:#FFF" onclick="printTrustCertificate('${m.id}')">${tr('Trust Certificate (PDF)','ట్రస్ట్ సర్టిఫికెట్')}</button>
+            <div class="nf-trust-divider" style="padding-top:10px;margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="nf-stage-lbl" style="font-size:11.5px;text-transform:none;letter-spacing:0;font-weight:500">${ts.score >= 800 ? tr('Top Platinum Limit Unlocked ✓','అత్యున్నత స్థాయి ✓') : `${tr('Next','తదుపరి')}: ${esc(ts.nextTierName)} (${inr(ts.nextTierLimit)})`}</span>
+              <button class="ghost nf-trust-cert-btn" onclick="printTrustCertificate('${m.id}')">${tr('Trust Certificate (PDF)','ట్రస్ట్ సర్టిఫికెట్')}</button>
             </div>
           </div>
         </div>
@@ -11764,13 +11815,25 @@ function printGatewayReceipt() {
         <div><b>Admin Ledger Sync:</b> Verified & Credited to Live Ledger ✓</div>
       </div>
     </div>`;
-  printDocument(html, `GangayaPay-${r.submissionReceiptNo}`);
+  printIsolatedDoc(`GangayaPay-${r.submissionReceiptNo}`, html);
 }
 
 if (typeof window !== 'undefined' && typeof isAdminUrlPath === 'function' && isAdminUrlPath() && !_isTestMode) {
   Promise.allSettled([checkAdminIpGate(false), loadServerDB(false)]);
 } else {
   loadServerDB(false);
+}
+if (typeof window !== 'undefined' && !_isTestMode) {
+  const _prefetchModules = () => {
+    if (typeof U !== 'undefined' && (U.role === 'a' || U.role === 'f' || U.role === 'c')) {
+      loadAiAssistantModule();
+    }
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(_prefetchModules, { timeout: 2500 });
+  } else {
+    setTimeout(_prefetchModules, 1400);
+  }
 }
 setInterval(()=>{if(typeof fetch==='function'&&typeof document!=='undefined'&&!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c'))loadServerDB(false);},30000);
 if(typeof document!=='undefined'&&document.addEventListener){document.addEventListener('visibilitychange',()=>{if(!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c'))loadServerDB(false);});}
