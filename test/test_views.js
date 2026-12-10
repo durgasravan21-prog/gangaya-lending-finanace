@@ -688,4 +688,8 @@ assert.strictEqual(savedDemoLocal, false, 'Demo inspection account must NOT pers
 assert.ok(code.includes('!S.isDemoAccount && !S.isReadOnlyDemo'), 'loadServerDB must guard g_cust_db writes against demo accounts');
 
 console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');
+// Regression: core app.js must never call functions that only exist inside the lazy pn-studio chunk (caused RENDER_ERR on admin dashboard).
+assert.ok(/function pNoteStatus\(/.test(code), 'app.js must define pNoteStatus itself (used by getAdminWorkflowSummary before pn-studio loads)');
+assert.ok(/function isPNoteApproved\(/.test(code), 'app.js must define isPNoteApproved itself (used by member views before pn-studio loads)');
+console.log('[PASS] Core app.js is independent of lazy pn-studio helpers (pNoteStatus / isPNoteApproved).');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

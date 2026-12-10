@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v38';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v39';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2605,7 +2605,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v38')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v39')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -7918,7 +7918,7 @@ function loadAiAssistantModule(){
   if(_aiScriptLoading)return _aiScriptLoading;
   _aiScriptLoading=new Promise((resolve)=>{
     const sc=document.createElement('script');
-    sc.src='/assets/ai-assistant.js?v=38';
+    sc.src='/assets/ai-assistant.js?v=39';
     sc.defer=true;
     sc.onload=()=>resolve((typeof window!=='undefined'&&window.__GF_AI_ASSISTANT)||null);
     sc.onerror=()=>resolve(null);
@@ -8692,6 +8692,16 @@ const _pnCall = (fnName) => (...args) => {
   if (m && typeof m[fnName] === 'function') return m[fnName](...args);
   loadPnStudioModule((loaded) => { if (loaded && typeof loaded[fnName] === 'function') loaded[fnName](...args); });
 };
+/* Core-side note status helpers: used by the dashboard & member views, which render before the lazy pn-studio chunk loads.
+   Keep logic identical to the pNoteStatus/isPNoteApproved copies inside assets/pn-studio.js. */
+function pNoteStatus(n) {
+  if (!n) return 'draft';
+  if (n.status === 'pending_review' || n.status === 'rejected' || n.status === 'approved' || n.status === 'draft') return n.status;
+  return n.id ? 'approved' : 'draft';
+}
+function isPNoteApproved(n) {
+  return Boolean(n && n.id && pNoteStatus(n) === 'approved');
+}
 const openPNoteForMember = _pnCall('openPNoteForMember');
 const readPNoteFromDom = () => { const m = _mountPnStudioIfReady(); return (m && m.readPNoteFromDom) ? m.readPNoteFromDom() : {}; };
 const updatePNoteLive = _pnCall('updatePNoteLive');
