@@ -331,6 +331,10 @@ function describeAction(data, db) {
     if (reqObj.status !== 'pending' && reqObj.status !== 'waiting') {
       return { done: `Loan request for ${name} (${inr(reqObj.amt)}) is already marked "${reqObj.status}".` };
     }
+    // App-originated action takes priority: if appActionTs is set and newer than email token, block
+    if (reqObj.appActionTs && Number(reqObj.appActionTs) > Number(data.ts || 0)) {
+      return { done: `Loan request for ${name} was already actioned in-app and cannot be overridden by email link.` };
+    }
     const isApprove = act === 'loan_approve';
     return {
       isApprove,
@@ -347,6 +351,10 @@ function describeAction(data, db) {
     const name = m ? m.name : 'Borrower';
     if (pf.status !== 'pending' && pf.status !== 'waiting') {
       return { done: `UPI proof (UTR ${pf.utr}) for ${name} is already "${pf.status}".` };
+    }
+    // App-originated action takes priority
+    if (pf.appActionTs && Number(pf.appActionTs) > Number(data.ts || 0)) {
+      return { done: `Payment proof for ${name} was already actioned in-app and cannot be overridden by email link.` };
     }
     const isApprove = act === 'proof_approve';
     return {
@@ -487,6 +495,10 @@ function executeAction(data, db, reason) {
     if (reqObj.status !== 'pending' && reqObj.status !== 'waiting') {
       return { done: 'Already processed earlier.' };
     }
+    // App action takes priority: if the app set appActionTs after this email token was issued, block the email
+    if (reqObj.appActionTs && Number(reqObj.appActionTs) > Number(data.ts || 0)) {
+      return { done: 'This request was already actioned in the app — email link cannot override a newer in-app action.' };
+    }
     const m = findM(reqObj.mid);
     if (act === 'loan_approve') {
       const a = Number(reqObj.amt || 0);
@@ -527,6 +539,10 @@ function executeAction(data, db, reason) {
     if (!pf) return { err: 'Payment proof not found.' };
     if (pf.status !== 'pending' && pf.status !== 'waiting') {
       return { done: 'This payment proof was already processed earlier.' };
+    }
+    // App action takes priority
+    if (pf.appActionTs && Number(pf.appActionTs) > Number(data.ts || 0)) {
+      return { done: 'This proof was already actioned in the app — email link cannot override a newer in-app action.' };
     }
     const m = findM(pf.mid);
     if (act === 'proof_approve') {

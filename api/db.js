@@ -529,6 +529,10 @@ function mergeMemberMediaBack(incoming, cloudDb) {
       if (prev && Number(prev.updatedAt || 0) > Number(copy.updatedAt || 0)) {
         Object.assign(copy, prev, copy.img ? { img: copy.img } : {});
       }
+      // Preserve the highest appActionTs from either side
+      if (prev && prev.appActionTs && (!copy.appActionTs || Number(prev.appActionTs) > Number(copy.appActionTs))) {
+        copy.appActionTs = prev.appActionTs;
+      }
       delete copy.hasImg;
       return copy;
     });
@@ -546,6 +550,10 @@ function mergeMemberMediaBack(incoming, cloudDb) {
       if (!copy.urgencyProofImg2 && prev && prev.urgencyProofImg2) copy.urgencyProofImg2 = prev.urgencyProofImg2;
       if (prev && prev.quarterKey && !copy.quarterKey) copy.quarterKey = prev.quarterKey;
       if (prev && prev.urgency && !copy.urgency) copy.urgency = prev.urgency;
+      // Preserve the highest appActionTs from either side
+      if (prev && prev.appActionTs && (!copy.appActionTs || Number(prev.appActionTs) > Number(copy.appActionTs))) {
+        copy.appActionTs = prev.appActionTs;
+      }
       delete copy.hasUrgencyProof;
       delete copy.hasUrgencyProof2;
       return copy;
@@ -2831,6 +2839,37 @@ module.exports = async (req, res) => {
           payloadToSave.pnotes = mergeFinancialList(cloudDb.pnotes, payloadToSave.pnotes, 'pnotes');
           payloadToSave.bugs = mergeFinancialList(cloudDb.bugs, payloadToSave.bugs, 'bugs');
 
+          // Merge chat seenByAdmin flags from staff POST — allows admin to mark messages as seen without clearing them
+          if (payloadToSave.chats && typeof payloadToSave.chats === 'object' && cloudDb.chats && typeof cloudDb.chats === 'object') {
+            const mergedChats = Object.assign({}, cloudDb.chats);
+            for (const [memberId, incomingMsgs] of Object.entries(payloadToSave.chats)) {
+              if (!Array.isArray(incomingMsgs) || isDemoPhone(memberId)) continue;
+              const cloudMsgs = Array.isArray(mergedChats[memberId]) ? mergedChats[memberId] : [];
+              // Build a ts+text key map to update seenByAdmin from incoming staff view
+              const incomingSeenMap = new Map();
+              for (const c of incomingMsgs) {
+                if (c && c.seenByAdmin) {
+                  incomingSeenMap.set(`${Number(c.ts) || 0}|${String(c.t || '').trim()}`, true);
+                }
+              }
+              // Apply seenByAdmin to cloud messages without deleting any
+              const updatedMsgs = cloudMsgs.map((c) => {
+                if (!c || c.seenByAdmin) return c;
+                const key = `${Number(c.ts) || 0}|${String(c.t || '').trim()}`;
+                if (incomingSeenMap.has(key)) return Object.assign({}, c, { seenByAdmin: true });
+                return c;
+              });
+              // Add any new admin-outgoing messages from staff
+              const cloudKeys = new Set(cloudMsgs.filter(Boolean).map(c => `${Number(c.ts)||0}|${String(c.t||'').trim()}`));
+              const newAdminMsgs = incomingMsgs.filter(c => c && (c.f === 'a' || c.from === 'admin') && !cloudKeys.has(`${Number(c.ts)||0}|${String(c.t||'').trim()}`));
+              mergedChats[memberId] = updatedMsgs.concat(newAdminMsgs).slice(-120);
+            }
+            payloadToSave.chats = mergedChats;
+          } else if (cloudDb.chats && typeof cloudDb.chats === 'object') {
+            // Always preserve cloud chats — never replace with empty
+            payloadToSave.chats = cloudDb.chats;
+          }
+
           // Audit financial changes (created, edited, or deleted transactions)
           const nextTxnMap = new Map(payloadToSave.txns.filter(Boolean).map((t) => [t.id, t]));
           for (const t of payloadToSave.txns) {
@@ -2909,6 +2948,27 @@ module.exports = async (req, res) => {
             pruneDeletedCustomKeys(payloadToSave.applications);
           }
         }
+        // DEMO CONTAMINATION GUARD: strip any demo account records from real DB before saving
+        if (Array.isArray(payloadToSave.members)) {
+          payloadToSave.members = payloadToSave.members.filter(m => m && !isDemoMember(m));
+        }
+        const demoMids = new Set([DEMO_MID]);
+        const isRealId = (id) => id && !String(id).startsWith('demo_');
+        const stripDemoRecords = (arr) => Array.isArray(arr) ? arr.filter(r => r && isRealId(r.id) && isRealId(r.mid) && !isDemoPhone(r.phone)) : arr;
+        payloadToSave.txns = stripDemoRecords(payloadToSave.txns);
+        payloadToSave.rcpts = stripDemoRecords(payloadToSave.rcpts);
+        payloadToSave.proofs = stripDemoRecords(payloadToSave.proofs);
+        payloadToSave.reqs = stripDemoRecords(payloadToSave.reqs);
+        payloadToSave.bugs = stripDemoRecords(payloadToSave.bugs);
+        payloadToSave.notifs = Array.isArray(payloadToSave.notifs) ? payloadToSave.notifs.filter(n => n && isRealId(n.id) && isRealId(n.mid)) : payloadToSave.notifs;
+        if (payloadToSave.kyc && typeof payloadToSave.kyc === 'object') {
+          for (const demoId of demoMids) delete payloadToSave.kyc[demoId];
+          if (payloadToSave.kyc[DEMO_MID]) delete payloadToSave.kyc[DEMO_MID];
+        }
+        if (payloadToSave.chats && typeof payloadToSave.chats === 'object') {
+          for (const demoId of demoMids) delete payloadToSave.chats[demoId];
+        }
+
         const saveRes = await saveDb(payloadToSave);
         if (process.env.VERCEL && !saveRes.cloud) {
           return res.status(503).json({

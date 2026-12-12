@@ -1,4 +1,4 @@
-(function(global){
+﻿(function(global){
 'use strict';
 if (typeof window !== 'undefined' && window.__G_MOVED) { throw new Error('Moved to official domain'); }
 /* ---------- core: store, i18n, helpers ---------- */
@@ -497,6 +497,8 @@ const save=(opts)=>{
 
 async function syncAndNotifyAdmin(event, payload) {
   if (typeof safeFetch !== 'function') return;
+  // Never fire real admin notifications or DB writes for a demo/read-only session
+  if (isDemoPreviewSession()) return;
   if (typeof window !== 'undefined') window.__localMutSeq = (window.__localMutSeq || 0) + 1;
   if (!(typeof U !== 'undefined' && U && U.role === 'c')) {
     try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
@@ -505,15 +507,26 @@ async function syncAndNotifyAdmin(event, payload) {
   try {
     clearTimeout(syncTimer);
     if (isStaff() || authPart._auth) {
-      await safeFetch('/api/db', {
+      const dbRes = await safeFetch('/api/db', {
         method: 'POST',
         credentials: 'same-origin',
         headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(Object.assign({}, S, authPart))
       });
-      if (window.appNet) { window.appNet.syncPending = false; window.appNet.online = true; window.appNet.lastSyncAt = Date.now(); }
+      if (window.appNet) {
+        window.appNet.syncPending = false;
+        window.appNet.online = true;
+        window.appNet.lastSyncAt = Date.now();
+      }
+      // Update custToken if server issued a fresh one
+      if (dbRes && dbRes.ok) {
+        const dbData = await dbRes.json().catch(() => null);
+        if (dbData && dbData.custToken) setCustomerToken(dbData.custToken);
+      }
     }
-  } catch (e) {}
+  } catch (e) {
+    if (window.appNet) window.appNet.saveError = (e && e.message) || 'sync error';
+  }
   try {
     safeFetch('/api/mail-notify', {
       method: 'POST',
@@ -1744,7 +1757,11 @@ function markSupportSeen(mid) {
   if (!msgs || !msgs.length) return false;
   let changed = false;
   msgs.forEach(m => { if (isIncomingChatMsg(m) && !m.seenByAdmin) { m.seenByAdmin = true; changed = true; } });
-  if (changed && typeof window !== 'undefined' && !_isTestMode) save();
+  // Persist seen state without overwriting chats on server — use a targeted action
+  if (changed && typeof window !== 'undefined' && !_isTestMode) {
+    // Use immediate save so seen state isn't lost on refresh
+    save({ immediate: true });
+  }
   return changed;
 }
 
@@ -2591,6 +2608,7 @@ function head(sub,btns,midLinks){
     ${installBtn}
     <button class="ghost" onclick="toggleA11y()" title="${tr('Large Text Mode (Elderly Friendly)','పెద్ద అక్షరాలు (చదవడానికి సులభం)')}">${a11yLarge ? 'A-' : 'A+'}</button>
     <button class="ghost" onclick="thm()">${tr('Theme','థీమ్')}</button>
+    <button id="gf-season-btn" onclick="thmSeason()" title="${tr('Seasonal Theme (Snow/Rain/Fire/Spring)','సీజన్ థీమ్')}">${(()=>{const s=typeof window!=='undefined'&&window._gfSeasonalTheme?window._gfSeasonalTheme.get():'normal';return s==='snow'?'❄️':s==='rain'?'️':s==='fire'?'':s==='spring'?'':'';})()}</button>
     <button class="ghost" onclick="lng()">${lang==='en'?'తెలుగు':'English'}</button>
   </div>
 </header><div class="nf-head-gap"></div>`}
@@ -4290,9 +4308,19 @@ async function finishCustomerLogin(m, v, p) {
   if (!m.consent) m.consent = { ts: Date.now(), by: 'self' };
   saveBorrowerSession(m, v, p);
   if (m.isDemoAccount || m.isReadOnlyDemo) {
+    // Demo session: isolate completely — only demo member visible, no real data contamination
     S.isDemoAccount = true;
     S.members = [m];
+    // Clear any real data that might have been in state before demo login
+    S.txns = S.txns ? S.txns.filter(t => t && t.mid && t.mid.startsWith('demo_')) : [];
+    S.rcpts = S.rcpts ? S.rcpts.filter(r => r && r.mid && r.mid.startsWith('demo_')) : [];
+    S.reqs = S.reqs ? S.reqs.filter(r => r && r.mid && r.mid.startsWith('demo_')) : [];
+    S.proofs = S.proofs ? S.proofs.filter(p => p && p.mid && p.mid.startsWith('demo_')) : [];
   } else {
+    // Real login: strip any demo accounts from state
+    S.isDemoAccount = false;
+    S.isReadOnlyDemo = false;
+    S.members = (S.members || []).filter(x => x && !x.isDemoAccount && !x.isReadOnlyDemo);
     writeBootLoginCache({ phone: p, name: m.name, village: v ? v.name : '' });
   }
   if (typeof loadServerDB === 'function') await loadServerDB(true);
@@ -7005,16 +7033,16 @@ if(_nativeFetch||typeof fetch==='function'){
     if(!res||!res.ok||!out||!out.ok)return toast((out&&out.error)||tr('Server sync failed — proof NOT approved','సర్వర్ సింక్ విఫలమైంది — మళ్లీ ప్రయత్నించండి'));
     if(!S.txns.some(x=>x&&x.id===out.txn.id))S.txns.push(out.txn);
     if(!S.rcpts.some(x=>x&&x.id===out.rcpt.id))S.rcpts.push(out.rcpt);
-    const now=Date.now();p.status='verified';p.updatedAt=now;p.ts=Math.max(p.ts||0,now);p.receiptId=out.rcpt.id;
+    const now=Date.now();p.status='verified';p.updatedAt=now;p.ts=Math.max(p.ts||0,now);p.receiptId=out.rcpt.id;p.appActionTs=now;
     note(p.mid,`UPI payment of Rs. ${p.amt} verified & credited. Receipt #${out.rcpt.id}.`,`మీ ${inr(p.amt)} UPI చెల్లింపు ధృవీకరించబడి జమ చేయబడింది. రసీదు #${out.rcpt.id}.`);
     try{localStorage.setItem('g_db',JSON.stringify(S))}catch(ex){}
     chime();toast(tr('UPI payment verified & receipt emailed ✓','UPI చెల్లింపు ధృవీకరించబడింది & రసీదు పంపబడింది ✓'));draw();return;
   }catch(e){return toast(tr('Network error — proof NOT approved','నెట్‌వర్క్ లోపం — మళ్లీ ప్రయత్నించండి'));}
 }
 const e=rec(p.mid,p.amt,'upi',p.utr,'Client',{skipReceiptEmail:true});if(e)return toast(e);
-const now=Date.now();p.status='verified';p.updatedAt=now;p.ts=Math.max(p.ts||0,now);const rId=(typeof window!=='undefined'&&window.__lastRcptId)||'';if(rId)p.receiptId=rId;note(p.mid,`UPI payment of Rs. ${p.amt} verified & credited. Receipt #${rId||'ISSUED'}.`,`మీ ${inr(p.amt)} UPI చెల్లింపు ధృవీకరించబడి జమ చేయబడింది. రసీదు #${rId||'ISSUED'}.`);save({immediate:true,onSuccess:()=>notifyCustomerByEmail(p.mid,{badge:rId?`OFFICIAL RECEIPT #${rId} ✓`:'OFFICIAL RECEIPT ✓',title:`Payment Receipt${rId?' #'+rId:''} · ${inr(p.amt)} Verified & Credited`,subject:`[Gangaya Finance] Payment Receipt${rId?' #'+rId:''} (${inr(p.amt)})`,ctaLabel:rId?tr('Verify Official Receipt','అధికారిక రసీదు చూడండి'):tr('Open My Khata','నా ఖాతా తెరవండి'),ctaUrl:rId?`https://gangaya-money-lending.vercel.app/#vr-${rId}`:'https://gangaya-money-lending.vercel.app/',pairs:[['Receipt No',rId||'-'],['Borrower',m?m.name:'Borrower'],['Amount Credited',inr(p.amt)],['Payment Mode','UPI'],['Remaining Balance',m?inr(due(m)):'-'],['Date (IST)',ist()]]})});chime();toast(tr('Payment verified & credited','చెల్లింపు ధృవీకరించబడి లెడ్జర్‌లో జమ అయింది'));draw()}
+const now=Date.now();p.status='verified';p.updatedAt=now;p.ts=Math.max(p.ts||0,now);p.appActionTs=now;const rId=(typeof window!=='undefined'&&window.__lastRcptId)||'';if(rId)p.receiptId=rId;note(p.mid,`UPI payment of Rs. ${p.amt} verified & credited. Receipt #${rId||'ISSUED'}.`,`మీ ${inr(p.amt)} UPI చెల్లింపు ధృవీకరించబడి జమ చేయబడింది. రసీదు #${rId||'ISSUED'}.`);save({immediate:true,onSuccess:()=>notifyCustomerByEmail(p.mid,{badge:rId?`OFFICIAL RECEIPT #${rId} ✓`:'OFFICIAL RECEIPT ✓',title:`Payment Receipt${rId?' #'+rId:''} · ${inr(p.amt)} Verified & Credited`,subject:`[Gangaya Finance] Payment Receipt${rId?' #'+rId:''} (${inr(p.amt)})`,ctaLabel:rId?tr('Verify Official Receipt','అధికారిక రసీదు చూడండి'):tr('Open My Khata','నా ఖాతా తెరవండి'),ctaUrl:rId?`https://gangaya-money-lending.vercel.app/#vr-${rId}`:'https://gangaya-money-lending.vercel.app/',pairs:[['Receipt No',rId||'-'],['Borrower',m?m.name:'Borrower'],['Amount Credited',inr(p.amt)],['Payment Mode','UPI'],['Remaining Balance',m?inr(due(m)):'-'],['Date (IST)',ist()]]})});chime();toast(tr('Payment verified & credited','చెల్లింపు ధృవీకరించబడి లెడ్జర్‌లో జమ అయింది'));draw()}
 const rejPM=id=>openM(`<h3>${tr('Reject proof','రుజువు తిరస్కరణ')}</h3><label for="rr">${tr('Reason (required)','కారణం (తప్పనిసరి)')}</label><input id="rr"><div class="err" id="pe"></div><div class="row" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button><button class="bad" onclick="rejP('${id}')">${tr('Reject','తిరస్కరించు')}</button></div>`);
-function rejP(id){if(!takeActionLock('pf_'+id))return;const r=$('#rr').value.trim();if(!r)return $('#pe').textContent=tr('Enter a reason','కారణం నమోదు చేయండి');const p=S.proofs.find(x=>x.id===id);if(!p||p.status!=='pending')return;const now=Date.now();p.status='rejected';p.reason=r;p.updatedAt=now;p.ts=Math.max(p.ts||0,now);note(p.mid,`UPI proof (${inr(p.amt)}, UTR ${p.utr}) rejected: ${r}`,`UPI చెల్లింపు రుజువు (${inr(p.amt)}, UTR ${p.utr}) తిరస్కరించబడింది: ${r}`);save({immediate:true});notifyCustomerByEmail(p.mid,{badge:'PAYMENT PROOF RETURNED',title:`Payment Proof (${inr(p.amt)}) Returned`,subject:`[Gangaya Finance] Payment Proof Update`,pairs:[['Amount',inr(p.amt)],['UTR',p.utr||'-'],['Reason',r]]});closeM();toast(tr('Proof rejected','రుజువు తిరస్కరించబడింది'));draw()}
+function rejP(id){if(!takeActionLock('pf_'+id))return;const r=$('#rr').value.trim();if(!r)return $('#pe').textContent=tr('Enter a reason','కారణం నమోదు చేయండి');const p=S.proofs.find(x=>x.id===id);if(!p||p.status!=='pending')return;const now=Date.now();p.status='rejected';p.reason=r;p.updatedAt=now;p.ts=Math.max(p.ts||0,now);p.appActionTs=now;note(p.mid,`UPI proof (${inr(p.amt)}, UTR ${p.utr}) rejected: ${r}`,`UPI చెల్లింపు రుజువు (${inr(p.amt)}, UTR ${p.utr}) తిరస్కరించబడింది: ${r}`);save({immediate:true});notifyCustomerByEmail(p.mid,{badge:'PAYMENT PROOF RETURNED',title:`Payment Proof (${inr(p.amt)}) Returned`,subject:`[Gangaya Finance] Payment Proof Update`,pairs:[['Amount',inr(p.amt)],['UTR',p.utr||'-'],['Reason',r]]});closeM();toast(tr('Proof rejected','రుజువు తిరస్కరించబడింది'));draw()}
 
 /* New loans */
 const loanErr=(m,a,r,i)=>{a=Number(a);r=Number(r);i=Number(i);if(!m)return 'Select a member';if(!Number.isInteger(a)||a<=0)return tr('Principal must be above ₹0','అసలు ₹0 కంటే ఎక్కువ ఉండాలి');if(!Number.isInteger(r)||r<a)return tr('Repayable must be at least the principal','చెల్లించాల్సినది అసలు కంటే తక్కువ ఉండకూడదు');if(!Number.isInteger(i)||i<=0||i>r)return tr('Installment must be between ₹1 and the repayable amount','వాయిదా ₹1 మరియు చెల్లించాల్సిన మొత్తం మధ్య ఉండాలి');return null};
@@ -7105,7 +7133,8 @@ function reqL(){
   if(r>0&&(!i||i<=0))i=Math.max(1,Math.round(r/20));
   const e=loanErr(targetM,a,r,i);
   if(e)return $('#le').textContent=e;
-  const reqItem = {id:uid(),mid:m,amt:a,repay:r,inst:i,by:'Collector',status:'pending',d:ist(),ts:Date.now()};
+  const now=Date.now();
+  const reqItem = {id:uid(),mid:m,amt:a,repay:r,inst:i,by:'Collector',status:'pending',d:ist(),ts:now,appActionTs:now};
   S.reqs.push(reqItem);
   syncAndNotifyAdmin('loan_request', reqItem);
   toast(tr('Request sent to Admin','అడ్మిన్‌కు అభ్యర్థన పంపబడింది'));
@@ -7251,6 +7280,7 @@ function apv(id) {
   p.status = 'approved';
   p.updatedAt = now;
   p.ts = Math.max(p.ts || 0, now);
+  p.appActionTs = now; // mark as app-actioned — email links cannot override this
   note(p.mid, `Your loan of ${inr(newAmt)} is approved and disbursed.`, `మీ ${inr(newAmt)} రుణం ఆమోదించబడి మంజూరైంది.`);
   save({ immediate: true });
   notifyCustomerByEmail(p.mid, { badge: 'LOAN DISBURSED ✓', title: `Loan of ${inr(newAmt)} Approved & Disbursed`, subject: `[Gangaya Finance] Loan Disbursed (${inr(newAmt)})`, pairs: [['Principal', inr(newAmt)], ['Total Repayable', inr(newRepay)], ['Weekly Installment', inr(newInst)], ['Status', 'Disbursed ✓']] });
@@ -7312,7 +7342,7 @@ function saveEditLoan(tid, mid) {
   draw();
 }
 const rejLM=id=>openM(`<h3>${tr('Reject request','అభ్యర్థన తిరస్కరణ')}</h3><label for="rl">${tr('Reason (required)','కారణం (తప్పనిసరి)')}</label><input id="rl"><div class="err" id="pe"></div><div class="row" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button><button class="bad" onclick="rejL('${id}')">${tr('Reject','తిరస్కరించు')}</button></div>`);
-function rejL(id){if(!takeActionLock('req_'+id))return;const r=$('#rl').value.trim();if(!r)return $('#pe').textContent=tr('Enter a reason','కారణం నమోదు చేయండి');const p=S.reqs.find(x=>x.id===id);if(!p||(p.status!=='pending'&&p.status!=='waiting'))return;const now=Date.now();p.status='rejected';p.reason=r;p.updatedAt=now;p.ts=Math.max(p.ts||0,now);note(p.mid,`Loan request rejected: ${r}`,`రుణ అభ్యర్థన తిరస్కరించబడింది: ${r}`);save({immediate:true});closeM();draw()}
+function rejL(id){if(!takeActionLock('req_'+id))return;const r=$('#rl').value.trim();if(!r)return $('#pe').textContent=tr('Enter a reason','కారణం నమోదు చేయండి');const p=S.reqs.find(x=>x.id===id);if(!p||(p.status!=='pending'&&p.status!=='waiting'))return;const now=Date.now();p.status='rejected';p.reason=r;p.updatedAt=now;p.ts=Math.max(p.ts||0,now);p.appActionTs=now;note(p.mid,`Loan request rejected: ${r}`,`రుణ అభ్యర్థన తిరస్కరించబడింది: ${r}`);save({immediate:true});closeM();draw()}
 function timeAgo(ts) {
   if (!ts) return '';
   const sec = Math.floor((Date.now() - ts) / 1000);
@@ -7505,7 +7535,9 @@ function applyL(id){
   if(!(a>0))return $('#re').textContent=tr('Enter an amount above 0','0 కంటే ఎక్కువ మొత్తం నమోదు చేయండి');
   const w=Number(window.prefillLoanWeeks||20);
   const c=calcLoanMetrics(a,w);
-  const reqItem = {id:uid(),mid:id,amt:a,repay:c.repay,inst:c.weekly,tenure:c.weeks,by:'Borrower',status:'pending',d:ist(),ts:Date.now()};
+  const now=Date.now();
+  // appActionTs marks this as an app-originated request; email actions cannot override a newer appActionTs
+  const reqItem = {id:uid(),mid:id,amt:a,repay:c.repay,inst:c.weekly,tenure:c.weeks,by:'Borrower',status:'pending',d:ist(),ts:now,appActionTs:now};
   S.reqs.push(reqItem);
   window.prefillLoanAmt='';
   syncAndNotifyAdmin('loan_request', reqItem);
@@ -9621,7 +9653,169 @@ async function viewP(id){
 }
 async function dlP(id){const p=S.proofs.find(x=>x.id===id);if(!p)return;const src=await ensureProofImg(id);if(!src)return toast(tr('Proof image unavailable','చిత్రం అందుబాటులో లేదు'));const b=await (await safeFetch(src)).blob(),a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='proof-'+p.utr+'.jpg';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 function hardRefreshApp(){try{if(window.caches){caches.keys().then(names=>{for(let n of names)caches.delete(n);});}}catch(e){}try{const cleanPath=(window.location.pathname||'/').replace(/\/&v=.*$/,'/')||'/';const qp=new URLSearchParams(window.location.search||'');qp.set('v',String(Date.now()));const qs=qp.toString();const u=window.location.origin+cleanPath+(qs?('?'+qs):'')+(window.location.hash||'');window.location.replace(u);}catch(e){window.location.reload();}}
-function thm(){const d=document.documentElement,c=d.dataset.theme||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');d.dataset.theme=c==='dark'?'light':'dark';try{localStorage.g_th=d.dataset.theme}catch(e){}}
+
+/* ---------- Seasonal UI Themes (Snow · Rain · Fire · Spring · Normal) ---------- */
+(function initSeasonalThemes() {
+  const THEMES = ['normal', 'snow', 'rain', 'fire', 'spring'];
+  let _particles = [], _animFrame = null, _canvas = null, _ctx = null;
+
+  function getSeasonalTheme() {
+    try { return localStorage.getItem('gf_season') || 'normal'; } catch(e) { return 'normal'; }
+  }
+  function setSeasonalTheme(t) {
+    try { localStorage.setItem('gf_season', t); } catch(e) {}
+  }
+  function applySeasonalTheme(t) {
+    const d = document.documentElement;
+    // Remove all previous seasonal classes
+    THEMES.forEach(th => d.classList.remove('gf-season-' + th));
+    if (t && t !== 'normal') d.classList.add('gf-season-' + t);
+    // Stop existing animation
+    if (_animFrame) { cancelAnimationFrame(_animFrame); _animFrame = null; }
+    if (_canvas) { _canvas.remove(); _canvas = null; _ctx = null; }
+    _particles = [];
+    if (t && t !== 'normal') startParticles(t);
+  }
+
+  function startParticles(theme) {
+    _canvas = document.createElement('canvas');
+    _canvas.id = 'gf-season-canvas';
+    _canvas.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:9998;';
+    document.body.appendChild(_canvas);
+    _ctx = _canvas.getContext('2d');
+    function resize() {
+      if (!_canvas) return;
+      _canvas.width = window.innerWidth;
+      _canvas.height = window.innerHeight;
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    const W = () => _canvas ? _canvas.width : 0;
+    const H = () => _canvas ? _canvas.height : 0;
+    const COUNT = 60; // balanced count — no lag
+
+    function mkParticle() {
+      const base = { x: Math.random() * W(), y: Math.random() * H() - H(), speed: 0.5 + Math.random() * 1.5, drift: (Math.random() - 0.5) * 0.8, size: 3 + Math.random() * 7, opacity: 0.5 + Math.random() * 0.5, angle: Math.random() * Math.PI * 2 };
+      if (theme === 'snow') return Object.assign(base, { color: '#FFFFFF', type: 'snow' });
+      if (theme === 'rain') return Object.assign(base, { color: '#89CFF0', size: 1 + Math.random(), speed: 8 + Math.random() * 6, len: 12 + Math.random() * 18, type: 'rain' });
+      if (theme === 'fire') return Object.assign(base, { color: ['#FF4500','#FF6B00','#FFD700','#FF8C00'][Math.floor(Math.random()*4)], speed: -(1 + Math.random() * 2.5), size: 4 + Math.random() * 10, life: 1, decay: 0.008 + Math.random() * 0.012, y: H() + Math.random() * 60, type: 'fire' });
+      if (theme === 'spring') return Object.assign(base, { color: ['#FFB7C5','#FF69B4','#FFD1DC','#FFC0CB','#FF85A1'][Math.floor(Math.random()*5)], speed: 0.4 + Math.random(), drift: (Math.random() - 0.5) * 1.2, swing: Math.random() * 0.05, type: 'spring' });
+      return base;
+    }
+
+    for (let i = 0; i < COUNT; i++) {
+      const p = mkParticle();
+      if (theme !== 'fire') p.y = Math.random() * H(); // distribute evenly at start
+      _particles.push(p);
+    }
+
+    function draw() {
+      if (!_ctx || !_canvas) return;
+      _ctx.clearRect(0, 0, W(), H());
+      const toRemove = [];
+      for (let i = 0; i < _particles.length; i++) {
+        const p = _particles[i];
+        _ctx.save();
+        _ctx.globalAlpha = Math.min(1, p.opacity);
+        if (p.type === 'snow') {
+          p.x += p.drift + Math.sin(p.angle) * 0.3;
+          p.y += p.speed;
+          p.angle += 0.02;
+          _ctx.fillStyle = p.color;
+          _ctx.shadowColor = '#FFFFFF';
+          _ctx.shadowBlur = 4;
+          _ctx.beginPath();
+          _ctx.arc(p.x, p.y, p.size / 2, 0, Math.PI * 2);
+          _ctx.fill();
+          if (p.y > H() + 10) { p.y = -10; p.x = Math.random() * W(); }
+        } else if (p.type === 'rain') {
+          p.x += p.drift;
+          p.y += p.speed;
+          _ctx.strokeStyle = p.color;
+          _ctx.lineWidth = p.size;
+          _ctx.shadowColor = '#89CFF0';
+          _ctx.shadowBlur = 2;
+          _ctx.beginPath();
+          _ctx.moveTo(p.x, p.y);
+          _ctx.lineTo(p.x - p.drift * 0.5, p.y - p.len);
+          _ctx.stroke();
+          if (p.y > H() + p.len) { p.y = -p.len - 5; p.x = Math.random() * W(); }
+        } else if (p.type === 'fire') {
+          p.x += p.drift + Math.sin(p.angle) * 0.5;
+          p.y += p.speed;
+          p.angle += 0.04;
+          p.life -= p.decay;
+          p.size = Math.max(0.5, p.size * 0.995);
+          _ctx.globalAlpha = Math.min(1, p.life);
+          const r = p.size / 2;
+          const grad = _ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 2);
+          grad.addColorStop(0, '#FFFFFF');
+          grad.addColorStop(0.3, p.color);
+          grad.addColorStop(1, 'transparent');
+          _ctx.fillStyle = grad;
+          _ctx.beginPath();
+          _ctx.arc(p.x, p.y, r * 2, 0, Math.PI * 2);
+          _ctx.fill();
+          if (p.life <= 0 || p.y < -20) toRemove.push(i);
+        } else if (p.type === 'spring') {
+          p.x += p.drift + Math.sin(p.angle) * 0.6;
+          p.y += p.speed;
+          p.angle += p.swing;
+          // Draw simple petal shape
+          _ctx.fillStyle = p.color;
+          _ctx.shadowColor = p.color;
+          _ctx.shadowBlur = 3;
+          _ctx.beginPath();
+          _ctx.ellipse(p.x, p.y, p.size * 0.5, p.size, p.angle, 0, Math.PI * 2);
+          _ctx.fill();
+          if (p.y > H() + 15) { p.y = -15; p.x = Math.random() * W(); }
+        }
+        _ctx.restore();
+      }
+      // Remove dead fire particles and replace
+      for (let i = toRemove.length - 1; i >= 0; i--) {
+        _particles.splice(toRemove[i], 1);
+      }
+      while (theme === 'fire' && _particles.length < COUNT) {
+        _particles.push(mkParticle());
+      }
+      _animFrame = requestAnimationFrame(draw);
+    }
+    _animFrame = requestAnimationFrame(draw);
+  }
+
+  // Public API
+  window._gfSeasonalTheme = {
+    get: getSeasonalTheme,
+    set: function(t) { setSeasonalTheme(t); applySeasonalTheme(t); },
+    cycle: function() {
+      const cur = getSeasonalTheme();
+      const next = THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length];
+      setSeasonalTheme(next);
+      applySeasonalTheme(next);
+      return next;
+    },
+    themes: THEMES
+  };
+
+  // Boot: apply saved theme
+  try { applySeasonalTheme(getSeasonalTheme()); } catch(e) {}
+})();
+
+function thm(){
+  // Cycle light/dark base theme (unchanged behaviour)
+  const d=document.documentElement,c=d.dataset.theme||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');
+  d.dataset.theme=c==='dark'?'light':'dark';
+  try{localStorage.g_th=d.dataset.theme}catch(e){}
+}
+function thmSeason(){
+  // Cycle through the 5 seasonal themes and show a friendly toast
+  if(!window._gfSeasonalTheme)return;
+  const next=window._gfSeasonalTheme.cycle();
+  const labels={normal:tr('Normal Theme','నార్మల్ థీమ్'),snow:tr('❄️ Snow Theme','❄️ మంచు థీమ్'),rain:tr('️ Rain Theme','️ వర్షం థీమ్'),fire:tr(' Fire Theme',' అగ్ని థీమ్'),spring:tr(' Spring Theme',' వసంత థీమ్')};
+  toast(labels[next]||next);
+}
 try{const t=localStorage.g_th;if(t)document.documentElement.dataset.theme=t}catch(e){}
 
 
@@ -10180,7 +10374,19 @@ async function processDpdpRequest(requestId, decision) {
 }
 
 async function submitDpdpRequest(reqType) {
-  if (reqType === 'erasure' && !confirm(tr('Submit a DPDP Act account erasure request? (Requires zero pending loan dues.)', 'DPDP ఖాతా తొలగింపు అభ్యర్థన పంపాలా? (బకాయి సున్నా ఉండాలి)'))) return;
+  if (reqType === 'erasure') {
+    // Block erasure if user has active due — cannot erase while loan is open
+    if (typeof U !== 'undefined' && U.role === 'c' && U.phone) {
+      const selfM = (S.members || []).find(x => x && x.phone === U.phone && !x.arch);
+      if (selfM) {
+        const activeDue = typeof due === 'function' ? due(selfM) : 0;
+        if (activeDue > 0) {
+          return toast(tr(`Cannot request erasure — you have an active loan balance of ₹${activeDue}. Please clear all dues first.`, `ఖాతా తొలగింపు సాధ్యం కాదు — మీ బకాయి ₹${activeDue} ఉంది. ముందుగా బకాయి చెల్లించండి.`));
+        }
+      }
+    }
+    if (!confirm(tr('Submit a DPDP Act account erasure request? (Requires zero pending loan dues.)', 'DPDP ఖాతా తొలగింపు అభ్యర్థన పంపాలా? (బకాయి సున్నా ఉండాలి)'))) return;
+  }
   try {
     const res = await safeFetch('/api/db', {
       method: 'POST', credentials: 'same-origin',
@@ -12148,7 +12354,7 @@ const _uiExports = {
   setPNoteActionPreset, setPayStep, setRemFilter, setRemVillage, setSearchQ, shareDueSummary,
   shareR, showR, submitAdmin2faCode, submitAdminNoticeAck, submitApplicationForm, submitCreateFieldRequestAdmin, submitCustomerLoginOtp,
   submitDirectAdminNoticeAdmin, submitDpdpRequest, submitForgotPass, submitPendingFieldRequest, submitReplacementLinkRequest, submitResetTokenPassword, submitUrgencyLoan, switchCollectorView,
-  switchGatewayQrMode, switchPNoteTermMode, thm, toast, toggleA11y, toggleAdmin2faSetting, toggleAdminDemoPortal, toggleAnnouncement,
+  switchGatewayQrMode, switchPNoteTermMode, thm, thmSeason, toast, toggleA11y, toggleAdmin2faSetting, toggleAdminDemoPortal, toggleAnnouncement,
   toggleBroadcastField, toggleBroadcastMember, toggleCustomField, toggleCustomerDeviceLock, toggleCustomerOtpSetting,
   toggleEpView, toggleFaq, togglePNoteSelectAndRedraw, toggleShowAllList, unblockDevice, unblockPhone,
   unlockAllDevices, unlockDevice, updateCalcValues, updateClientLoanPreview, updatePNoteLive,

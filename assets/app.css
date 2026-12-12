@@ -475,3 +475,125 @@ html[data-a11y="large"] body{font-size:18px;line-height:1.65}
 html[data-a11y="large"] input,html[data-a11y="large"] select,html[data-a11y="large"] textarea,html[data-a11y="large"] button,html[data-a11y="large"] .btn{font-size:17px !important;padding:12px 16px !important;min-height:46px}
 html[data-a11y="large"] .mute{font-size:15px !important}
 html[data-a11y="large"] .kpi b.amt{font-size:28px !important}
+
+/* ============================================================
+   SEASONAL UI THEMES  (Snow · Rain · Fire · Spring · Normal)
+   Applied via <html class="gf-season-{name}">
+   Canvas particles are injected by JS; CSS handles tinting,
+   button overrides and glow effects. All transitions are
+   GPU-composited (opacity/filter) to avoid layout thrash.
+   ============================================================ */
+
+/* -- Snow Theme -- */
+html.gf-season-snow {
+  --brass: #5BC4F5;
+  --brass-hover: #3AABDF;
+  --gold-btn-bg: #3AABDF;
+  --gold-btn-hover: #2896CC;
+}
+html.gf-season-snow button.gold, html.gf-season-snow .btn.gold {
+  background: linear-gradient(135deg, #5BC4F5, #2896CC) !important;
+  border-color: #2896CC !important;
+  box-shadow: 0 0 10px rgba(91,196,245,0.5) !important;
+}
+html.gf-season-snow .pill.on {
+  background: #3AABDF !important;
+  border-color: #3AABDF !important;
+}
+html.gf-season-snow .kpi {
+  border-top-color: #5BC4F5 !important;
+}
+html.gf-season-snow header.nf-topbar {
+  border-bottom-color: rgba(91,196,245,0.3) !important;
+  box-shadow: 0 2px 20px rgba(91,196,245,0.12);
+}
+html.gf-season-snow .nf-brand-word {
+  color: #5BC4F5 !important;
+}
+html.gf-season-snow .tab-badge, html.gf-season-snow .nf-side-item.on {
+  border-left-color: #5BC4F5 !important;
+}
+html.gf-season-snow .tab-badge { background: #3AABDF !important; }
+html.gf-season-snow a.lk { color: #5BC4F5 !important; }
+html.gf-season-snow .chip.ok { box-shadow: 0 0 6px rgba(91,196,245,0.25); }
+
+/* -- Rain Theme -- */
+html.gf-season-rain {
+  --brass: #4B9CD3;
+  --brass-hover: #3A85B8;
+  --gold-btn-bg: #3A85B8;
+  --gold-btn-hover: #2A6E9E;
+}
+html.gf-season-rain button.gold, html.gf-season-rain .btn.gold {
+  background: linear-gradient(135deg, #4B9CD3, #2A6E9E) !important;
+  border-color: #2A6E9E !important;
+  box-shadow: 0 2px 14px rgba(75,156,211,0.45) !important;
+}
+html.gf-season-rain .pill.on { background: #3A85B8 !important; border-color: #3A85B8 !important; }
+html.gf-season-rain .kpi { border-top-color: #4B9CD3 !important; }
+html.gf-season-rain header.nf-topbar { border-bottom-color: rgba(75,156,211,0.3) !important; }
+html.gf-season-rain .nf-brand-word { color: #4B9CD3 !important; }
+html.gf-season-rain .tab-badge { background: #3A85B8 !important; }
+html.gf-season-rain a.lk { color: #4B9CD3 !important; }
+html.gf-season-rain .nf-side-item.on { border-left-color: #4B9CD3 !important; }
+
+/* -- Fire Theme -- */
+html.gf-season-fire {
+  --brass: #FF6B00;
+  --brass-hover: #E55A00;
+  --gold-btn-bg: #FF4500;
+  --gold-btn-hover: #E03E00;
+}
+html.gf-season-fire button.gold, html.gf-season-fire .btn.gold {
+  background: linear-gradient(135deg, #FF6B00, #FF2200) !important;
+  border-color: #FF2200 !important;
+  box-shadow: 0 0 14px rgba(255,70,0,0.55) !important;
+  animation: gfFirePulse 1.8s ease-in-out infinite;
+}
+@keyframes gfFirePulse {
+  0%,100% { box-shadow: 0 0 14px rgba(255,70,0,0.55); }
+  50%      { box-shadow: 0 0 24px rgba(255,150,0,0.75); }
+}
+html.gf-season-fire .pill.on { background: #FF4500 !important; border-color: #FF4500 !important; }
+html.gf-season-fire .kpi { border-top-color: #FF6B00 !important; }
+html.gf-season-fire header.nf-topbar { border-bottom-color: rgba(255,107,0,0.4) !important; box-shadow: 0 2px 20px rgba(255,70,0,0.15); }
+html.gf-season-fire .nf-brand-word { color: #FF6B00 !important; }
+html.gf-season-fire .tab-badge { background: #FF4500 !important; }
+html.gf-season-fire a.lk { color: #FF6B00 !important; }
+html.gf-season-fire .nf-side-item.on { border-left-color: #FF6B00 !important; background: rgba(255,107,0,0.12) !important; }
+html.gf-season-fire .card:hover { border-color: rgba(255,107,0,0.5) !important; }
+
+/* -- Spring Theme -- */
+html.gf-season-spring {
+  --brass: #E91E8C;
+  --brass-hover: #C9177A;
+  --gold-btn-bg: #E91E8C;
+  --gold-btn-hover: #C9177A;
+}
+html.gf-season-spring button.gold, html.gf-season-spring .btn.gold {
+  background: linear-gradient(135deg, #FF69B4, #E91E8C) !important;
+  border-color: #E91E8C !important;
+  box-shadow: 0 0 10px rgba(233,30,140,0.4) !important;
+}
+html.gf-season-spring .pill.on { background: #E91E8C !important; border-color: #E91E8C !important; }
+html.gf-season-spring .kpi { border-top-color: #FF69B4 !important; }
+html.gf-season-spring header.nf-topbar { border-bottom-color: rgba(255,105,180,0.4) !important; box-shadow: 0 2px 16px rgba(233,30,140,0.1); }
+html.gf-season-spring .nf-brand-word { color: #FF69B4 !important; }
+html.gf-season-spring .tab-badge { background: #E91E8C !important; }
+html.gf-season-spring a.lk { color: #E91E8C !important; }
+html.gf-season-spring .nf-side-item.on { border-left-color: #FF69B4 !important; background: rgba(255,105,180,0.1) !important; }
+html.gf-season-spring .chip.ok { box-shadow: 0 0 6px rgba(255,105,180,0.3); }
+
+/* Season toggle button in header (injected via JS) */
+#gf-season-btn {
+  background: transparent;
+  border: 1px solid var(--header-btn-border);
+  border-radius: 4px;
+  color: var(--header-text);
+  padding: 5px 10px;
+  font-size: 17px;
+  cursor: pointer;
+  transition: all .15s;
+  line-height: 1;
+}
+#gf-season-btn:hover { background: var(--header-btn-bg); border-color: var(--brass); }
