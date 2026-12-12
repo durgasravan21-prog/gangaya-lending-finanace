@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v39';
+const ADMIN_PHONE='9398011913',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v40';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -129,9 +129,9 @@ const dow=()=>new Date().toLocaleDateString('en-US',{weekday:'long',timeZone:'As
 const DAYS={Sunday:'ఆదివారం',Monday:'సోమవారం',Tuesday:'మంగళవారం',Wednesday:'బుధవారం',Thursday:'గురువారం',Friday:'శుక్రవారం',Saturday:'శనివారం'};
 const day=d=>tr(d,DAYS[d]);
 const uid=()=>Math.random().toString(36).slice(2,10);
-const emptyDB=()=>({villages:[],members:[],txns:[],proofs:[],notifs:[],locks:{},blocked:{},blockedPhones:{},reqs:[],chats:{},bugs:[],rcpts:[],kyc:{},pnotes:[],applications:[],announcements:[],customFields:[],fieldRequests:[],adminNotices:[],pendingFieldRequests:[],pendingAdminNotices:[],mailLogs:[]});
+const emptyDB=()=>({villages:[],members:[],txns:[],proofs:[],notifs:[],locks:{},blocked:{},blockedPhones:{},reqs:[],chats:{},bugs:[],rcpts:[],kyc:{},pnotes:[],applications:[],announcements:[],customFields:[],fieldRequests:[],adminNotices:[],pendingFieldRequests:[],pendingAdminNotices:[],mailLogs:[],banners:[]});
 let S;try{S=JSON.parse(localStorage.getItem('g_db'))}catch(e){}if(!S)S=emptyDB();
-S.locks=S.locks||{};S.blocked=S.blocked||{};S.blockedPhones=S.blockedPhones||{};S.pnotes=S.pnotes||[];S.applications=S.applications||[];S.announcements=S.announcements||[];S.customFields=S.customFields||[];S.fieldRequests=S.fieldRequests||[];S.adminNotices=S.adminNotices||[];S.pendingFieldRequests=S.pendingFieldRequests||[];S.pendingAdminNotices=S.pendingAdminNotices||[];S.mailLogs=S.mailLogs||[];
+S.locks=S.locks||{};S.blocked=S.blocked||{};S.blockedPhones=S.blockedPhones||{};S.pnotes=S.pnotes||[];S.applications=S.applications||[];S.announcements=S.announcements||[];S.customFields=S.customFields||[];S.fieldRequests=S.fieldRequests||[];S.adminNotices=S.adminNotices||[];S.pendingFieldRequests=S.pendingFieldRequests||[];S.pendingAdminNotices=S.pendingAdminNotices||[];S.mailLogs=S.mailLogs||[];S.banners=S.banners||[];
 
 // Purge legacy mock data from browser cache
 const fakeIds=['m101','m102','m103','m1','m2','m3','m4','v1','v2','v3'];
@@ -390,6 +390,61 @@ function renderNetStatusBanner() {
     </div>`;
   }
   return '';
+}
+
+function checkAppUpdateAvailable() {
+  // Check if installed app needs update
+  try {
+    const installed = typeof isAppInstalled === 'function' && isAppInstalled();
+    if (!installed) return false;
+    const lastVer = localStorage.getItem('g_app_ver') || '';
+    if (lastVer && lastVer !== CLIENT_APP_VER) {
+      return { from: lastVer, to: CLIENT_APP_VER };
+    }
+    // Store current version
+    if (!lastVer) localStorage.setItem('g_app_ver', CLIENT_APP_VER);
+    return false;
+  } catch(e) { return false; }
+}
+
+function dismissAppUpdate() {
+  try {
+    localStorage.setItem('g_app_ver', CLIENT_APP_VER);
+    localStorage.setItem('g_update_dismissed', Date.now());
+    window.__updateDismissed = true;
+    draw();
+  } catch(e) {}
+}
+
+function installAppUpdate() {
+  try {
+    localStorage.setItem('g_app_ver', CLIENT_APP_VER);
+    toast(tr('Updating app...', 'యాప్ అప్‌డేట్ చేయబడుతోంది...'));
+    setTimeout(() => {
+      hardRefreshApp();
+    }, 500);
+  } catch(e) {
+    hardRefreshApp();
+  }
+}
+
+function renderAppUpdateBanner() {
+  if (window.__updateDismissed) return '';
+  try {
+    const dismissedTs = Number(localStorage.getItem('g_update_dismissed') || 0);
+    if (dismissedTs && (Date.now() - dismissedTs < 3600000)) return ''; // 1 hour cooldown
+  } catch(e) {}
+  
+  const update = checkAppUpdateAvailable();
+  if (!update) return '';
+  
+  return `<div class="nf-net-banner" style="background:linear-gradient(135deg,#9C27B0,#7B1FA2);color:#FFF;border-color:#9C27B0" role="status">
+    <span>🎉 ${tr('NEW APP UPDATE AVAILABLE','కొత్త యాప్ అప్‌డేట్ అందుబాటులో ఉంది')} · <b>${esc(update.to)}</b> · ${tr('Tap to install latest features, bug fixes & improvements','కొత్త ఫీచర్లు, బగ్ ఫిక్స్‌లు & మెరుగులు ఇన్‌స్టాల్ చేయడానికి క్లిక్ చేయండి')}</span>
+    <div class="row" style="gap:6px">
+      <button class="gold" style="background:#FFF;color:#9C27B0;border-color:#FFF" onclick="installAppUpdate()">↻ ${tr('Update Now','ఇప్పుడే అప్‌డేట్')}</button>
+      <button class="ghost" style="color:#FFF;border-color:rgba(255,255,255,0.5)" onclick="dismissAppUpdate()">✕ ${tr('Later','తర్వాత')}</button>
+    </div>
+  </div>`;
 }
 
 function getCustomerToken(){
@@ -1449,7 +1504,7 @@ if (typeof addEventListener === 'function') {
 
 S.settings=S.settings||{upiId:'gangaya@upi',adminPhone:'9000000000',firm:'Gangaya Finance',adminEmail:'',emailAlerts:true,monthlyEmailReport:true};
 if(S.settings.adminEmail===undefined)S.settings.adminEmail='';
-S.reqs=S.reqs||[];S.chats=S.chats||{};S.bugs=S.bugs||[];S.rcpts=S.rcpts||[];S.kyc=S.kyc||{};S.locks=S.locks||{};S.blocked=S.blocked||{};S.blockedPhones=S.blockedPhones||{};S.applications=S.applications||[];S.announcements=S.announcements||[];S.customFields=S.customFields||[];S.mailLogs=S.mailLogs||[];
+S.reqs=S.reqs||[];S.chats=S.chats||{};S.bugs=S.bugs||[];S.rcpts=S.rcpts||[];S.kyc=S.kyc||{};S.locks=S.locks||{};S.blocked=S.blocked||{};S.blockedPhones=S.blockedPhones||{};S.applications=S.applications||[];S.announcements=S.announcements||[];S.customFields=S.customFields||[];S.mailLogs=S.mailLogs||[];S.banners=S.banners||[];
 const dev=(()=>{try{return localStorage.g_dev||(localStorage.g_dev='d_'+uid())}catch(e){return 'd_'+uid()}})();
 let U={role:null,phone:null};try{U=JSON.parse(sessionStorage.g_u)||U}catch(e){}
 const setU=(u,opts)=>{
@@ -5389,7 +5444,7 @@ function staff(){
     </div>`;
   }
 
-  return head(adm ? tr('Administrator · Executive Panel','అడ్మినిస్ట్రేటర్ · మేనేజ్‌మెంట్') : tr('Field Collector · Village Operations','ఫీల్డ్ కలెక్టర్ · గ్రామ ఆపరేషన్స్'), roleTag + topBtns) + `
+  return head(adm ? tr('Administrator · Executive Panel','అడ్మినిస్ట్రేటర్ · మేనేజ్‌మెంట్') : tr('Field Collector · Village Operations','ఫీల్డ్ కలెక్టర్ · గ్రామ ఆపరేషన్స్'), roleTag + topBtns) + renderAppUpdateBanner() + `
     <style>@media(min-width:960px){.nf-mobile-nav.admin-mob{display:none !important}}</style>
     <nav class="nf-mobile-nav admin-mob">${tabs.map(t => `<a href="#${t}" class="${t===tab?'on':''}" tabindex="0" onclick="event.preventDefault();go('${t}')">${tr(...TABS[t])} ${tabBadge(t)}</a>`).join('')}</nav>
     <div class="nf-admin-shell">
