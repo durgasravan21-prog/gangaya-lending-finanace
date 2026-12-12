@@ -9663,11 +9663,10 @@ function hardRefreshApp(){try{if(window.caches){caches.keys().then(names=>{for(l
     if (typeof S !== 'undefined' && S.settings && S.settings.seasonalTheme) {
       return S.settings.seasonalTheme;
     }
-    try { return localStorage.getItem('gf_season') || 'normal'; } catch(e) { return 'normal'; }
+    // Always default to 'normal' - no localStorage fallback
+    return 'normal';
   }
-  function setSeasonalTheme(t) {
-    try { localStorage.setItem('gf_season', t); } catch(e) {}
-  }
+  
   function applySeasonalTheme(t) {
     const d = document.documentElement;
     // Remove all previous seasonal classes
@@ -9899,7 +9898,6 @@ function hardRefreshApp(){try{if(window.caches){caches.keys().then(names=>{for(l
   // Public API
   window._gfSeasonalTheme = {
     get: getSeasonalTheme,
-    set: function(t) { setSeasonalTheme(t); applySeasonalTheme(t); },
     apply: applySeasonalTheme,
     themes: THEMES
   };
@@ -9916,7 +9914,7 @@ function thm(){
 }
 async function setSeasonalTheme(theme) {
   // Admin-only function to set seasonal theme
-  if (!adm) return toast(tr('Admin only', 'అడ్మిన్ మాత్రమే'));
+  if (U.role !== 'a') return toast(tr('Admin only', 'అడ్మిన్ మాత్రమే'));
   if (!S.settings) S.settings = {};
   S.settings.seasonalTheme = theme;
   save();
