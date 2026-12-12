@@ -2608,7 +2608,6 @@ function head(sub,btns,midLinks){
     ${installBtn}
     <button class="ghost" onclick="toggleA11y()" title="${tr('Large Text Mode (Elderly Friendly)','పెద్ద అక్షరాలు (చదవడానికి సులభం)')}">${a11yLarge ? 'A-' : 'A+'}</button>
     <button class="ghost" onclick="thm()">${tr('Theme','థీమ్')}</button>
-    <button id="gf-season-btn" onclick="thmSeason()" title="${tr('Seasonal Theme (Snow/Rain/Fire/Spring)','సీజన్ థీమ్')}">${(()=>{const s=typeof window!=='undefined'&&window._gfSeasonalTheme?window._gfSeasonalTheme.get():'normal';return s==='snow'?'❄️':s==='rain'?'️':s==='fire'?'':s==='spring'?'':'';})()}</button>
     <button class="ghost" onclick="lng()">${lang==='en'?'తెలుగు':'English'}</button>
   </div>
 </header><div class="nf-head-gap"></div>`}
@@ -9654,12 +9653,16 @@ async function viewP(id){
 async function dlP(id){const p=S.proofs.find(x=>x.id===id);if(!p)return;const src=await ensureProofImg(id);if(!src)return toast(tr('Proof image unavailable','చిత్రం అందుబాటులో లేదు'));const b=await (await safeFetch(src)).blob(),a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='proof-'+p.utr+'.jpg';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 function hardRefreshApp(){try{if(window.caches){caches.keys().then(names=>{for(let n of names)caches.delete(n);});}}catch(e){}try{const cleanPath=(window.location.pathname||'/').replace(/\/&v=.*$/,'/')||'/';const qp=new URLSearchParams(window.location.search||'');qp.set('v',String(Date.now()));const qs=qp.toString();const u=window.location.origin+cleanPath+(qs?('?'+qs):'')+(window.location.hash||'');window.location.replace(u);}catch(e){window.location.reload();}}
 
-/* ---------- Seasonal UI Themes (Snow · Rain · Fire · Spring · Normal) ---------- */
+/* ---------- Seasonal UI Themes (Snow · Rain · Summer · Spring · Normal) ---------- */
 (function initSeasonalThemes() {
-  const THEMES = ['normal', 'snow', 'rain', 'fire', 'spring'];
+  const THEMES = ['normal', 'snow', 'rain', 'summer', 'spring'];
   let _particles = [], _animFrame = null, _canvas = null, _ctx = null;
 
   function getSeasonalTheme() {
+    // Admin controls theme in DB; clients read from server state
+    if (typeof S !== 'undefined' && S.settings && S.settings.seasonalTheme) {
+      return S.settings.seasonalTheme;
+    }
     try { return localStorage.getItem('gf_season') || 'normal'; } catch(e) { return 'normal'; }
   }
   function setSeasonalTheme(t) {
@@ -9693,20 +9696,82 @@ function hardRefreshApp(){try{if(window.caches){caches.keys().then(names=>{for(l
 
     const W = () => _canvas ? _canvas.width : 0;
     const H = () => _canvas ? _canvas.height : 0;
-    const COUNT = 60; // balanced count — no lag
+    const COUNT = theme === 'summer' ? 80 : 70; // more particles for summer
 
     function mkParticle() {
       const base = { x: Math.random() * W(), y: Math.random() * H() - H(), speed: 0.5 + Math.random() * 1.5, drift: (Math.random() - 0.5) * 0.8, size: 3 + Math.random() * 7, opacity: 0.5 + Math.random() * 0.5, angle: Math.random() * Math.PI * 2 };
-      if (theme === 'snow') return Object.assign(base, { color: '#FFFFFF', type: 'snow' });
-      if (theme === 'rain') return Object.assign(base, { color: '#89CFF0', size: 1 + Math.random(), speed: 8 + Math.random() * 6, len: 12 + Math.random() * 18, type: 'rain' });
-      if (theme === 'fire') return Object.assign(base, { color: ['#FF4500','#FF6B00','#FFD700','#FF8C00'][Math.floor(Math.random()*4)], speed: -(1 + Math.random() * 2.5), size: 4 + Math.random() * 10, life: 1, decay: 0.008 + Math.random() * 0.012, y: H() + Math.random() * 60, type: 'fire' });
-      if (theme === 'spring') return Object.assign(base, { color: ['#FFB7C5','#FF69B4','#FFD1DC','#FFC0CB','#FF85A1'][Math.floor(Math.random()*5)], speed: 0.4 + Math.random(), drift: (Math.random() - 0.5) * 1.2, swing: Math.random() * 0.05, type: 'spring' });
+      
+      if (theme === 'snow') {
+        return Object.assign(base, { 
+          color: '#FFFFFF', 
+          type: 'snow',
+          speed: 0.8 + Math.random() * 1.2,
+          size: 4 + Math.random() * 8,
+          rotation: Math.random() * Math.PI * 2,
+          rotSpeed: (Math.random() - 0.5) * 0.03
+        });
+      }
+      
+      if (theme === 'rain') {
+        return Object.assign(base, { 
+          color: '#89CFF0', 
+          size: 1.5 + Math.random() * 1.5, 
+          speed: 10 + Math.random() * 8, 
+          len: 15 + Math.random() * 25, 
+          type: 'rain',
+          opacity: 0.6 + Math.random() * 0.4
+        });
+      }
+      
+      if (theme === 'summer') {
+        // Summer: golden sun rays, light sparkles, warm glowing particles
+        const isRay = Math.random() > 0.7;
+        if (isRay) {
+          return Object.assign(base, {
+            type: 'summer_ray',
+            color: ['#FFD700', '#FFA500', '#FFEB3B', '#FFC107'][Math.floor(Math.random() * 4)],
+            x: Math.random() * W(),
+            y: -20,
+            speed: 0.3 + Math.random() * 0.5,
+            size: 2 + Math.random() * 4,
+            len: 40 + Math.random() * 60,
+            opacity: 0.3 + Math.random() * 0.4,
+            angle: Math.PI * 0.4 + Math.random() * 0.2
+          });
+        } else {
+          return Object.assign(base, {
+            type: 'summer_sparkle',
+            color: ['#FFD700', '#FFEB3B', '#FFF59D', '#FFECB3'][Math.floor(Math.random() * 4)],
+            speed: 0.5 + Math.random() * 1,
+            size: 2 + Math.random() * 5,
+            opacity: 0.4 + Math.random() * 0.5,
+            twinkle: Math.random() * Math.PI * 2,
+            twinkleSpeed: 0.05 + Math.random() * 0.05,
+            drift: (Math.random() - 0.5) * 1.5
+          });
+        }
+      }
+      
+      if (theme === 'spring') {
+        const colors = ['#FFB7C5', '#FF69B4', '#FFD1DC', '#FFC0CB', '#FF85A1', '#FFE4E1', '#FF1493'];
+        return Object.assign(base, { 
+          color: colors[Math.floor(Math.random() * colors.length)], 
+          speed: 0.6 + Math.random() * 1.2, 
+          drift: (Math.random() - 0.5) * 1.5, 
+          swing: Math.random() * 0.08, 
+          type: 'spring',
+          size: 4 + Math.random() * 7,
+          rotation: Math.random() * Math.PI * 2,
+          rotSpeed: (Math.random() - 0.5) * 0.06
+        });
+      }
+      
       return base;
     }
 
     for (let i = 0; i < COUNT; i++) {
       const p = mkParticle();
-      if (theme !== 'fire') p.y = Math.random() * H(); // distribute evenly at start
+      if (theme !== 'summer') p.y = Math.random() * H(); // distribute evenly at start
       _particles.push(p);
     }
 
@@ -9714,72 +9779,118 @@ function hardRefreshApp(){try{if(window.caches){caches.keys().then(names=>{for(l
       if (!_ctx || !_canvas) return;
       _ctx.clearRect(0, 0, W(), H());
       const toRemove = [];
+      
       for (let i = 0; i < _particles.length; i++) {
         const p = _particles[i];
         _ctx.save();
         _ctx.globalAlpha = Math.min(1, p.opacity);
+        
         if (p.type === 'snow') {
-          p.x += p.drift + Math.sin(p.angle) * 0.3;
+          p.x += p.drift + Math.sin(p.angle) * 0.5;
           p.y += p.speed;
-          p.angle += 0.02;
+          p.angle += 0.03;
+          p.rotation += p.rotSpeed;
           _ctx.fillStyle = p.color;
           _ctx.shadowColor = '#FFFFFF';
-          _ctx.shadowBlur = 4;
-          _ctx.beginPath();
-          _ctx.arc(p.x, p.y, p.size / 2, 0, Math.PI * 2);
-          _ctx.fill();
+          _ctx.shadowBlur = 6;
+          _ctx.translate(p.x, p.y);
+          _ctx.rotate(p.rotation);
+          // Draw snowflake shape
+          for (let a = 0; a < 6; a++) {
+            _ctx.beginPath();
+            _ctx.moveTo(0, 0);
+            _ctx.lineTo(0, -p.size / 2);
+            _ctx.strokeStyle = p.color;
+            _ctx.lineWidth = 1.5;
+            _ctx.stroke();
+            _ctx.rotate(Math.PI / 3);
+          }
+          _ctx.setTransform(1, 0, 0, 1, 0, 0);
           if (p.y > H() + 10) { p.y = -10; p.x = Math.random() * W(); }
-        } else if (p.type === 'rain') {
+        } 
+        
+        else if (p.type === 'rain') {
           p.x += p.drift;
           p.y += p.speed;
           _ctx.strokeStyle = p.color;
           _ctx.lineWidth = p.size;
           _ctx.shadowColor = '#89CFF0';
-          _ctx.shadowBlur = 2;
-          _ctx.beginPath();
-          _ctx.moveTo(p.x, p.y);
-          _ctx.lineTo(p.x - p.drift * 0.5, p.y - p.len);
-          _ctx.stroke();
-          if (p.y > H() + p.len) { p.y = -p.len - 5; p.x = Math.random() * W(); }
-        } else if (p.type === 'fire') {
-          p.x += p.drift + Math.sin(p.angle) * 0.5;
-          p.y += p.speed;
-          p.angle += 0.04;
-          p.life -= p.decay;
-          p.size = Math.max(0.5, p.size * 0.995);
-          _ctx.globalAlpha = Math.min(1, p.life);
-          const r = p.size / 2;
-          const grad = _ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 2);
-          grad.addColorStop(0, '#FFFFFF');
-          grad.addColorStop(0.3, p.color);
-          grad.addColorStop(1, 'transparent');
-          _ctx.fillStyle = grad;
-          _ctx.beginPath();
-          _ctx.arc(p.x, p.y, r * 2, 0, Math.PI * 2);
-          _ctx.fill();
-          if (p.life <= 0 || p.y < -20) toRemove.push(i);
-        } else if (p.type === 'spring') {
-          p.x += p.drift + Math.sin(p.angle) * 0.6;
-          p.y += p.speed;
-          p.angle += p.swing;
-          // Draw simple petal shape
-          _ctx.fillStyle = p.color;
-          _ctx.shadowColor = p.color;
           _ctx.shadowBlur = 3;
           _ctx.beginPath();
-          _ctx.ellipse(p.x, p.y, p.size * 0.5, p.size, p.angle, 0, Math.PI * 2);
+          _ctx.moveTo(p.x, p.y);
+          _ctx.lineTo(p.x - p.drift * 0.3, p.y - p.len);
+          _ctx.stroke();
+          if (p.y > H() + p.len) { p.y = -p.len - 5; p.x = Math.random() * W(); }
+        } 
+        
+        else if (p.type === 'summer_ray') {
+          p.y += p.speed;
+          p.x += Math.sin(p.y * 0.01) * 0.5;
+          const grad = _ctx.createLinearGradient(p.x, p.y, p.x + Math.cos(p.angle) * p.len, p.y + Math.sin(p.angle) * p.len);
+          grad.addColorStop(0, p.color);
+          grad.addColorStop(1, 'transparent');
+          _ctx.strokeStyle = grad;
+          _ctx.lineWidth = p.size;
+          _ctx.shadowColor = p.color;
+          _ctx.shadowBlur = 8;
+          _ctx.beginPath();
+          _ctx.moveTo(p.x, p.y);
+          _ctx.lineTo(p.x + Math.cos(p.angle) * p.len, p.y + Math.sin(p.angle) * p.len);
+          _ctx.stroke();
+          if (p.y > H() + p.len) { p.y = -p.len - 10; p.x = Math.random() * W(); }
+        } 
+        
+        else if (p.type === 'summer_sparkle') {
+          p.x += p.drift + Math.sin(p.angle) * 0.4;
+          p.y += p.speed;
+          p.angle += 0.02;
+          p.twinkle += p.twinkleSpeed;
+          const twinkleOpacity = p.opacity * (0.5 + Math.sin(p.twinkle) * 0.5);
+          _ctx.globalAlpha = twinkleOpacity;
+          const grad = _ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.size * 2);
+          grad.addColorStop(0, '#FFFFFF');
+          grad.addColorStop(0.4, p.color);
+          grad.addColorStop(1, 'transparent');
+          _ctx.fillStyle = grad;
+          _ctx.shadowColor = p.color;
+          _ctx.shadowBlur = 10;
+          _ctx.beginPath();
+          _ctx.arc(p.x, p.y, p.size * 1.5, 0, Math.PI * 2);
           _ctx.fill();
           if (p.y > H() + 15) { p.y = -15; p.x = Math.random() * W(); }
+        } 
+        
+        else if (p.type === 'spring') {
+          p.x += p.drift + Math.sin(p.angle) * 0.8;
+          p.y += p.speed;
+          p.angle += p.swing;
+          p.rotation += p.rotSpeed;
+          _ctx.translate(p.x, p.y);
+          _ctx.rotate(p.rotation);
+          // Draw petal shape
+          _ctx.fillStyle = p.color;
+          _ctx.shadowColor = p.color;
+          _ctx.shadowBlur = 4;
+          _ctx.beginPath();
+          _ctx.ellipse(0, 0, p.size * 0.6, p.size * 1.2, 0, 0, Math.PI * 2);
+          _ctx.fill();
+          _ctx.setTransform(1, 0, 0, 1, 0, 0);
+          if (p.y > H() + 15) { p.y = -15; p.x = Math.random() * W(); }
         }
+        
         _ctx.restore();
       }
-      // Remove dead fire particles and replace
+      
+      // Remove dead particles and replace
       for (let i = toRemove.length - 1; i >= 0; i--) {
         _particles.splice(toRemove[i], 1);
       }
-      while (theme === 'fire' && _particles.length < COUNT) {
-        _particles.push(mkParticle());
+      while (_particles.length < COUNT) {
+        const newP = mkParticle();
+        newP.y = -20;
+        _particles.push(newP);
       }
+      
       _animFrame = requestAnimationFrame(draw);
     }
     _animFrame = requestAnimationFrame(draw);
@@ -9789,13 +9900,7 @@ function hardRefreshApp(){try{if(window.caches){caches.keys().then(names=>{for(l
   window._gfSeasonalTheme = {
     get: getSeasonalTheme,
     set: function(t) { setSeasonalTheme(t); applySeasonalTheme(t); },
-    cycle: function() {
-      const cur = getSeasonalTheme();
-      const next = THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length];
-      setSeasonalTheme(next);
-      applySeasonalTheme(next);
-      return next;
-    },
+    apply: applySeasonalTheme,
     themes: THEMES
   };
 
@@ -9809,12 +9914,25 @@ function thm(){
   d.dataset.theme=c==='dark'?'light':'dark';
   try{localStorage.g_th=d.dataset.theme}catch(e){}
 }
-function thmSeason(){
-  // Cycle through the 5 seasonal themes and show a friendly toast
-  if(!window._gfSeasonalTheme)return;
-  const next=window._gfSeasonalTheme.cycle();
-  const labels={normal:tr('Normal Theme','నార్మల్ థీమ్'),snow:tr('❄️ Snow Theme','❄️ మంచు థీమ్'),rain:tr('️ Rain Theme','️ వర్షం థీమ్'),fire:tr(' Fire Theme',' అగ్ని థీమ్'),spring:tr(' Spring Theme',' వసంత థీమ్')};
-  toast(labels[next]||next);
+async function setSeasonalTheme(theme) {
+  // Admin-only function to set seasonal theme
+  if (!adm) return toast(tr('Admin only', 'అడ్మిన్ మాత్రమే'));
+  if (!S.settings) S.settings = {};
+  S.settings.seasonalTheme = theme;
+  save();
+  if (window._gfSeasonalTheme) {
+    window._gfSeasonalTheme.apply(theme);
+  }
+  const labels = {
+    normal: tr('Normal Theme', 'నార్మల్ థీమ్'),
+    snow: tr('Snow Winter Theme', 'మంచు శీతాకాల థీమ్'),
+    rain: tr('Rainy Monsoon Theme', 'వర్షం థీమ్'),
+    summer: tr('Sunny Summer Theme', 'వేసవి థీమ్'),
+    spring: tr('Flower Spring Theme', 'వసంత పువ్వుల థీమ్')
+  };
+  toast(labels[theme] || theme);
+  await syncWithServer();
+  draw();
 }
 try{const t=localStorage.g_th;if(t)document.documentElement.dataset.theme=t}catch(e){}
 
@@ -10063,6 +10181,64 @@ function vSt(){
           </div>
         </div>
         ${renderAdminDemoControlCard()}
+        
+        ${/* Seasonal Theme Control Panel */(() => {
+          const currentTheme = (S.settings && S.settings.seasonalTheme) || 'normal';
+          return `
+        <div class="card" style="border-top:3px solid #9C27B0">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+            <div>
+              <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:#9C27B0">${tr('SEASONAL UI THEMES','సీజనల్ UI థీమ్‌లు')}</div>
+              <h3 style="margin:2px 0 4px">${tr('Snow · Rain · Summer · Spring Effects for All Users','మంచు · వర్షం · వేసవి · వసంత ఎఫెక్ట్స్')}</h3>
+            </div>
+            <span class="chip" style="background:${currentTheme === 'normal' ? 'var(--mute)' : '#9C27B0'};color:#FFF;border:0">${currentTheme === 'normal' ? tr('Normal','నార్మల్') : currentTheme.toUpperCase()}</span>
+          </div>
+          <p class="mute" style="font-size:12.5px;margin-bottom:12px">${tr('Select one seasonal theme to apply animated effects (falling snow, rain, sun rays, flower petals) across Admin portal, Collector app, and Customer dashboard. Only Admin can change. All users see the same theme.','ఒక సీజనల్ థీమ్ ఎంచుకోండి. యానిమేటెడ్ ఎఫెక్ట్స్ (మంచు, వర్షం, సూర్య కిరణాలు, పువ్వుల రేకులు) అన్ని యూజర్లకు కనిపిస్తాయి. అడ్మిన్ మాత్రమే మార్చగలరు.')}</p>
+          
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:10px;margin-bottom:12px">
+            <button onclick="setSeasonalTheme('normal')" class="ghost" style="padding:12px 8px;border:2px solid ${currentTheme === 'normal' ? '#9C27B0' : 'var(--line)'};background:${currentTheme === 'normal' ? 'rgba(156,39,176,0.08)' : 'transparent'}">
+              <div style="font-size:24px;margin-bottom:4px">🎨</div>
+              <div style="font-size:11px;font-weight:800">${tr('NORMAL','నార్మల్')}</div>
+              ${currentTheme === 'normal' ? '<div style="font-size:9px;color:#9C27B0;margin-top:2px">✓ ACTIVE</div>' : ''}
+            </button>
+            
+            <button onclick="setSeasonalTheme('snow')" class="ghost" style="padding:12px 8px;border:2px solid ${currentTheme === 'snow' ? '#5BC4F5' : 'var(--line)'};background:${currentTheme === 'snow' ? 'rgba(91,196,245,0.08)' : 'transparent'}">
+              <div style="font-size:24px;margin-bottom:4px">❄</div>
+              <div style="font-size:11px;font-weight:800;color:#5BC4F5">${tr('SNOW','మంచు')}</div>
+              ${currentTheme === 'snow' ? '<div style="font-size:9px;color:#5BC4F5;margin-top:2px">✓ ACTIVE</div>' : ''}
+            </button>
+            
+            <button onclick="setSeasonalTheme('rain')" class="ghost" style="padding:12px 8px;border:2px solid ${currentTheme === 'rain' ? '#4B9CD3' : 'var(--line)'};background:${currentTheme === 'rain' ? 'rgba(75,156,211,0.08)' : 'transparent'}">
+              <div style="font-size:24px;margin-bottom:4px">🌧</div>
+              <div style="font-size:11px;font-weight:800;color:#4B9CD3">${tr('RAIN','వర్షం')}</div>
+              ${currentTheme === 'rain' ? '<div style="font-size:9px;color:#4B9CD3;margin-top:2px">✓ ACTIVE</div>' : ''}
+            </button>
+            
+            <button onclick="setSeasonalTheme('summer')" class="ghost" style="padding:12px 8px;border:2px solid ${currentTheme === 'summer' ? '#FFD700' : 'var(--line)'};background:${currentTheme === 'summer' ? 'rgba(255,215,0,0.08)' : 'transparent'}">
+              <div style="font-size:24px;margin-bottom:4px">☀</div>
+              <div style="font-size:11px;font-weight:800;color:#FFB000">${tr('SUMMER','వేసవి')}</div>
+              ${currentTheme === 'summer' ? '<div style="font-size:9px;color:#FFB000;margin-top:2px">✓ ACTIVE</div>' : ''}
+            </button>
+            
+            <button onclick="setSeasonalTheme('spring')" class="ghost" style="padding:12px 8px;border:2px solid ${currentTheme === 'spring' ? '#FF69B4' : 'var(--line)'};background:${currentTheme === 'spring' ? 'rgba(255,105,180,0.08)' : 'transparent'}">
+              <div style="font-size:24px;margin-bottom:4px">🌸</div>
+              <div style="font-size:11px;font-weight:800;color:#FF69B4">${tr('SPRING','వసంతం')}</div>
+              ${currentTheme === 'spring' ? '<div style="font-size:9px;color:#FF69B4;margin-top:2px">✓ ACTIVE</div>' : ''}
+            </button>
+          </div>
+          
+          <div style="padding:10px 12px;background:var(--well);border:1px solid var(--line);border-radius:6px;font-size:12px;line-height:1.6">
+            <div style="margin-bottom:8px"><b>${tr('Theme Effects:','థీమ్ ఎఫెక్ట్స్:')}</b></div>
+            <div style="display:grid;gap:6px;font-size:11.5px">
+              <div>❄ <b>Snow:</b> ${tr('Falling snowflakes, icy blue buttons with glow','పడుతున్న మంచు రేకులు, మంచు నీలం బటన్లు గ్లో తో')}</div>
+              <div>🌧 <b>Rain:</b> ${tr('Raindrops animation, water blue theme','వర్షపు చినుకుల యానిమేషన్, నీటి నీలం థీమ్')}</div>
+              <div>☀ <b>Summer:</b> ${tr('Golden sun rays & sparkles, warm yellow buttons','బంగారు సూర్య కిరణాలు & మెరుపులు, వెచ్చని పసుపు బటన్లు')}</div>
+              <div>🌸 <b>Spring:</b> ${tr('Pink flower petals falling, blossom pink theme','పింక్ పువ్వుల రేకులు పడుతూ, వసంత పింక్ థీమ్')}</div>
+            </div>
+          </div>
+        </div>`;
+        })()}
+        
         <div class="card" style="border-top:3px solid var(--ok)">
           <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--ok)">${tr('RBAC, 2FA, BACKUPS & DPDP','RBAC, 2FA, బ్యాకప్ & DPDP')}</div>
           <h3 style="margin:2px 0 10px">${tr('Staff Separation, Daily Snapshots & Privacy Queue','సిబ్బంది భద్రత, రోజువారీ బ్యాకప్ & DPDP')}</h3>
