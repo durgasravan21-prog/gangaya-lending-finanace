@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v42';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v43';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1113,14 +1113,21 @@ async function loadServerDB(manual){
 
   try{
     const hdrs = getStaffHeaders();
-    if (!manual && typeof window !== 'undefined' && window.__lastDbEtag) {
-      hdrs['If-None-Match'] = window.__lastDbEtag;
-    }
-    const fetchOpts = { cache: 'no-store', credentials: 'same-origin', headers: hdrs };
-    if (ctrl) fetchOpts.signal = ctrl.signal;
+    const isAuthedRole = typeof U !== 'undefined' && (U.role === 'a' || U.role === 'f' || U.role === 'c');
     const devQs = (typeof dev !== 'undefined' && dev) ? ('&dev=' + encodeURIComponent(dev)) : '';
     const roleQs = (typeof U !== 'undefined' && U.role === 'c') ? '&role=c' : '';
-    const res = await safeFetch('/api/db?lite=1&t=' + Date.now() + devQs + roleQs, fetchOpts);
+    if (!manual && (isAuthedRole || devQs) && typeof window !== 'undefined' && window.__lastDbEtag) {
+      hdrs['If-None-Match'] = window.__lastDbEtag;
+    }
+    const usePublicCdn = Boolean(!manual && !isAuthedRole && !devQs);
+    const fetchOpts = usePublicCdn
+      ? { credentials: 'same-origin', headers: hdrs }
+      : { cache: 'no-store', credentials: 'same-origin', headers: hdrs };
+    if (ctrl) fetchOpts.signal = ctrl.signal;
+    const reqUrl = usePublicCdn
+      ? '/api/db?lite=1&pub=1'
+      : ('/api/db?lite=1&t=' + Date.now() + devQs + roleQs);
+    const res = await safeFetch(reqUrl, fetchOpts);
     clearTimeout(lagTimer);
     if (abortTimer) clearTimeout(abortTimer);
     if (res && res.status === 304) {
@@ -2863,7 +2870,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v42')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v43')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -13382,8 +13389,8 @@ if (typeof window !== 'undefined' && !_isTestMode) {
     setTimeout(_prefetchModules, 1400);
   }
 }
-setInterval(()=>{if(typeof fetch==='function'&&typeof document!=='undefined'&&!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c'))loadServerDB(false);},120000);
-if(typeof document!=='undefined'&&document.addEventListener){document.addEventListener('visibilitychange',()=>{if(!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c'))loadServerDB(false);});}
+setInterval(()=>{if(typeof fetch==='function'&&typeof document!=='undefined'&&!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c'))loadServerDB(false);},240000);
+if(typeof document!=='undefined'&&document.addEventListener){document.addEventListener('visibilitychange',()=>{if(!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c')&&window.appNet&&(Date.now()-(window.appNet.lastSyncAt||0)>=90000))loadServerDB(false);});}
 
 // Seal only explicit safe UI handlers onto global namespace; keep S, U, setU, tab, _staffToken completely private
 const _uiExports = {

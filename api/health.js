@@ -39,6 +39,9 @@ module.exports = async (req, res) => {
 
   try {
     const db = await trace.traceSpan('db_load', () => loadDb());
+    if (typeof res.setHeader === 'function') {
+      try { res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=120, stale-while-revalidate=300'); } catch (e) {}
+    }
     trace.finish({ status: 200 });
     return res.status(200).json({
       ok: true,

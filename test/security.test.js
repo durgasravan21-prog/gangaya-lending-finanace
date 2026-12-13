@@ -1,4 +1,7 @@
 // Security, Auth, Rate-Limiting & Endpoint Contract Tests
+process.env.GF_LOCAL_TEST = process.env.GF_LOCAL_TEST || '1';
+const fs = require('fs');
+try { if (fs.existsSync('/tmp/gangaya_test_db.json')) fs.unlinkSync('/tmp/gangaya_test_db.json'); } catch (e) {}
 const assert = require('assert');
 const sec = require('../lib/security');
 const { dedupeApplications } = require('../lib/store');
@@ -976,6 +979,20 @@ async function run() {
   assert.strictEqual(leakDb.members.length, 1, 'ensureDefaults must scrub demo members from real DB');
   assert.strictEqual(leakDb.rcpts.length, 1, 'ensureDefaults must scrub DEMO-RCPT-* & demo_* receipts from Admin DB');
   assert.strictEqual(leakDb.rcpts[0].id, 'RCPT-REAL1');
+
+  // Verify Free-Tier Supabase Compaction caps (for 200-300 members under 500MB/5GB free plan)
+  const bloatDb = ensureDefaults({
+    auditLogs: Array.from({ length: 150 }, (_, i) => ({ id: 'a' + i, ts: Date.now() })),
+    mailLogs: Array.from({ length: 80 }, (_, i) => ({ id: 'm' + i, ts: Date.now(), html: '<b>huge html</b>' })),
+    notifs: Array.from({ length: 200 }, (_, i) => ({ id: 'n' + i, ts: Date.now(), read: true, _justViewed: true })),
+    ipRequests: Array.from({ length: 40 }, (_, i) => ({ id: 'ip' + i, status: i === 0 ? 'pending' : 'rejected', ip: '1.2.3.' + i })),
+    backups: [{ id: 'old_bak', data: 'x'.repeat(10000) }]
+  });
+  assert.ok(bloatDb.auditLogs.length <= 35, 'auditLogs must stay capped at <=35 for Supabase free tier');
+  assert.ok(bloatDb.mailLogs.length <= 15 && !bloatDb.mailLogs[0].html, 'mailLogs capped <=15 & html stripped');
+  assert.ok(bloatDb.notifs.length <= 120 && bloatDb.notifs[0]._justViewed === undefined, 'notifs capped <=120 & transient flags stripped');
+  assert.ok(bloatDb.ipRequests.length <= 6 && bloatDb.ipRequests.some((r) => r.status === 'pending'), 'resolved ipRequests pruned to <=5 while keeping pending');
+  assert.strictEqual(bloatDb.backups.length, 0, 'redundant inline backups cleared');
 
   // Inject an active real customer for live FD/RD & Restructure API verification and restore cleanly in finally
   const bankDb = await loadLiveDbForIp({ fresh: true });

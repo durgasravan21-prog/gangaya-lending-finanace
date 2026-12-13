@@ -1,6 +1,8 @@
 // Industry Standards & Core Regression Test Suite for Gangaya Finance
+process.env.GF_LOCAL_TEST = process.env.GF_LOCAL_TEST || '1';
 const fs = require('fs');
 const path = require('path');
+try { if (fs.existsSync('/tmp/gangaya_test_db.json')) fs.unlinkSync('/tmp/gangaya_test_db.json'); } catch (e) {}
 const vm = require('vm');
 const assert = require('assert');
 
