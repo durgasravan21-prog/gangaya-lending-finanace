@@ -1236,6 +1236,26 @@ async function run() {
     }
   }
 
+  // Regression check: staff POST /api/db omitting `kyc` must NEVER wipe existing cloudDb.kyc records
+  const storeKyc = require('../lib/store');
+  const kycBeforeSave = await storeKyc.loadDb({ fresh: true });
+  kycBeforeSave.kyc = kycBeforeSave.kyc || {};
+  kycBeforeSave.kyc.m_kyc_keep = { addr: 'Guntur Main', aadhaar: '4236', status: 'verified', locked: true, hasAadhar: true, aadharPhoto: samplePngB64 };
+  await storeKyc.saveDb(kycBeforeSave);
+  const admTokKycGuard = signActionToken({ act: 'staff_session', role: 'a', ip: '127.0.0.1' }, 60000);
+  res = createMockRes();
+  await dbHandler({
+    method: 'POST',
+    headers: { 'x-forwarded-for': '127.0.0.1', 'x-staff-token': admTokKycGuard },
+    body: { members: kycBeforeSave.members, villages: kycBeforeSave.villages }
+  }, res);
+  assert.strictEqual(res.statusCode, 200);
+  const kycAfterSave = await storeKyc.loadDb({ fresh: true });
+  assert.ok(kycAfterSave.kyc && kycAfterSave.kyc.m_kyc_keep && kycAfterSave.kyc.m_kyc_keep.status === 'verified', 'Staff POST /api/db without kyc field must preserve existing verified KYC records');
+  // Cleanup synthetic test member KYC
+  delete kycAfterSave.kyc.m_kyc_keep;
+  await storeKyc.saveDb(kycAfterSave);
+
   console.log('[PASS] Admin receipt isolation, FD/RD workflow, ?verifyCert=, restructure, app status, Redis KV fallback & late-fee config verified.');
   console.log('ALL SECURITY & API CONTRACT TESTS PASSED! ✓');
 }

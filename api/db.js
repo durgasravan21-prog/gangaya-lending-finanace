@@ -629,7 +629,11 @@ function mergeMemberMediaBack(incoming, cloudDb) {
   }
 
   const prevKyc = (cloudDb.kyc && typeof cloudDb.kyc === 'object') ? cloudDb.kyc : {};
-  if (incoming.kyc && typeof incoming.kyc === 'object') {
+  if (!incoming.kyc || typeof incoming.kyc !== 'object') {
+    if (Object.keys(prevKyc).length > 0) {
+      incoming.kyc = Object.assign({}, prevKyc);
+    }
+  } else {
     const mergedKyc = Object.assign({}, prevKyc);
     for (const [mid, k] of Object.entries(incoming.kyc)) {
       if (!k || typeof k !== 'object') continue;
@@ -1068,24 +1072,39 @@ module.exports = async (req, res) => {
         trace.finish({ status: 200 });
         return res.status(200).json({ ok: true, mid: DEMO_MID, kyc: dk, history: (demoSandbox.kycHistory && demoSandbox.kycHistory[DEMO_MID]) || [] });
       }
-      const k = db.kyc && db.kyc[String(q.mid)];
-      if (!k) return res.status(404).json({ ok: false, error: 'KYC not found' });
-      const isOwnerCustomer = Boolean(custMember && custMember.id === String(q.mid));
+      const targetMid = String(q.mid);
+      const isOwnerCustomer = Boolean(custMember && custMember.id === targetMid);
       if (!isAdmin && !isOwnerCustomer) {
         return res.status(403).json({ ok: false, error: 'Authentication required to view KYC media' });
       }
-      let fullKyc = Object.assign({}, k);
-      if ((!fullKyc.photo && fullKyc.hasPhoto) || (!fullKyc.aadharPhoto && fullKyc.hasAadhar) || (!fullKyc.xeroxPhoto && fullKyc.hasXerox) || (!fullKyc.digSign && fullKyc.hasSign)) {
-        const blob = await loadMediaBlob('m_kyc_' + String(q.mid));
+      const k = db.kyc && db.kyc[targetMid];
+      const memberRec = (db.members || []).find((m) => m && m.id === targetMid);
+      let fullKyc = k ? Object.assign({}, k) : null;
+      if (!fullKyc || (!fullKyc.photo && fullKyc.hasPhoto) || (!fullKyc.aadharPhoto && fullKyc.hasAadhar) || (!fullKyc.xeroxPhoto && fullKyc.hasXerox) || (!fullKyc.digSign && fullKyc.hasSign)) {
+        const blob = await loadMediaBlob('m_kyc_' + targetMid);
         if (blob) {
+          if (!fullKyc) {
+            fullKyc = {
+              addr: (memberRec && memberRec.address) || '',
+              aadhaar: (memberRec && memberRec.aadhaarLast4) || '',
+              status: 'verified',
+              locked: true,
+              redo: false,
+              hasPhoto: Boolean(blob.photo),
+              hasAadhar: Boolean(blob.aadharPhoto || blob.photo),
+              hasXerox: Boolean(blob.xeroxPhoto),
+              hasSign: Boolean(blob.digSign)
+            };
+          }
           if (!fullKyc.photo && blob.photo) fullKyc.photo = blob.photo;
           if (!fullKyc.aadharPhoto && blob.aadharPhoto) fullKyc.aadharPhoto = blob.aadharPhoto;
           if (!fullKyc.xeroxPhoto && blob.xeroxPhoto) fullKyc.xeroxPhoto = blob.xeroxPhoto;
           if (!fullKyc.digSign && blob.digSign) fullKyc.digSign = blob.digSign;
         }
       }
+      if (!fullKyc) return res.status(404).json({ ok: false, error: 'KYC not found' });
       trace.finish({ status: 200 });
-      return res.status(200).json({ ok: true, mid: String(q.mid), kyc: fullKyc, history: (db.kycHistory && db.kycHistory[String(q.mid)]) || [] });
+      return res.status(200).json({ ok: true, mid: targetMid, kyc: fullKyc, history: (db.kycHistory && db.kycHistory[targetMid]) || [] });
     }
 
     const scopeTag = isAdmin ? (staffSess.role === 'a' ? 'a' : 'f') : (custMember ? ('c_' + custMember.id) : 'pub');
@@ -3482,6 +3501,16 @@ module.exports = async (req, res) => {
           payloadToSave.depositProofs = mergeFinancialList(cloudDb.depositProofs, payloadToSave.depositProofs, 'depositProofs');
           payloadToSave.restructureReqs = mergeFinancialList(cloudDb.restructureReqs, payloadToSave.restructureReqs, 'restructureReqs');
           payloadToSave.kycHistory = (cloudDb.kycHistory && typeof cloudDb.kycHistory === 'object') ? Object.assign({}, cloudDb.kycHistory, (payloadToSave.kycHistory && typeof payloadToSave.kycHistory === 'object') ? payloadToSave.kycHistory : {}) : (payloadToSave.kycHistory || {});
+          if (!isAdminRole) {
+            payloadToSave.kyc = (cloudDb.kyc && typeof cloudDb.kyc === 'object') ? Object.assign({}, cloudDb.kyc) : {};
+          } else if (!body._allowEmpty && cloudDb.kyc && typeof cloudDb.kyc === 'object') {
+            payloadToSave.kyc = (payloadToSave.kyc && typeof payloadToSave.kyc === 'object') ? payloadToSave.kyc : {};
+            for (const [kMid, kVal] of Object.entries(cloudDb.kyc)) {
+              if (kVal && typeof kVal === 'object' && !deletedMemberIds.has(kMid) && !payloadToSave.kyc[kMid]) {
+                payloadToSave.kyc[kMid] = kVal;
+              }
+            }
+          }
           if (Array.isArray(payloadToSave.members)) {
             payloadToSave.members = payloadToSave.members.filter((m) => m && m.id !== DEMO_MID && !isDemoItemGuard(m));
           }
