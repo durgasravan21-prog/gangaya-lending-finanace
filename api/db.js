@@ -1,6 +1,6 @@
 // Serverless Persistent Cloud Database Endpoint (Supabase + Local Fallback)
 const crypto = require('crypto');
-const { reqMeta, clientIpOf, loadDb, saveDb, normalizeIp, dedupeApplications, appendAuditLog } = require('../lib/store');
+const { reqMeta, clientIpOf, loadDb, saveDb, normalizeIp, dedupeApplications, appendAuditLog, loadMediaBlob } = require('../lib/store');
 const {
   BASE_URL, safeEqual, isValidAdminHash, isAdminRequest, inr,
   isValidEmail, isValidPhone, parseJsonBody, setApiHeaders, checkRateLimit,
@@ -279,7 +279,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v39',
+      appVer: 'v41',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -322,7 +322,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v39', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v41', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -363,7 +363,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v39',
+      appVer: 'v41',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -495,7 +495,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v39',
+    appVer: 'v41',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -582,11 +582,13 @@ function mergeMemberMediaBack(incoming, cloudDb) {
       if (copy.img) copy.img = sanitizeImageData(copy.img);
       if (!copy.img && prev && prev.img) {
         copy.img = prev.img;
+      } else if (!copy.img && prev && prev.hasImg) {
+        copy.hasImg = true;
       }
       if (prev && Number(prev.updatedAt || 0) > Number(copy.updatedAt || 0)) {
-        Object.assign(copy, prev, copy.img ? { img: copy.img } : {});
+        Object.assign(copy, prev, copy.img ? { img: copy.img } : (copy.hasImg ? { hasImg: true } : {}));
       }
-      delete copy.hasImg;
+      if (!copy.img && !copy.hasImg) delete copy.hasImg;
       return copy;
     });
   }
@@ -599,7 +601,8 @@ function mergeMemberMediaBack(incoming, cloudDb) {
       const copy = Object.assign({}, p);
       if (copy.img) copy.img = sanitizeImageData(copy.img);
       if (!copy.img && prev && prev.img) copy.img = prev.img;
-      delete copy.hasImg;
+      else if (!copy.img && prev && prev.hasImg) copy.hasImg = true;
+      if (!copy.img && !copy.hasImg) delete copy.hasImg;
       return copy;
     });
   }
@@ -613,11 +616,13 @@ function mergeMemberMediaBack(incoming, cloudDb) {
       if (copy.urgencyProofImg) copy.urgencyProofImg = sanitizeImageData(copy.urgencyProofImg);
       if (copy.urgencyProofImg2) copy.urgencyProofImg2 = sanitizeImageData(copy.urgencyProofImg2);
       if (!copy.urgencyProofImg && prev && prev.urgencyProofImg) copy.urgencyProofImg = prev.urgencyProofImg;
+      else if (!copy.urgencyProofImg && prev && prev.hasUrgencyProof) copy.hasUrgencyProof = true;
       if (!copy.urgencyProofImg2 && prev && prev.urgencyProofImg2) copy.urgencyProofImg2 = prev.urgencyProofImg2;
+      else if (!copy.urgencyProofImg2 && prev && prev.hasUrgencyProof2) copy.hasUrgencyProof2 = true;
       if (prev && prev.quarterKey && !copy.quarterKey) copy.quarterKey = prev.quarterKey;
       if (prev && prev.urgency && !copy.urgency) copy.urgency = prev.urgency;
-      delete copy.hasUrgencyProof;
-      delete copy.hasUrgencyProof2;
+      if (!copy.urgencyProofImg && !copy.hasUrgencyProof) delete copy.hasUrgencyProof;
+      if (!copy.urgencyProofImg2 && !copy.hasUrgencyProof2) delete copy.hasUrgencyProof2;
       return copy;
     });
   }
@@ -634,12 +639,16 @@ function mergeMemberMediaBack(incoming, cloudDb) {
       if (k.xeroxPhoto) copy.xeroxPhoto = sanitizeImageData(k.xeroxPhoto);
       if (k.digSign) copy.digSign = sanitizeImageData(k.digSign);
       if (!copy.photo && old.photo) copy.photo = old.photo;
+      else if (!copy.photo && old.hasPhoto) copy.hasPhoto = true;
       if (!copy.aadharPhoto && old.aadharPhoto) copy.aadharPhoto = old.aadharPhoto;
+      else if (!copy.aadharPhoto && old.hasAadhar) copy.hasAadhar = true;
       if (!copy.xeroxPhoto && old.xeroxPhoto) copy.xeroxPhoto = old.xeroxPhoto;
+      else if (!copy.xeroxPhoto && old.hasXerox) copy.hasXerox = true;
       if (!copy.digSign && old.digSign) copy.digSign = old.digSign;
-      delete copy.hasAadhar;
-      delete copy.hasXerox;
-      delete copy.hasSign;
+      else if (!copy.digSign && old.hasSign) copy.hasSign = true;
+      if (!copy.aadharPhoto && !copy.photo && !copy.hasAadhar) delete copy.hasAadhar;
+      if (!copy.xeroxPhoto && !copy.hasXerox) delete copy.hasXerox;
+      if (!copy.digSign && !copy.hasSign) delete copy.hasSign;
       mergedKyc[mid] = copy;
     }
     incoming.kyc = mergedKyc;
@@ -950,21 +959,23 @@ module.exports = async (req, res) => {
       const dep = (db.deposits || []).find((d) => d && (d.certNo === cid || d.id === cid));
       if (!dep) return res.status(404).json({ ok: false, error: 'Deposit certificate not found' });
       const dm = (db.members || []).find((x) => x && x.id === dep.mid);
+      const isVerifiedCert = ['active', 'matured', 'closed_matured', 'closed_early'].includes(dep.status);
       trace.finish({ status: 200 });
       return res.status(200).json({
         ok: true,
-        verified: true,
+        verified: isVerifiedCert,
         certNo: dep.certNo,
         type: dep.type,
         planCode: dep.planCode,
         maskedName: maskPublicName(dm && dm.name),
         principal: Number(dep.principal || 0),
         installmentAmt: Number(dep.installmentAmt || 0),
+        totalDeposited: Number(dep.totalDeposited || 0),
         ratePa: Number(dep.ratePa || 0),
         startDate: dep.startDate || '',
         maturityDate: dep.maturityDate || '',
         expectedMaturityAmt: Number(dep.expectedMaturityAmt || 0),
-        status: dep.status || 'active'
+        status: dep.status || 'pending_proof'
       });
     }
 
@@ -992,8 +1003,13 @@ module.exports = async (req, res) => {
       if (!isAdmin && !isOwnerCustomer) {
         return res.status(403).json({ ok: false, error: 'Authentication required to view proof media' });
       }
+      let imgRaw = pf.img;
+      if (!imgRaw && pf.hasImg) {
+        const blob = await loadMediaBlob('m_pf_' + pf.id);
+        if (blob && blob.img) imgRaw = blob.img;
+      }
       trace.finish({ status: 200 });
-      return res.status(200).json({ ok: true, id: pf.id, img: sanitizeImageData(pf.img) });
+      return res.status(200).json({ ok: true, id: pf.id, img: sanitizeImageData(imgRaw) });
     }
 
     if (q.media === 'urgency' && q.id) {
@@ -1003,12 +1019,17 @@ module.exports = async (req, res) => {
       if (!isAdmin && !isOwnerCustomer) {
         return res.status(403).json({ ok: false, error: 'Authentication required to view urgency proof media' });
       }
+      let p1 = rq.urgencyProofImg, p2 = rq.urgencyProofImg2;
+      if ((!p1 && rq.hasUrgencyProof) || (!p2 && rq.hasUrgencyProof2)) {
+        const blob = await loadMediaBlob('m_urg_' + rq.id);
+        if (blob) { if (!p1) p1 = blob.proofImg; if (!p2) p2 = blob.proofImg2; }
+      }
       trace.finish({ status: 200 });
       return res.status(200).json({
         ok: true,
         id: rq.id,
-        proofImg: sanitizeImageData(rq.urgencyProofImg),
-        proofImg2: sanitizeImageData(rq.urgencyProofImg2),
+        proofImg: sanitizeImageData(p1),
+        proofImg2: sanitizeImageData(p2),
         urgency: rq.urgency || null,
         quarterKey: rq.quarterKey || ''
       });
@@ -1029,8 +1050,13 @@ module.exports = async (req, res) => {
       if (!isAdmin && !isOwnerCustomer) {
         return res.status(403).json({ ok: false, error: 'Authentication required to view deposit proof media' });
       }
+      let dImg = dpf.img;
+      if (!dImg && dpf.hasImg) {
+        const blob = await loadMediaBlob('m_dpf_' + dpf.id);
+        if (blob && blob.img) dImg = blob.img;
+      }
       trace.finish({ status: 200 });
-      return res.status(200).json({ ok: true, id: dpf.id, img: sanitizeImageData(dpf.img) });
+      return res.status(200).json({ ok: true, id: dpf.id, img: sanitizeImageData(dImg) });
     }
 
     if (q.media === 'kyc' && q.mid) {
@@ -1046,8 +1072,18 @@ module.exports = async (req, res) => {
       if (!isAdmin && !isOwnerCustomer) {
         return res.status(403).json({ ok: false, error: 'Authentication required to view KYC media' });
       }
+      let fullKyc = Object.assign({}, k);
+      if ((!fullKyc.photo && fullKyc.hasPhoto) || (!fullKyc.aadharPhoto && fullKyc.hasAadhar) || (!fullKyc.xeroxPhoto && fullKyc.hasXerox) || (!fullKyc.digSign && fullKyc.hasSign)) {
+        const blob = await loadMediaBlob('m_kyc_' + String(q.mid));
+        if (blob) {
+          if (!fullKyc.photo && blob.photo) fullKyc.photo = blob.photo;
+          if (!fullKyc.aadharPhoto && blob.aadharPhoto) fullKyc.aadharPhoto = blob.aadharPhoto;
+          if (!fullKyc.xeroxPhoto && blob.xeroxPhoto) fullKyc.xeroxPhoto = blob.xeroxPhoto;
+          if (!fullKyc.digSign && blob.digSign) fullKyc.digSign = blob.digSign;
+        }
+      }
       trace.finish({ status: 200 });
-      return res.status(200).json({ ok: true, mid: String(q.mid), kyc: k, history: (db.kycHistory && db.kycHistory[String(q.mid)]) || [] });
+      return res.status(200).json({ ok: true, mid: String(q.mid), kyc: fullKyc, history: (db.kycHistory && db.kycHistory[String(q.mid)]) || [] });
     }
 
     const scopeTag = isAdmin ? (staffSess.role === 'a' ? 'a' : 'f') : (custMember ? ('c_' + custMember.id) : 'pub');
@@ -1096,6 +1132,9 @@ module.exports = async (req, res) => {
       });
     }
 
+    if (!isAdmin && !custMember && !q.section && !q.paginate && typeof res.setHeader === 'function') {
+      try { res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600'); } catch (e) {}
+    }
     trace.finish({ status: 200 });
     return res.status(200).json(payload);
   }
@@ -2808,8 +2847,8 @@ module.exports = async (req, res) => {
               startDate: metrics.startDate,
               maturityDate: metrics.maturityDate,
               expectedMaturityAmt: metrics.expectedMaturityAmt,
-              totalDeposited: hasProof ? amt : 0,
-              paidInstallments: hasProof ? 1 : 0,
+              totalDeposited: 0,
+              paidInstallments: 0,
               earlyClosePenaltyPct: plan.earlyClosePenaltyPct,
               status: hasProof ? 'pending_verify' : 'pending_proof',
               nominee: nominee || 'Family Nominee',

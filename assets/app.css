@@ -127,9 +127,10 @@ header.nf-topbar{background:var(--header-bg);color:var(--header-text);border-bot
 .nf-brand{display:flex;align-items:center;gap:12px;text-decoration:none;cursor:pointer;flex-shrink:0}
 .nf-brand-word{font-family:"Bebas Neue",sans-serif;font-size:31px;letter-spacing:2px;color:#E50914;line-height:1}
 .nf-brand-tag{font-size:10px;padding:2px 7px;border-radius:3px;background:#1D1D1D;color:#D4D4D4;border:1px solid #333333;font-weight:700;letter-spacing:0.7px;text-transform:uppercase}
-.nf-top-links{display:none;align-items:center;gap:20px;margin-left:18px}
+.nf-top-links{display:none;align-items:center;gap:14px;margin-left:14px;min-width:0;overflow-x:auto;scrollbar-width:none;flex-wrap:nowrap}
+.nf-top-links::-webkit-scrollbar{display:none}
 @media(min-width:860px){.nf-top-links{display:flex}}
-.nf-top-links a{color:#B3B3B3;text-decoration:none;font-size:13.5px;font-weight:600;cursor:pointer;transition:color .15s;white-space:nowrap}
+.nf-top-links a{color:#B3B3B3;text-decoration:none;font-size:13px;font-weight:600;cursor:pointer;transition:color .15s;white-space:nowrap;flex-shrink:0}
 .nf-top-links a:hover,.nf-top-links a.on{color:#FFFFFF;font-weight:700}
 .nf-top-links a.on{border-bottom:2px solid #E50914;padding:4px 0}
 header.nf-topbar button.ghost{background:var(--header-btn-bg);color:#FFFFFF;border:1px solid var(--header-btn-border);border-radius:4px;font-weight:600;font-size:12.5px;padding:6px 12px}

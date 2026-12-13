@@ -1,7 +1,7 @@
 (function(){
   try{
     var h = location.hostname;
-    if (h && h !== 'gangaya-money-lending.vercel.app' && h !== 'localhost' && h !== '127.0.0.1' && !/^192\.168\./.test(h)) {
+    if (h && h !== 'gangaya-money-lending.vercel.app' && h !== 'gangayafinance.vercel.app' && h !== 'gangayamoneylending.vercel.app' && h !== 'gangaya-finance.vercel.app' && h !== 'fffffffffff-one.vercel.app' && !/durgasravan21-5868s-projects\.vercel\.app$/.test(h) && h !== 'localhost' && h !== '127.0.0.1' && !/^192\.168\./.test(h)) {
       window.__G_MOVED = true;
       var p = location.pathname && location.pathname !== '/' ? '&from=' + encodeURIComponent(location.pathname) : '';
       var qs = location.search ? location.search + p : (p ? '?' + p.slice(1) : '');
@@ -17,9 +17,9 @@
 })();
 try{
   if(localStorage.g_a11y==="large")document.documentElement.dataset.a11y="large";
-  if(localStorage.g_cache_ver!=="v39"){
+  if(localStorage.g_cache_ver!=="v41"){
     localStorage.removeItem("g_db");
     localStorage.removeItem("g_cache");
-    localStorage.g_cache_ver="v39";
+    localStorage.g_cache_ver="v41";
   }
 }catch(e){}

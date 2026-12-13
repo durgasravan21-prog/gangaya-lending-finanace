@@ -55,7 +55,7 @@ module.exports = async (req, res) => {
 
   const callerIp = clientIpOf(req);
   try {
-    const db = await loadDb({ fresh: true });
+    const db = await loadDb(req.method === 'POST' ? { fresh: true } : undefined);
     const allowed = isIpAllowed(db, callerIp);
     const lockEnabled = !(db.settings && db.settings.adminIpLock === false);
 

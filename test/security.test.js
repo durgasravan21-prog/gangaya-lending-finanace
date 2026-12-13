@@ -1002,16 +1002,19 @@ async function run() {
     }, res);
     assert.strictEqual(res.statusCode, 200, 'Customer must be able to create FD and upload proof directly');
     const createdDep = res.body.deposit;
-    assert.ok(createdDep && createdDep.certNo && createdDep.ratePa >= 11.5 && createdDep.expectedMaturityAmt > 15000);
+    assert.ok(createdDep && createdDep.certNo && createdDep.ratePa >= 8.0 && createdDep.ratePa <= 9.0 && createdDep.expectedMaturityAmt > 15000);
+    assert.strictEqual(createdDep.totalDeposited, 0, 'Deposit balance must stay Rs.0 BEFORE Admin verification');
+    assert.strictEqual(createdDep.status, 'pending_verify');
 
-    // 2) Public ?verifyCert= endpoint verifies the certificate cleanly without PII
+    // 2) Public ?verifyCert= endpoint returns verified: false while pending Admin verification
     res = createMockRes();
     await dbHandler({ method: 'GET', headers: {}, query: { verifyCert: createdDep.certNo } }, res);
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(res.body.ok, true);
+    assert.strictEqual(res.body.verified, false, 'Unverified pending_verify deposit must NOT show verified:true on ?verifyCert');
     assert.strictEqual(res.body.certNo, createdDep.certNo);
 
-    // 3) Admin verifies deposit proof -> becomes active (mint fresh 3m staff token for Section K)
+    // 3) Admin verifies deposit proof -> becomes active and credits totalDeposited
     const admTokK = signActionToken({ act: 'staff_session', role: 'a', ip: allowedIpForAdmin }, 180000);
     const postCreateDb = await loadLiveDbForIp({ fresh: true });
     const createdProof = (postCreateDb.depositProofs || []).find((p) => p && p.depositId === createdDep.id);
@@ -1024,6 +1027,7 @@ async function run() {
     }, res);
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(res.body.deposit.status, 'active');
+    assert.strictEqual(res.body.deposit.totalDeposited, 15000);
 
     // 4) Customer closes FD prematurely -> 2% early closure penalty deducted
     res = createMockRes();

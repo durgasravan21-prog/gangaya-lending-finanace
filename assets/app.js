@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v39';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v41';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1704,14 +1704,14 @@ function borrowerTrustScore(m) {
 
 /* ---------- Dynamic Tiers (#5/#19), Late Fees (#2), FD/RD Savings (#12), Chart (#3), Offline Sync (#15) ---------- */
 const FD_PLANS_CLIENT = [
-  { id: 'FD-6M', kind: 'fd', label: '6 Months Fixed Deposit', te: '6 నెలల ఫిక్స్‌డ్ డిపాజిట్', months: 6, tenureDays: 180, annualRatePct: 10.0, bankRatePct: 6.5, minAmount: 5000, prematurePenaltyPct: 2.0 },
-  { id: 'FD-12M', kind: 'fd', label: '12 Months Fixed Deposit', te: '12 నెలల ఫిక్స్‌డ్ డిపాజిట్', months: 12, tenureDays: 365, annualRatePct: 11.5, bankRatePct: 7.0, minAmount: 5000, prematurePenaltyPct: 2.0 },
-  { id: 'FD-24M', kind: 'fd', label: '24 Months Fixed Deposit', te: '24 నెలల ఫిక్స్‌డ్ డిపాజిట్', months: 24, tenureDays: 730, annualRatePct: 12.5, bankRatePct: 7.0, minAmount: 10000, prematurePenaltyPct: 2.0 }
+  { id: 'FD-6M', kind: 'fd', label: '6 Months Fixed Deposit', te: '6 నెలల ఫిక్స్‌డ్ డిపాజిట్', months: 6, tenureDays: 180, annualRatePct: 7.5, bankRatePct: 6.5, minAmount: 5000, prematurePenaltyPct: 2.0 },
+  { id: 'FD-12M', kind: 'fd', label: '12 Months Fixed Deposit', te: '12 నెలల ఫిక్స్‌డ్ డిపాజిట్', months: 12, tenureDays: 365, annualRatePct: 8.25, bankRatePct: 7.0, minAmount: 5000, prematurePenaltyPct: 2.0 },
+  { id: 'FD-24M', kind: 'fd', label: '24 Months Fixed Deposit', te: '24 నెలల ఫిక్స్‌డ్ డిపాజిట్', months: 24, tenureDays: 730, annualRatePct: 8.5, bankRatePct: 7.0, minAmount: 10000, prematurePenaltyPct: 2.0 }
 ];
 const RD_PLANS_CLIENT = [
-  { id: 'RD-20W', kind: 'rd', label: '20 Weeks Weekly RD', te: '20 వారాల రికరింగ్ డిపాజిట్', weeks: 20, tenureDays: 140, annualRatePct: 9.5, bankRatePct: 6.0, minWeekly: 250, prematurePenaltyPct: 2.0 },
-  { id: 'RD-40W', kind: 'rd', label: '40 Weeks Weekly RD', te: '40 వారాల రికరింగ్ డిపాజిట్', weeks: 40, tenureDays: 280, annualRatePct: 10.5, bankRatePct: 6.5, minWeekly: 250, prematurePenaltyPct: 2.0 },
-  { id: 'RD-52W', kind: 'rd', label: '52 Weeks Annual RD', te: '52 వారాల వార్షిక RD', weeks: 52, tenureDays: 364, annualRatePct: 11.0, bankRatePct: 6.5, minWeekly: 500, prematurePenaltyPct: 2.0 }
+  { id: 'RD-20W', kind: 'rd', label: '20 Weeks Weekly RD', te: '20 వారాల రికరింగ్ డిపాజిట్', weeks: 20, tenureDays: 140, annualRatePct: 7.0, bankRatePct: 6.0, minWeekly: 250, prematurePenaltyPct: 2.0 },
+  { id: 'RD-40W', kind: 'rd', label: '40 Weeks Weekly RD', te: '40 వారాల రికరింగ్ డిపాజిట్', weeks: 40, tenureDays: 280, annualRatePct: 7.75, bankRatePct: 6.5, minWeekly: 250, prematurePenaltyPct: 2.0 },
+  { id: 'RD-52W', kind: 'rd', label: '52 Weeks Annual RD', te: '52 వారాల వార్షిక RD', weeks: 52, tenureDays: 364, annualRatePct: 8.0, bankRatePct: 6.5, minWeekly: 500, prematurePenaltyPct: 2.0 }
 ];
 function getDepositPlanClient(planId) {
   const id = String(planId || '').toUpperCase();
@@ -2863,7 +2863,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v39')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v41')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -3259,10 +3259,14 @@ function deleteAnnouncement(id) {
 
 function openFeatureSpotlight(idx) {
   const specs = [
-    [tr('Live Khata Trust Score (300–900)','లైవ్ ఖాతా ట్రస్ట్ స్కోర్ (300–900)'), tr('Every on-time weekly repayment (+6 pts), completed loan cycle (+60 pts), and verified Digital KYC (+50 pts) increases your personal Trust Score automatically—raising your unlocked credit limit from ₹10,000 up to ₹50,000+.','ప్రతి సకాల చెల్లింపుతో (+6 పాయింట్లు), పూర్తయిన రుణంతో (+60 పాయింట్లు) మరియు KYC ధృవీకరణతో (+50 పాయింట్లు) మీ స్కోర్ పెరిగి ₹50,000+ వరకు రుణ పరిమితి లభిస్తుంది.')],
-    [tr('1-Tap Offline UPI QR & Instant Receipts','ఆఫ్‌లైన్ UPI QR & తక్షణ రసీదులు'), tr('Scan generated UPI QR codes with PhonePe, GPay, Paytm, or BHIM with zero external network lag, save QR images to share, and get immutable receipts with embedded QR verification links.','ఫోన్‌పే, జీపే, పేటీఎం లేదా భీమ్ ద్వారా సులభంగా స్కాన్ చేసి చెల్లించండి. ప్రతి చెల్లింపునకు QR ధృవీకరణ రసీదు వెంటనే జారీ అవుతుంది.')],
-    [tr('Wait-Till Scheduled Disbursal Tracker','మంజూరు తేదీ లైవ్ ట్రాకర్'), tr('Once Approved-in-Principle, see the exact scheduled cash disbursal date and admin coordination note directly inside your Khata dashboard in real time.','రుణం ఆమోదించబడిన తర్వాత ఏ తేదీన నగదు మంజూరు చేయబడుతుందో మీ ఖాతాలోనే నేరుగా చూడవచ్చు.')],
-    [tr('Instant Theme PDF & CSV Passbooks','తక్షణ PDF & CSV పాస్‌బుక్ స్టేట్‌మెంట్లు'), tr('Export transaction history filtered by payments or loans as Excel-ready CSV files, or generate crisp print-ready PDF agreements, receipts, and passbooks anytime.','మీ పూర్తి లావాదేవీలను CSV లేదా ప్రింట్-రెడీ PDF పాస్‌బుక్ మరియు ఒప్పంద పత్రాలుగా ఎప్పుడైనా డౌన్‌లోడ్ చేసుకోండి.')]
+    [tr('Live Khata Trust Score & Dynamic Tiers (16%-20%)','లైవ్ ఖాతా ట్రస్ట్ స్కోర్ & డైనమిక్ వడ్డీ స్థాయిలు'), tr('Every on-time weekly repayment (+6 pts), completed loan cycle (+60 pts), and verified Digital KYC (+50 pts) raises your Trust Score (300-900)—unlocking ₹50,000+ limits and lower Loyalty Tier borrowing rates (Silver 19%, Gold 18%, Platinum 16%).','ప్రతి సకాల చెల్లింపుతో మీ ట్రస్ట్ స్కోర్ (300-900) పెరిగి ₹50,000+ పరిమితి మరియు తక్కువ వడ్డీ స్థాయిలు (సిల్వర్ 19%, గోల్డ్ 18%, ప్లాటినం 16%) లభిస్తాయి.')],
+    [tr('FD & RD Savings (+1% to +1.5% Over Banks)','FD & RD పొదుపు (+1% నుండి +1.5% అదనపు వడ్డీ)'), tr('Earn 7.5%-8.5% p.a. on Fixed Deposits and 7.0%-8.0% p.a. on weekly RDs—safely +1.0% to +1.5% higher than outside banks (6%-7% p.a.). View exact UPI QR / Bank payment details, submit 12-digit UTR & screenshot, and receive verified QR PDF Certificates after Admin check (2% early closure charge; 0% at maturity).','బయట బ్యాంకుల కంటే 1% నుండి 1.5% అదనంగా FD పై 7.5%-8.5% మరియు RD పై 7.0%-8.0% వడ్డీ పొందండి. QR కోడ్ ద్వారా చెల్లించి, అడ్మిన్ ధృవీకరణ తర్వాత అధికారిక సర్టిఫికెట్ పొందండి.')],
+    [tr('4-Step Application & Hardship Restructure Tracker','4-దశల దరఖాస్తు & రీస్ట్రక్చర్ ట్రాకర్'), tr('Track your onboarding and loan applications step-by-step (Submitted -> Under Review -> Approved -> Disbursed) plus Scheduled Disbursal Dates and Hardship Tenure Restructuring in real time.','మీ దరఖాస్తు ఏ దశలో ఉందో (సమర్పణ -> సమీక్ష -> ఆమోదం -> మంజూరు) మరియు వాయిదా పొడిగింపు వివరాలను లైవ్‌లో చూడండి.')],
+    [tr('On-Site QR Collect & Offline Payment Sync','నేరుగా QR వసూలు & ఆఫ్‌లైన్ మోడ్'), tr('Pay installments via instant collector QR codes on-site, PhonePe/GPay/Paytm UPI, or Cash even in weak rural network zones with offline queuing and automatic sync receipts.','గ్రామాల్లో సిగ్నల్ తక్కువగా ఉన్నప్పుడు కూడా ఆఫ్‌లైన్ క్యూ ద్వారా చెల్లింపులు నమోదు చేసి నెట్ రాగానే ఆటోమేటిక్‌గా రసీదులు పంపుతాము.')],
+    [tr('Partial Payment History Trend Graphs','చెల్లింపు చరిత్ర గ్రాఫ్'), tr('Visualize every partial and weekly repayment cleanly on an interactive Passbook trend chart alongside running balances and recovery progress.','మీ పాస్‌బుక్‌లో ప్రతి చెల్లింపును బార్ మరియు ట్రెండ్ గ్రాఫ్ ద్వారా స్పష్టంగా చూడండి.')],
+    [tr('Guarantor Protection & Automated Late-Fee Shield','హామీదారు & పారదర్శక ఆలస్యపు రుసుము'), tr('Link co-borrower / family guarantor details cleanly for mutual security, and view grace-period rules transparently with zero hidden charges.','భద్రత కోసం హామీదారు వివరాలు జతచేసి, పారదర్శక గ్రేస్ పిరియడ్ నియమాలను చూడండి.')],
+    [tr('KYC Document Version Control & Vault','KYC డాక్యుమెంట్ వెర్షన్ చరిత్ర'), tr('Every Aadhaar photo, signed xerox, and digital signature update preserves an immutable v1, v2 audit history with timestamps.','ప్రతి KYC, ఆధార్ మరియు సంతకం అప్‌డేట్ తేదీలతో వెర్షన్ చరిత్రగా భద్రపరచబడుతుంది.')],
+    [tr('Instant PDF Certificates, Passbooks & CSV','తక్షణ PDF సర్టిఫికెట్లు, పాస్‌బుక్ & CSV'), tr('Download printable FD/RD Certificates, Digital Agreements, No-Dues Certificates (NOC), Passbooks, QR Receipts, and CSV statements anytime.','FD/RD సర్టిఫికెట్లు, ఒప్పందాలు, NOC, పాస్‌బుక్ PDF మరియు CSV స్టేట్‌మెంట్లు ఎప్పుడైనా డౌన్‌లోడ్ చేసుకోండి.')]
   ];
   const item = specs[idx] || specs[0];
   openM(`<div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:12px"><div style="font-size:11px;font-weight:800;letter-spacing:1px;color:var(--brass)">GANGAYA DIGITAL KHATA</div><h3 style="margin:4px 0 0">${esc(item[0])}</h3></div><p style="font-size:14.5px;line-height:1.65;color:var(--ink)">${esc(item[1])}</p><div class="row" style="margin-top:16px"><button class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button><button class="gold grow" onclick="closeM();document.getElementById('ph')?.focus()">${tr('Sign In Now','ఇప్పుడే సైన్ ఇన్')}</button></div>`);
@@ -3695,24 +3699,27 @@ function login(){
   const plans = window.homePlanCat === 'all' ? allPlans : allPlans.filter(p => p.cat === window.homePlanCat);
 
   const topFeatures = [
-    { num: '1', title: tr('Live Khata Trust Score','లైవ్ ఖాతా ట్రస్ట్ స్కోర్'), desc: tr('Watch your credit score (300–900) rise with every on-time week, unlocking faster approvals and higher limits.','ప్రతి సకాల చెల్లింపుతో మీ ట్రస్ట్ స్కోర్ (300–900) పెరిగి అధిక రుణ అర్హత లభిస్తుంది.') },
-    { num: '2', title: tr('1-Tap UPI & QR Receipts','1-ట్యాప్ UPI & QR రసీదులు'), desc: tr('Scan to pay any weekly installment via PhonePe/GPay or pay cash at doorstep with instant QR receipts.','ఫోన్‌పే/జీపే ద్వారా లేదా కలెక్టర్‌కు నగదుగా చెల్లించి వెంటనే QR రసీదు పొందండి.') },
-    { num: '3', title: tr('Wait-Till Disbursal Tracker','మంజూరు తేదీ లైవ్ ట్రాకర్'), desc: tr('Track review status and exact scheduled disbursal dates directly on your dashboard in real time.','మీ రుణం ఏ తేదీన మంజూరవుతుందో డాష్‌బోర్డ్‌లో నేరుగా చూసుకోవచ్చు.') },
-    { num: '4', title: tr('Instant PDF & CSV Statements','తక్షణ PDF & CSV స్టేట్‌మెంట్లు'), desc: tr('Download official printable passbooks, legal agreements, and full transaction CSV statements anytime.','ఎప్పుడైనా పాస్‌బుక్ PDF, ఒప్పందం మరియు CSV స్టేట్‌మెంట్‌లను డౌన్‌లోడ్ చేయండి.') }
+    { num: '1', title: tr('Trust Score & Loyalty Rate Tiers','ట్రస్ట్ స్కోర్ & తక్కువ వడ్డీ స్థాయిలు'), desc: tr('Watch your Trust Score (300–900) unlock ₹50,000+ credit limits and dynamic tier rates (Silver 19%, Gold 18%, Platinum 16%).','ప్రతి సకాల చెల్లింపుతో ₹50,000+ రుణ పరిమితి మరియు తక్కువ వడ్డీ స్థాయిలు (16%-19%) పొందండి.') },
+    { num: '2', title: tr('FD & RD Savings (+1%-1.5% Over Bank)','FD & RD పొదుపు (+1%-1.5% వడ్డీ)'), desc: tr('Earn 7.0%-8.5% p.a. (+1% to +1.5% above bank rates), pay via UPI QR with Admin verification & get official QR Certificates.','బ్యాంకుల కంటే 1%-1.5% ఎక్కువ వడ్డీ (7.0%-8.5%), QR చెల్లింపు & అడ్మిన్ ధృవీకరణతో సర్టిఫికెట్లు.') },
+    { num: '3', title: tr('4-Step Application & Restructure Tracker','4-దశల దరఖాస్తు & పొడిగింపు ట్రాకర్'), desc: tr('Track Submitted -> Under Review -> Approved -> Disbursed live, plus request hardship tenure extensions anytime.','మీ దరఖాస్తు స్థితి, మంజూరు తేదీ మరియు కష్టకాల వాయిదా పొడిగింపులను నేరుగా చూడండి.') },
+    { num: '4', title: tr('On-Site QR Collect & Offline Sync','QR వసూలు & ఆఫ్‌లైన్ మోడ్'), desc: tr('Collectors accept instant QR payments on-site or queue receipts safely in offline rural areas for automatic sync.','గ్రామాల్లో తక్షణ QR వసూలు మరియు సిగ్నల్ లేనప్పుడు ఆఫ్‌లైన్ రసీదు క్యూ సౌకర్యం.') },
+    { num: '5', title: tr('Partial Payment History Charts','చెల్లింపు చరిత్ర గ్రాఫ్‌లు'), desc: tr('Visualize partial and weekly repayment trends cleanly inside your Khata Passbook alongside instant CSV & PDF exports.','మీ పాస్‌బుక్‌లో చెల్లింపు ట్రెండ్ గ్రాఫ్‌లు, PDF & CSV స్టేట్‌మెంట్లను చూడండి.') },
+    { num: '6', title: tr('Guarantor, KYC Versioning & Shield','హామీదారు & KYC వెర్షన్ చరిత్ర'), desc: tr('Link family co-signers, track versioned KYC audit history (v1, v2), and inspect transparent grace-day late-fee rules.','హామీదారు వివరాలు, KYC డాక్యుమెంట్ వెర్షన్ చరిత్ర & స్పష్టమైన గ్రేస్ రోజుల వివరాలు.') }
   ];
 
   const faqs = [
-    [tr('How do I get a Gangaya Finance loan?','గంగయ్య ఫైనాన్స్‌లో రుణం ఎలా పొందాలి?'), tr('Registered community members can sign in with their 10-digit mobile number and request an amount directly. New members can ask their village field collector to register them on the next collection visit.','నమోదైన సభ్యులు తమ 10 అంకెల మొబైల్ నంబర్‌తో లాగిన్ అయి నేరుగా అభ్యర్థించవచ్చు. కొత్తవారు గ్రామ కలెక్టర్‌ను సంప్రదించి నమోదు చేసుకోవచ్చు.')],
-    [tr('Is Gangaya Finance a bank or RBI-regulated NBFC?','గంగయ్య ఫైనాన్స్ బ్యాంకా లేక RBI సంస్థనా?'), tr('No. Gangaya Finance is an independent private village money-lending initiative serving local families in Andhra Pradesh through transparent mutual agreements, not a commercial bank or RBI-regulated entity.','కాదు. ఇది ఆంధ్రప్రదేశ్ గ్రామీణ కుటుంబాల కోసం మా స్వంత ప్రైవేట్ మనీ లెండింగ్ సేవ. ఇది బ్యాంకు లేదా RBI పరిధిలోని సంస్థ కాదు.')],
-    [tr('Are there any pre-closure penalties if I pay early?','ముందుగానే పూర్తి రుణం చెల్లిస్తే పెనాల్టీ ఉంటుందా?'), tr('Zero penalties. You can clear your full remaining balance anytime in one click—your schedule closes automatically and a fresh cycle becomes available immediately.','ఎటువంటి పెనాల్టీ ఉండదు. మీరు ఎప్పుడైనా పూర్తి బకాయిని ఒకేసారి చెల్లించి రుణాన్ని క్లియర్ చేసుకోవచ్చు.')],
-    [tr('How are receipts and passbooks verified?','రసీదులు మరియు పాస్‌బుక్ ఎలా ధృవీకరించబడతాయి?'), tr('Every cash or UPI payment generates an immutable receipt with a unique verification code and QR link so neither side ever faces calculation disputes.','ప్రతి చెల్లింపునకు ప్రత్యేక కోడ్ మరియు QR ధృవీకరణ లింక్‌తో రసీదు జారీ చేయబడుతుంది.')]
+    [tr('How do I get a Gangaya Finance loan?','గంగయ్య ఫైనాన్స్‌లో రుణం ఎలా పొందాలి?'), tr('Registered community members can sign in with their 10-digit mobile number and track applications step-by-step (Submitted -> Under Review -> Approved -> Disbursed). New applicants can tap Apply Now anytime.','నమోదైన సభ్యులు తమ 10 అంకెల మొబైల్ నంబర్‌తో లాగిన్ అయి అభ్యర్థించవచ్చు మరియు దరఖాస్తు స్థితిని 4 దశల్లో చూడవచ్చు.')],
+    [tr('How do Fixed Deposit (FD) & Recurring Deposit (RD) accounts work?','FD & RD పొదుపు ఖాతాలు ఎలా పనిచేస్తాయి?'), tr('Members earn 7.5%-8.5% p.a. on FD (6-24 months) and 7.0%-8.0% p.a. on weekly RD—strictly +1.0% to +1.5% above outside banks (6%-7% p.a.) while keeping borrower loan terms unchanged. Pay via official UPI QR, submit 12-digit UTR & screenshot for Admin verification, then download your official QR Certificate PDF. Matured closures carry 0% fee; premature closure before maturity carries a 2.0% charge.','సభ్యులకు బయట బ్యాంకుల కంటే 1% నుండి 1.5% ఎక్కువగా FD పై 7.5%-8.5% మరియు RD పై 7.0%-8.0% వడ్డీ లభిస్తుంది. UPI QR ద్వారా చెల్లించి అడ్మిన్ ధృవీకరణ తర్వాత సర్టిఫికెట్ పొందవచ్చు.')],
+    [tr('Are there any loan pre-closure penalties, and what about Dynamic Tiers & Hardship Restructuring?','రుణ ముందస్తు క్లోజింగ్, డైనమిక్ స్థాయిలు & పొడిగింపు వివరాలు ఏమిటి?'), tr('Early loan repayment carries 0% pre-closure penalty. High Khata Trust Scores lower your loan fee across Silver (19%), Gold (18%), and Platinum (16%) tiers, and borrowers facing temporary hardship can request tenure extensions or payment holidays directly inside My Khata.','రుణం ముందుగా కడితే 0% పెనాల్టీ. మీ ట్రస్ట్ స్కోర్ ఆధారంగా తక్కువ వడ్డీ స్థాయిలు మరియు కష్టకాలంలో రీస్ట్రక్చర్ వెసులుబాటు లభిస్తుంది.')],
+    [tr('Is Gangaya Finance a bank or RBI-regulated NBFC, and how are receipts/certificates verified?','గంగయ్య ఫైనాన్స్ బ్యాంకా? రసీదులు & సర్టిఫికెట్లు ఎలా ధృవీకరించబడతాయి?'), tr('No. Gangaya Finance is our independent private village credit & community savings initiative in Andhra Pradesh (not a commercial bank or RBI NBFC). Every loan receipt (#vr-) and FD/RD Certificate (#vc-) includes a tamper-proof QR verification code, backed by Guarantor records and KYC version history.','కాదు, ఇది ఆంధ్రప్రదేశ్ గ్రామీణ కుటుంబాల కోసం స్వంత ప్రైవేట్ సంస్థ. ప్రతి రసీదు మరియు FD/RD సర్టిఫికెట్ QR కోడ్‌తో ధృవీకరించబడుతుంది.')]
   ];
 
   const villageCount = Math.max(3, (S.villages || []).length || 3);
   const topNavLinks = `
     <a class="on" onclick="window.scrollTo({top:0,behavior:'smooth'})">${tr('Home','హోమ్')}</a>
     <a onclick="openApplicationForm()">${tr('Apply Now','కొత్త దరఖాస్తు')}</a>
-    <a onclick="document.getElementById('plans-rail')?.scrollIntoView({behavior:'smooth',block:'center'})">${tr('Programs','ప్లాన్‌లు')}</a>
+    <a onclick="document.getElementById('plans-rail')?.scrollIntoView({behavior:'smooth',block:'center'})">${tr('Loans','రుణాలు')}</a>
+    <a onclick="document.getElementById('savings-rail')?.scrollIntoView({behavior:'smooth',block:'center'})">${tr('FD & RD Savings','FD & RD పొదుపు')}</a>
     <a onclick="document.getElementById('loan-calc')?.scrollIntoView({behavior:'smooth',block:'center'})">${tr('Calculator','క్యాలిక్యులేటర్')}</a>
     <a onclick="document.getElementById('faq-band')?.scrollIntoView({behavior:'smooth',block:'center'})">${tr('FAQ','సందేహాలు')}</a>
   `;
@@ -3729,15 +3736,17 @@ function login(){
           <span class="nf-match">99% ${tr('Transparent Match','పారదర్శక ఖాతా')}</span>
           <span class="nf-hd-tag">EST. 1992</span>
           <span class="nf-hd-tag">${villageCount}+ ${tr('VILLAGES','గ్రామాలు')}</span>
-          <span class="nf-hd-tag">0% ${tr('PENALTY','పెనాల్టీ')}</span>
-          <span class="nf-hd-tag">QR ${tr('PASSBOOK','పాస్‌బుక్')}</span>
+          <span class="nf-hd-tag">0% ${tr('LOAN PRE-CLOSE','రుణ ప్రీ-క్లోజ్')}</span>
+          <span class="nf-hd-tag">${tr('FD/RD +1.5% OVER BANK','FD/RD +1.5% బ్యాంక్ కంటే')}</span>
+          <span class="nf-hd-tag">QR ${tr('PASSBOOK & CERTIFICATES','పాస్‌బుక్ & సర్టిఫికెట్లు')}</span>
         </div>
         <p class="nf-hero-desc">
-          ${tr('Direct doorstep weekly money lending for families, small shops, and farmers across Andhra Pradesh. Every rupee, installment episode, and QR receipt streams live in your personal digital Khata.','ఆంధ్రప్రదేశ్ గ్రామాల్లోని కుటుంబాలు, చిరు వ్యాపారులు మరియు రైతుల కోసం డోర్‌స్టెప్ వారపు రుణ సేవలు. ప్రతి రూపాయి మరియు QR రసీదు మీ డిజిటల్ ఖాతాలో లైవ్‌గా కనిపిస్తాయి.')}
+          ${tr('Direct doorstep weekly money lending & community Fixed/Recurring Deposit savings (7.0%-8.5% p.a. — +1.0% to +1.5% over outside banks) across Andhra Pradesh. Track 4-step applications, payment trend charts, Trust Tiers, and verified QR Certificates live in your Khata.','ఆంధ్రప్రదేశ్ గ్రామాల్లో వారపు రుణాలు మరియు బ్యాంకుల కంటే 1%-1.5% ఎక్కువ వడ్డీ (7.0%-8.5%) తో FD & RD పొదుపు పథకాలు, లైవ్ ట్రాకింగ్ & అధికారిక QR సర్టిఫికెట్లు.')}
         </p>
         <div class="row">
           <button class="nf-play" onclick="document.getElementById('ph')?.focus()">▶ ${tr('Access My Khata','నా ఖాతాలోకి వెళ్లండి')}</button>
           <button class="gold" onclick="openApplicationForm()">+ ${tr('Apply for New Loan','కొత్త రుణ దరఖాస్తు')}</button>
+          <button onclick="document.getElementById('savings-rail')?.scrollIntoView({behavior:'smooth',block:'center'})">${tr('FD & RD (8.5%)','FD & RD పొదుపు')}</button>
           <button onclick="document.getElementById('loan-calc')?.scrollIntoView({behavior:'smooth',block:'center'})">ⓘ ${tr('Weekly Calculator','వారపు క్యాలిక్యులేటర్')}</button>
         </div>
       </div>
@@ -3818,7 +3827,41 @@ function login(){
     </div>
   </section>
 
-  <!-- Shelf 2: Netflix Top-10 Ranked Platform Capabilities -->
+  <!-- Shelf 2: Community FD & RD Savings Plans (+1% to +1.5% Over Outside Banks) -->
+  <section id="savings-rail" class="nf-band">
+    <div class="nf-band-head">
+      <div>
+        <h2 style="font-size:24px;margin:0">${tr('Fixed Deposit (FD) & Recurring Deposit (RD) · +1% to +1.5% Over Banks','ఫిక్స్‌డ్ (FD) & రికరింగ్ డిపాజిట్ (RD) పొదుపు పథకాలు')}</h2>
+        <div class="mute">${tr('Earn 7.0%-8.5% p.a. (+1.0% to +1.5% above outside banks 6%-7%) while keeping borrower loan interest unchanged. Pay via official UPI QR, verified by Admin, with QR Certificate PDF & 2.0% early-closure term (0% at maturity).','బయట బ్యాంకుల కంటే 1%-1.5% అధిక వడ్డీ, QR చెల్లింపు & అడ్మిన్ ధృవీకరణ తర్వాత సర్టిఫికెట్ PDF మరియు మెచ్యూరిటీకి 0% ఛార్జీ.')}</div>
+      </div>
+      <span class="chip ok">${tr('Official Certificates Included ✓','అధికారిక సర్టిఫికెట్ జారీ ✓')}</span>
+    </div>
+    <div class="nf-carousel">
+      ${FD_PLANS_CLIENT.concat(RD_PLANS_CLIENT).map(pl => {
+        const extra = (pl.annualRatePct - pl.bankRatePct).toFixed(2).replace(/\.00$/, '').replace(/0$/, '');
+        const minTxt = pl.kind === 'rd' ? `${inr(pl.minWeekly)}/${tr('wk','వా')}` : `${inr(pl.minAmount)} ${tr('min','కనీసం')}`;
+        return `
+          <div class="nf-show-card" style="border-top:3px solid var(--ok)" onclick="document.getElementById('ph')?.focus();toast(tr('Sign in to open ${esc(pl.id)} & submit UPI proof directly','${esc(pl.id)} ప్రారంభించడానికి సైన్ ఇన్ చేయండి'))">
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px">
+                <span class="chip ok" style="font-size:10px">${esc(pl.id)} · ${pl.kind === 'rd' ? tr('WEEKLY RD','వారపు RD') : tr('FIXED DEPOSIT','ఫిక్స్‌డ్ డిపాజిట్')}</span>
+                <span class="mute" style="font-size:11.5px">${pl.tenureDays} ${tr('days','రోజులు')}</span>
+              </div>
+              <div class="amt" style="font-size:30px;color:var(--ok)">${pl.annualRatePct}% <small style="font-size:14px;color:var(--mute)">p.a.</small></div>
+              <div style="font-weight:700;font-size:15px;margin:4px 0 6px;color:var(--ink)">${esc(tr(pl.label, pl.te))}</div>
+              <p class="mute" style="margin:0 0 12px;font-size:12px;line-height:1.5">${tr('Outside Banks','బయట బ్యాంకులు')}: ${pl.bankRatePct}% p.a. (<b style="color:var(--ok)">+${extra}% ${tr('higher','అధికం')}</b>). ${tr('Direct UPI proof upload & QR Certificate PDF.','నేరుగా UPI రుజువు & QR సర్టిఫికెట్.')}</p>
+            </div>
+            <div style="padding-top:10px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;font-size:12px">
+              <span class="mute">${esc(minTxt)}</span>
+              <b style="color:var(--brass)">${tr('2% Early Close Fee','ముందస్తు 2% ఛార్జీ')}</b>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  </section>
+
+  <!-- Shelf 3: Netflix Top-10 Ranked Platform Capabilities -->
   <section id="top-features" class="nf-band">
     <div class="nf-band-head">
       <div>
@@ -3868,6 +3911,10 @@ function login(){
           </div>
           <div class="row" style="margin-top:8px">
             ${[10,15,20,25,30].map(w => `<button class="pill ${cm.weeks===w?'on':''}" onclick="selectCalcPlan(window.calcAmt||10000,${w})">${w} ${tr('Wks','వా')}</button>`).join('')}
+          </div>
+          <div style="margin-top:16px;padding:10px 12px;border-radius:6px;background:var(--well);border:1px solid var(--line);font-size:12px">
+            <div style="font-weight:800;color:var(--brass);margin-bottom:4px">${tr('DYNAMIC LOYALTY TIER DISCOUNTS (LOGGED-IN BORROWERS)','ట్రస్ట్-ఆధారిత డైనమిక్ వడ్డీ స్థాయిలు')}</div>
+            <div class="mute" style="line-height:1.5">${tr('Standard: 20% · Silver (>=620 Trust): 19% · Gold (>=700): 18% · Platinum (>=800): 16%. Rates remain strictly above FD/RD deposit returns (7.0%-8.5% p.a.).','స్టాండర్డ్: 20% · సిల్వర్: 19% · గోల్డ్: 18% · ప్లాటినం: 16%.')}</div>
           </div>
         </div>
 
@@ -5651,6 +5698,7 @@ function staff(){
         ${lockBanner}
         ${adm ? renderPendingIpRequestsBanner() : ''}
         ${adm && tab === 'fa' ? renderAdminDemoControlCard() : ''}
+        ${adm && tab === 'fa' ? `<div class="card" style="padding:12px 16px;border-left:4px solid var(--ok);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:0"><div><span class="chip ok" style="margin-right:6px">${tr('BANKING & SAVINGS DESK','బ్యాంకింగ్ & పొదుపు డెస్క్')}</span><b>${tr('FD/RD Desk & Restructures','FD/RD పొదుపు & రీస్ట్రక్చర్')}</b><span class="mute" style="font-size:12.5px;margin-left:8px">${(S.deposits||[]).length} ${tr('FD/RD accounts','FD/RD ఖాతాలు')} · ${(S.depositProofs||[]).filter(x=>x&&x.status==='pending').length} ${tr('pending deposit proof(s)','పెండింగ్ రుజువులు')} · ${(S.restructureReqs||[]).filter(x=>x&&x.status==='pending').length} ${tr('restructure request(s)','పొడిగింపు అభ్యర్థనలు')}</span></div><div class="row" style="gap:6px"><button class="gold" style="padding:6px 12px;font-size:12px" onclick="go('ac')">${tr('FD/RD Verify Desk →','FD/RD డెస్క్ →')}</button><button class="ghost" style="padding:6px 12px;font-size:12px" onclick="go('nl')">${tr('Apps & Restructures →','పొడిగింపులు →')}</button></div></div>` : ''}
         ${mainContent}
         <p class="ver" style="margin-top:8px">${VER} · <a class="lk" href="#privacy">${tr('Privacy Policy','గోప్యతా విధానం')}</a></p>
       </div>
@@ -5710,6 +5758,17 @@ function renderAdminHighlightsBanner() {
       <div class="row" style="gap:6px">
         <button class="gold" style="flex:1;padding:7px 8px;font-size:11.5px" onclick="runPaymentAgentNow(false)">${tr('Run Agent ✓','ఏజెంట్ నడుపు ✓')}</button>
         <button class="ghost" style="flex:1;padding:7px 8px;font-size:11.5px" onclick="sendEveningReportNow(false)">${tr('Evening Report →','సాయంత్రం రిపోర్ట్ →')}</button>
+      </div>
+    </div>
+    <div class="card" style="margin:0;padding:12px 14px;border:1px solid rgba(70,211,105,0.4);border-left:4px solid var(--ok);background:linear-gradient(135deg,rgba(70,211,105,0.09),var(--card))">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+        <span style="font-size:10.5px;font-weight:800;letter-spacing:.7px;color:var(--ok);text-transform:uppercase">${tr('FD/RD Desk & Restructures','FD/RD పొదుపు & రీస్ట్రక్చర్')}</span>
+        <span class="chip ${((S.depositProofs||[]).some(p=>p&&p.status==='pending')||(S.restructureReqs||[]).some(r=>r&&r.status==='pending'))?'warn':'ok'}" style="font-size:10px">${(S.depositProofs||[]).filter(p=>p&&p.status==='pending').length + (S.restructureReqs||[]).filter(r=>r&&r.status==='pending').length} ${tr('Queue','క్యూ')}</span>
+      </div>
+      <div class="mute" style="font-size:12px;margin:5px 0 8px">${tr(`${(S.deposits||[]).length} FD/RD account(s), ${(S.restructureReqs||[]).filter(r=>r&&r.status==='pending').length} restructure request(s), ${getOfflineQueue().length} offline sync item(s).`, `${(S.deposits||[]).length} FD/RD ఖాతాలు, ${(S.restructureReqs||[]).filter(r=>r&&r.status==='pending').length} పొడిగింపు అభ్యర్థనలు.`)}</div>
+      <div class="row" style="gap:6px">
+        <button class="gold" style="flex:1;padding:7px 8px;font-size:11.5px" onclick="go('ac')">${tr('FD/RD Desk →','FD/RD డెస్క్ →')}</button>
+        <button class="ghost" style="flex:1;padding:7px 8px;font-size:11.5px" onclick="go('nl')">${tr('Restructures →','పొడిగింపులు →')}</button>
       </div>
     </div>
   </div>`;
@@ -7288,6 +7347,7 @@ function vAc(){
                 <div class="mute" style="font-size:12px">${esc(dp.d || '')} · UTR: <b>${esc(dp.utr || '-')}</b></div>
               </div>
               <div class="row">
+                ${(dp.img || dp.hasImg) ? `<button class="ghost" onclick="viewDepositProof('${esc(dp.id)}')">${tr('View Proof','రుజువు చూడు')}</button>` : ''}
                 <button class="gold" onclick="verifyDepositProofAdmin('${esc(dp.depositId || dp.depId)}','${esc(dp.id)}','verified')">${tr('Verify & Credit Deposit ✓','ధృవీకరించి జమ చేయి ✓')}</button>
                 <button class="bad" onclick="verifyDepositProofAdmin('${esc(dp.depositId || dp.depId)}','${esc(dp.id)}','rejected')">${tr('Reject','తిరస్కరించు')}</button>
               </div>
@@ -8269,7 +8329,7 @@ function loadAiAssistantModule(){
   if(_aiScriptLoading)return _aiScriptLoading;
   _aiScriptLoading=new Promise((resolve)=>{
     const sc=document.createElement('script');
-    sc.src='/assets/ai-assistant.js?v=39';
+    sc.src='/assets/ai-assistant.js?v=41';
     sc.defer=true;
     sc.onload=()=>resolve((typeof window!=='undefined'&&window.__GF_AI_ASSISTANT)||null);
     sc.onerror=()=>resolve(null);
@@ -9910,28 +9970,51 @@ function openDepositM(mid, kind) {
   const plans = k === 'rd' ? RD_PLANS_CLIENT : FD_PLANS_CLIENT;
   const defPlan = plans[k === 'rd' ? 0 : 1] || plans[0];
   const defAmt = k === 'rd' ? 500 : 10000;
+  const upi = getUpiId();
+  const firm = (S.settings && S.settings.firm) || 'Gangaya Finance';
+  const bankAcc = (S.settings && S.settings.bankAcc) || '';
+  const bankIfsc = (S.settings && S.settings.bankIfsc) || '';
+  const bankName = (S.settings && S.settings.bankName) || '';
+  const bankHolder = (S.settings && S.settings.bankHolder) || firm;
   openM(`
     <span class="chip ok">${k === 'rd' ? tr('OPEN WEEKLY RECURRING DEPOSIT (RD)','రికరింగ్ డిపాజిట్ (RD) ప్రారంభించండి') : tr('OPEN FIXED DEPOSIT (FD)','ఫిక్స్‌డ్ డిపాజిట్ (FD) ప్రారంభించండి')}</span>
-    <h3 style="margin:8px 0 4px">${k === 'rd' ? tr('High-Yield RD (9.5%-11.0% p.a. vs Bank 6%-6.5%)','అధిక వడ్డీ RD (బ్యాంకు 6% కంటే ఎక్కువ 9.5%-11%)') : tr('High-Yield FD (10.0%-12.5% p.a. vs Bank 6.5%-7%)','అధిక వడ్డీ FD (బ్యాంకు 7% కంటే ఎక్కువ 10%-12.5%)')}</h3>
-    <p class="mute" style="font-size:12px;margin-bottom:10px">${tr('Includes an official printable Certificate with QR check. Premature closure before maturity incurs a 2.0% charge; full maturity carries 0% fee.','QR ధృవీకరణ సర్టిఫికెట్ ఇవ్వబడుతుంది. మెచ్యూరిటీకి ముందే క్లోజ్ చేస్తే 2.0% ఛార్జీ వర్తిస్తుంది.')}</p>
+    <h3 style="margin:8px 0 4px">${k === 'rd' ? tr('Community RD (7.0%-8.0% p.a. · +1%-1.5% Over Bank)','RD పొదుపు (బ్యాంకు కంటే +1%-1.5% ఎక్కువ)') : tr('Community FD (7.5%-8.5% p.a. · +1%-1.5% Over Bank)','FD పొదుపు (బ్యాంకు కంటే +1%-1.5% ఎక్కువ)')}</h3>
+    <p class="mute" style="font-size:12px;margin-bottom:10px">${tr('Pay via Official UPI QR or Bank below, then submit exact 12-digit UTR + screenshot for Admin verification before Certificate becomes Active. Premature closure penalty: 2.0% (0% at maturity).','కింది UPI QR లేదా బ్యాంకు ద్వారా చెల్లించి 12 అంకెల UTR & స్క్రీన్‌షాట్ పంపండి. అడ్మిన్ ధృవీకరించిన తర్వాతే ఖాతా యాక్టివ్ అవుతుంది.')}</p>
     <label for="dp_plan">${tr('Select Fixed Tenure Plan *','కాలపరిమితి ప్లాన్ ఎంచుకోండి *')}</label>
     <select id="dp_plan" onchange="window._updateDepPreview()">
       ${plans.map(p => `<option value="${p.id}" ${p.id === defPlan.id ? 'selected' : ''}>${esc(tr(p.label, p.te))} · ${p.annualRatePct}% p.a. (Bank ${p.bankRatePct}%)</option>`).join('')}
     </select>
     <label for="dp_amt">${k === 'rd' ? tr('Weekly Deposit Amount (₹, min ₹250)','వారపు పొదుపు మొత్తం (₹)') : tr('One-Time Deposit Amount (₹, min ₹5,000)','డిపాజిట్ అసలు (₹, కనీసం ₹5,000)')}</label>
     <input id="dp_amt" type="number" min="${k === 'rd' ? 250 : 5000}" max="500000" step="100" value="${defAmt}" oninput="window._updateDepPreview()">
-    <label for="dp_utr">${tr('Direct UPI Payment Proof Ref / 12-Digit UTR (Optional — or Submit Proof After Opening)','UPI Ref / UTR నం. (ఐచ్ఛికం — ఇప్పుడే లేదా తర్వాత రుజువు పంపవచ్చు)')}</label>
-    <input id="dp_utr" maxlength="12" inputmode="numeric" placeholder="Optional 12-digit UTR">
-    <label for="dp_img">${tr('UPI Payment Screenshot (Required only if entering UTR now)','స్క్రీన్‌షాట్ (UTR నమోదు చేస్తే తప్పనిసరి)')}</label>
-    <input id="dp_img" type="file" accept="image/*" onchange="window._dpOpenImg='';if(this.files&&this.files[0])compressProofImage(this.files[0]).then(d=>{window._dpOpenImg=d;}).catch(()=>{})">
+    <div style="background:var(--well);border:1px solid var(--line-strong);border-left:4px solid var(--ok);border-radius:8px;padding:12px;margin-top:10px">
+      <div style="font-size:11px;font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:var(--ok);margin-bottom:6px">${tr('WHERE TO PAY · OFFICIAL DEPOSIT ACCOUNT','చెల్లించాల్సిన అధికారిక ఖాతా & UPI QR')}</div>
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+        <div id="dp_pay_qr" class="nf-qr-wrap" style="flex-shrink:0"></div>
+        <div style="flex:1;min-width:190px;font-size:12.5px;line-height:1.5">
+          <div><b>${tr('UPI ID (VPA)','UPI ID')}:</b> <code style="color:var(--brass);font-weight:800">${esc(upi)}</code> <button type="button" class="ghost" style="padding:2px 7px;font-size:11px" onclick="copyTextSafe('${esc(upi)}')">${tr('Copy','కాపీ')}</button></div>
+          <div style="margin-top:4px"><a id="dp_upi_link" class="pill" style="display:inline-block;text-decoration:none;font-size:11.5px;border-color:var(--ok);color:var(--ok)" href="#">${tr('Open UPI App (GPay / PhonePe / Paytm) →','UPI యాప్ తెరవండి →')}</a></div>
+          ${bankAcc ? `<div class="mute" style="font-size:11.5px;margin-top:6px"><b>${tr('Bank Transfer','బ్యాంకు ఖాతా')}:</b> ${esc(bankName)} · A/C <b>${esc(bankAcc)}</b> · IFSC <b>${esc(bankIfsc)}</b> (${esc(bankHolder)})</div>` : ''}
+        </div>
+      </div>
+    </div>
+    <label for="dp_utr" style="margin-top:10px">${tr('12-Digit UPI UTR Reference (Leave Blank to Submit Payment Later)','12-అంకెల UTR నం. (చెల్లించిన తర్వాత మాత్రమే 12 అంకెలు నమోదు చేయండి)')}</label>
+    <input id="dp_utr" maxlength="12" inputmode="numeric" placeholder="Optional: exact 12-digit UTR if paid now" oninput="window._updateDepBtnLabel()">
+    <label for="dp_img">${tr('Payment Screenshot (Mandatory Whenever Entering 12-Digit UTR)','చెల్లింపు స్క్రీన్‌షాట్ (UTR ఇస్తే తప్పనిసరి)')}</label>
+    <input id="dp_img" type="file" accept="image/*" onchange="(function(inp){window._dpOpenImg='';var pv=$('#dp_img_prev');if(pv)pv.innerHTML='';if(inp.files&&inp.files[0])compressProofImage(inp.files[0]).then(function(d){window._dpOpenImg=d;if(pv)pv.innerHTML='<img src=\\''+safeMediaUrl(d)+'\\' style=\\'max-height:76px;border-radius:6px;border:1px solid var(--ok);margin-top:6px\\'>';window._updateDepBtnLabel();}).catch(function(){window._dpOpenImg='';if(pv)pv.innerHTML='<span style=\\'color:var(--bad);font-size:11.5px\\'>Invalid image file</span>';});})(this)">
+    <div id="dp_img_prev"></div>
     <div id="dp_prev" style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-top:10px;font-size:12.5px"></div>
     <div class="err" id="dp_err"></div>
     <div class="row" style="margin-top:12px">
       <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
-      <button type="button" id="dp_open_btn" class="gold grow" onclick="submitClientDeposit('${esc(m.id)}','${k}')">${tr('Create Deposit & Issue Certificate →','డిపాజిట్ ప్రారంభించి సర్టిఫికెట్ పొందండి →')}</button>
+      <button type="button" id="dp_open_btn" class="gold grow" onclick="submitClientDeposit('${esc(m.id)}','${k}')">${tr('Open Deposit Draft (Pay Later) →','డిపాజిట్ ఖాతా తెరువు →')}</button>
     </div>
   `);
   window._dpOpenImg = '';
+  window._updateDepBtnLabel = function () {
+    const u = ($('#dp_utr')?.value || '').trim();
+    const b = $('#dp_open_btn');
+    if (b) b.textContent = (u.length > 0 || window._dpOpenImg) ? tr('Submit Deposit & Proof for Admin Check ✓', 'అడ్మిన్ ధృవీకరణకు రుజువు పంపు ✓') : tr('Open Deposit Draft (Submit Proof Next) →', 'డిపాజిట్ ఖాతా తెరువు →');
+  };
   window._updateDepPreview = function () {
     const pId = $('#dp_plan')?.value;
     const amt = Math.max(0, Number($('#dp_amt')?.value || 0));
@@ -9940,10 +10023,16 @@ function openDepositM(mid, kind) {
     const met = computeDepositMetricsClient(fakeDep);
     const prevEl = $('#dp_prev');
     if (prevEl && met) {
-      prevEl.innerHTML = `<div><b>${tr('Rate','వడ్డీ రేటు')}:</b> <span style="color:var(--ok)">${met.ratePct}% p.a.</span> (vs Bank ${met.bankRatePct}%)</div><div><b>${tr('Maturity Value','మెచ్యూరిటీ మొత్తం')}:</b> <b style="color:var(--brass)">${inr(met.maturityValue)}</b> on <b>${esc(met.maturityDate)}</b> (<span style="color:var(--ok)">+${inr(met.bankExtraRs)} ${tr('extra vs Bank','బ్యాంకు కంటే అదనంగా')}</span>)</div><div class="mute" style="font-size:11px;margin-top:3px">${tr('Early Closure Penalty before','ముందస్తు క్లోజ్ ఛార్జీ')} ${esc(met.maturityDate)}: ${met.penaltyPct}%</div>`;
+      prevEl.innerHTML = `<div><b>${tr('Rate','వడ్డీ రేటు')}:</b> <span style="color:var(--ok)">${met.ratePct}% p.a.</span> (vs Bank ${met.bankRatePct}% · <b>+${(met.ratePct - met.bankRatePct).toFixed(2)}% extra</b>)</div><div><b>${tr('Projected Maturity','మెచ్యూరిటీ మొత్తం')}:</b> <b style="color:var(--brass)">${inr(met.maturityValue)}</b> on <b>${esc(met.maturityDate)}</b> (<span style="color:var(--ok)">+${inr(met.bankExtraRs)} ${tr('vs Bank','బ్యాంకు కంటే అదనంగా')}</span>)</div><div class="mute" style="font-size:11px;margin-top:3px">${tr('Balance stays ₹0 until Admin verifies payment proof · Early close fee','అడ్మిన్ ధృవీకరణ వరకు నిల్వ ₹0 · ముందస్తు క్లోజ్ ఛార్జీ')}: ${met.penaltyPct}%</div>`;
     }
+    const upiStr = `upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(firm)}&am=${Math.max(100, amt)}&cu=INR&tn=${encodeURIComponent('Gangaya ' + k.toUpperCase() + ' Deposit')}`;
+    const qEl = $('#dp_pay_qr');
+    if (qEl) qEl.innerHTML = buildQrSvg(upiStr, 118);
+    const lEl = $('#dp_upi_link');
+    if (lEl) lEl.setAttribute('href', upiStr);
   };
   window._updateDepPreview();
+  window._updateDepBtnLabel();
 }
 async function submitClientDeposit(mid, kind) {
   const m = mem(mid); if (!m) return;
@@ -9953,10 +10042,22 @@ async function submitClientDeposit(mid, kind) {
   const img = window._dpOpenImg || '';
   const plan = getDepositPlanClient(planId);
   const errEl = $('#dp_err');
+  if (errEl) errEl.textContent = '';
   if (!plan) { if (errEl) errEl.textContent = tr('Select a valid plan', 'సరైన ప్లాన్ ఎంచుకోండి'); return; }
   const minA = kind === 'rd' ? (plan.minWeekly || 250) : (plan.minAmount || 5000);
   if (amt < minA) { if (errEl) errEl.textContent = tr(`Minimum amount is ${inr(minA)}`, `కనీస మొత్తం ${inr(minA)}`); return; }
-  if (utr && !/^\d{12}$/.test(utr)) { if (errEl) errEl.textContent = tr('Enter valid 12-digit UTR or leave blank', 'సరైన 12 అంకెల UTR నంబర్ నమోదు చేయండి లేదా ఖాళీగా ఉంచండి'); return; }
+  if (utr && !/^\d{12}$/.test(utr)) {
+    if (errEl) errEl.textContent = tr('UTR must be exact 12 digits (you entered ' + utr.length + '). Or clear UTR to open without paying yet.', 'UTR ఖచ్చితంగా 12 అంకెలు ఉండాలి.');
+    return;
+  }
+  if (utr && !img) {
+    if (errEl) errEl.textContent = tr('Please upload your UPI payment screenshot along with the 12-digit UTR for verification.', '12-అంకెల UTR తో పాటు చెల్లింపు స్క్రీన్‌షాట్ కూడా అప్‌లోడ్ చేయండి.');
+    return;
+  }
+  if (!utr && img) {
+    if (errEl) errEl.textContent = tr('Please enter the 12-digit UPI UTR number for the uploaded screenshot.', 'అప్‌లోడ్ చేసిన స్క్రీన్‌షాట్‌కు 12-అంకెల UTR నంబర్ నమోదు చేయండి.');
+    return;
+  }
   const btn = $('#dp_open_btn'); if (btn) btn.disabled = true;
   let newDep = null;
   if (typeof fetch === 'function') {
@@ -9983,14 +10084,33 @@ async function submitClientDeposit(mid, kind) {
     }
   } else {
     const certNo = (kind === 'rd' ? 'GFRD' : 'GFFD') + String(Date.now()).slice(-6);
-    newDep = { id: 'dep_' + uid(), certNo, mid, type: kind, planCode: planId, principal: kind === 'fd' ? amt : 0, installmentAmt: kind === 'rd' ? amt : 0, totalDeposited: 0, ratePa: plan.annualRatePct, bankCompareRatePa: plan.bankRatePct, tenureDays: plan.tenureDays, tenureWeeks: plan.weeks || 0, earlyClosePenaltyPct: plan.prematurePenaltyPct, startDate: ist(), maturityDate: addDaysIsoClient(ist(), plan.tenureDays), status: (utr && img) ? 'pending_verify' : 'pending_proof', d: ist(), ts: Date.now() };
+    newDep = { id: 'dep_' + uid(), certNo, mid, type: kind, planCode: planId, principal: kind === 'fd' ? amt : 0, installmentAmt: kind === 'rd' ? amt : 0, totalDeposited: 0, paidInstallments: 0, ratePa: plan.annualRatePct, bankCompareRatePa: plan.bankRatePct, tenureDays: plan.tenureDays, tenureWeeks: plan.weeks || 0, earlyClosePenaltyPct: plan.prematurePenaltyPct, startDate: ist(), maturityDate: addDaysIsoClient(ist(), plan.tenureDays), status: (utr && img) ? 'pending_verify' : 'pending_proof', d: ist(), ts: Date.now() };
     S.deposits = S.deposits || []; S.deposits.push(newDep);
     if (utr && img) { S.depositProofs = S.depositProofs || []; S.depositProofs.push({ id: uid(), depositId: newDep.id, certNo, mid, type: kind, amt, utr, img, status: 'pending', d: ist(), ts: Date.now() }); }
   }
   window._dpOpenImg = '';
   closeM();
-  toast(tr(`Deposit opened (${newDep ? newDep.certNo : ''}) ✓ Submit UPI proof to activate!`, `డిపాజిట్ ప్రారంభించబడింది ✓`));
+  toast((utr && img) ? tr(`Deposit #${newDep ? newDep.certNo : ''} proof sent — awaiting Admin verification before activation ✓`, `రుజువు అడ్మిన్ ధృవీకరణకు పంపబడింది ✓`) : tr(`Deposit account #${newDep ? newDep.certNo : ''} created — pay via UPI & submit proof to activate.`, `డిపాజిట్ ఖాతా తెరవబడింది — UPI చెల్లింపు రుజువు పంపండి.`));
   draw();
+}
+async function viewDepositProof(id) {
+  const p = (S.depositProofs || []).find(x => x && x.id === id);
+  if (!p) return;
+  let imgSrc = safeMediaUrl(p.img || '');
+  if (!imgSrc && typeof fetch === 'function') {
+    toast(tr('Loading deposit proof screenshot...', 'రుజువు ఫోటో లోడ్ అవుతోంది...'));
+    try {
+      const auth = getApiAuthPayload();
+      const qs = new URLSearchParams({ media: 'dep_proof', id: p.id });
+      const hdrs = getStaffHeaders({});
+      if (auth._auth) { qs.set('custToken', auth._auth.custToken || ''); qs.set('phone', auth._auth.phone || ''); }
+      const res = await safeFetch('/api/db?' + qs.toString(), { cache: 'no-store', credentials: 'same-origin', headers: hdrs });
+      const d = res ? await safeJson(res) : null;
+      if (d && d.ok && d.img) { p.img = d.img; imgSrc = safeMediaUrl(d.img); }
+    } catch (e) {}
+  }
+  const m = mem(p.mid);
+  openM(`<h3>${esc(m ? nm(m) : p.mid)} · ${inr(p.amt)}</h3><p class="mute">${esc(p.certNo || p.depositId || '')} · UTR: <b>${esc(p.utr || '-')}</b> · ${esc(p.d || '')}</p>${imgSrc ? `<img src="${imgSrc}" alt="Deposit Proof" style="max-width:100%;max-height:60vh;object-fit:contain;border-radius:8px;border:1px solid var(--line);display:block;margin:8px auto">` : `<p class="mute">${tr('No proof screenshot attached.','స్క్రీన్‌షాట్ అందుబాటులో లేదు.')}</p>`}<div class="row" style="margin-top:12px"><button class="ghost grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button></div>`);
 }
 
 function openDepositProofM(depId) {
@@ -10007,7 +10127,9 @@ function openDepositProofM(depId) {
     <p class="mute" style="font-size:12px;margin-bottom:10px">${tr('Scan UPI QR or pay to','UPI QR స్కాన్ చేసి చెల్లించండి')}: <b>${esc(upi)}</b>, ${tr('then enter 12-digit UTR & upload screenshot below.','తర్వాత 12 అంకెల UTR & స్క్రీన్‌షాట్ పంపండి.')}</p>
     <div style="text-align:center;background:var(--well);padding:10px;border-radius:8px;margin-bottom:10px">
       <div class="nf-qr-wrap">${buildQrSvg(upiUrl, 130)}</div>
-      <div style="font-weight:700;margin-top:4px;color:var(--brass)">${inr(defAmt)} → ${esc(upi)}</div>
+      <div style="font-weight:700;margin-top:4px;color:var(--brass)">${inr(defAmt)} → ${esc(upi)} <button type="button" class="ghost" style="padding:2px 7px;font-size:11px;margin-left:4px" onclick="copyTextSafe('${esc(upi)}')">${tr('Copy','కాపీ')}</button></div>
+      <div style="margin-top:6px"><a class="pill" style="display:inline-block;text-decoration:none;font-size:11.5px;border-color:var(--ok);color:var(--ok)" href="${esc(upiUrl)}">${tr('Open UPI App (GPay / PhonePe / Paytm) →','UPI యాప్ తెరవండి →')}</a></div>
+      ${(S.settings && S.settings.bankAcc) ? `<div class="mute" style="font-size:11px;margin-top:6px">Bank: ${esc(S.settings.bankName||'')} · A/C <b>${esc(S.settings.bankAcc)}</b> · IFSC <b>${esc(S.settings.bankIfsc||'')}</b></div>` : ''}
     </div>
     <label for="dpf_amt">${tr('Paid Deposit Amount (₹)','చెల్లించిన మొత్తం (₹)')}</label>
     <input id="dpf_amt" type="number" min="100" value="${defAmt}">
@@ -10124,8 +10246,9 @@ function printDepositCertificate(depId) {
   const v = m ? vil(m.vid) : null;
   const verifyUrl = (typeof location !== 'undefined' ? (location.origin + location.pathname) : 'https://gangaya-money-lending.vercel.app/') + '#vc-' + encodeURIComponent(dep.certNo || dep.id);
   const qrHtml = buildQrSvg(verifyUrl, 96);
+  const isVerifiedDep = ['active', 'matured', 'closed_matured', 'closed_early'].includes(dep.status);
   const kindTitle = (dep.type || dep.kind) === 'rd' ? 'RECURRING DEPOSIT (RD) CERTIFICATE' : 'FIXED DEPOSIT (FD) CERTIFICATE';
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(dep.certNo || dep.id)} - ${kindTitle}</title><style>body{font-family:Georgia,serif;background:#fff;color:#111;margin:0;padding:24px} .cert{max-width:740px;margin:0 auto;border:6px double #B8860B;padding:28px;background:#FFFCF5;position:relative} .hdr{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #B8860B;padding-bottom:14px;margin-bottom:18px} h1{margin:4px 0;font-size:24px;color:#8B0000;letter-spacing:1px} .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0;font-size:14px} .box{background:#fff;border:1px solid #D8C79B;padding:10px 12px;border-radius:4px} .sig{display:flex;justify-content:space-between;align-items:flex-end;margin-top:34px;font-size:13px} @media print{body{padding:0}.no-p{display:none}}</style></head><body><div class="cert"><div class="hdr"><div><div style="font-size:11px;font-weight:bold;letter-spacing:1.5px;color:#666">${esc(firm.toUpperCase())} · EST. 1992 · ANDHRA PRADESH</div><h1>${kindTitle}</h1><div style="font-size:12px;color:#555">Certificate No: <b>${esc(dep.certNo || dep.id)}</b> · Issued: ${esc(met.startDate)}</div></div><div style="text-align:center">${qrHtml}<div style="font-size:9px;margin-top:2px">Scan to Verify</div></div></div><p style="font-size:15px;line-height:1.6">This certifies that <b>${esc(m ? m.name : dep.mid)}</b> (Mobile: <b>${esc(m ? m.phone : '-')}</b>, Village: <b>${esc(v ? vl(v) : '-')}</b>) holds an official <b>${esc(dep.planCode || dep.planId || '')}</b> deposit account bearing Certificate Number <b>${esc(dep.certNo || dep.id)}</b> with ${esc(firm)}.</p><div class="grid"><div class="box"><b>Deposited / Verified Amount:</b><br><span style="font-size:20px;color:#0A7E2E">${inr(met.totalDeposited)}</span></div><div class="box"><b>Guaranteed Interest Rate:</b><br><span style="font-size:20px;color:#8B0000">${met.ratePct}% p.a.</span> <small>(Outside Banks ~${met.bankRatePct}%)</small></div><div class="box"><b>Fixed Maturity Date:</b><br><b>${esc(met.maturityDate)}</b> (${met.tenureDays} days)</div><div class="box"><b>Projected Maturity Value:</b><br><span style="font-size:20px">${inr(met.maturityValue)}</span> <small>(+${inr(met.bankExtraRs)} over bank)</small></div></div><p style="font-size:12px;color:#444;border-top:1px dashed #ccc;padding-top:10px"><b>Terms &amp; Premature Closure Policy:</b> Deposit earns ${met.ratePct}% p.a. upon completing full fixed tenure through ${esc(met.maturityDate)}. Early withdrawal / premature closure prior to maturity carries a <b>${met.penaltyPct}% premature closure charge</b> and reduced interest payout. Full maturity payout carries 0% closure charge.</p><div class="sig"><div>Account Status: <b>${esc(String(dep.status || 'active').toUpperCase())}</b></div><div style="text-align:right"><b>Authorised Signatory</b><br>${esc(firm)}</div></div><div class="no-p" style="text-align:center;margin-top:20px"><button onclick="window.print()" style="padding:10px 20px;background:#8B0000;color:#fff;border:none;border-radius:4px;cursor:pointer;font-weight:bold">Print / Save Certificate PDF</button></div></div></body></html>`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(dep.certNo || dep.id)} - ${kindTitle}</title><style>body{font-family:Georgia,serif;background:#fff;color:#111;margin:0;padding:24px} .cert{max-width:740px;margin:0 auto;border:6px double #B8860B;padding:28px;background:#FFFCF5;position:relative} .hdr{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #B8860B;padding-bottom:14px;margin-bottom:18px} h1{margin:4px 0;font-size:24px;color:#8B0000;letter-spacing:1px} .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0;font-size:14px} .box{background:#fff;border:1px solid #D8C79B;padding:10px 12px;border-radius:4px} .sig{display:flex;justify-content:space-between;align-items:flex-end;margin-top:34px;font-size:13px} @media print{body{padding:0}.no-p{display:none}}</style></head><body><div class="cert"><div class="hdr"><div><div style="font-size:11px;font-weight:bold;letter-spacing:1.5px;color:#666">${esc(firm.toUpperCase())} · EST. 1992 · ANDHRA PRADESH</div><h1>${kindTitle}</h1><div style="font-size:12px;color:#555">Certificate No: <b>${esc(dep.certNo || dep.id)}</b> · Issued: ${esc(met.startDate)}</div>${!isVerifiedDep ? '<div style="margin-top:6px;display:inline-block;padding:3px 8px;background:#FEF2F2;border:1px solid #B91C1C;color:#B91C1C;font-size:11px;font-weight:bold">PROVISIONAL · PENDING PAYMENT & ADMIN VERIFICATION</div>' : ''}</div><div style="text-align:center">${qrHtml}<div style="font-size:9px;margin-top:2px">Scan to Verify</div></div></div><p style="font-size:15px;line-height:1.6">This certifies that <b>${esc(m ? m.name : dep.mid)}</b> (Mobile: <b>${esc(m ? m.phone : '-')}</b>, Village: <b>${esc(v ? vl(v) : '-')}</b>) holds an official <b>${esc(dep.planCode || dep.planId || '')}</b> deposit account bearing Certificate Number <b>${esc(dep.certNo || dep.id)}</b> with ${esc(firm)}.</p><div class="grid"><div class="box"><b>Deposited / Verified Amount:</b><br><span style="font-size:20px;color:#0A7E2E">${inr(met.totalDeposited)}</span></div><div class="box"><b>Guaranteed Interest Rate:</b><br><span style="font-size:20px;color:#8B0000">${met.ratePct}% p.a.</span> <small>(Outside Banks ~${met.bankRatePct}%)</small></div><div class="box"><b>Fixed Maturity Date:</b><br><b>${esc(met.maturityDate)}</b> (${met.tenureDays} days)</div><div class="box"><b>Projected Maturity Value:</b><br><span style="font-size:20px">${inr(met.maturityValue)}</span> <small>(+${inr(met.bankExtraRs)} over bank)</small></div></div><p style="font-size:12px;color:#444;border-top:1px dashed #ccc;padding-top:10px"><b>Terms &amp; Premature Closure Policy:</b> Deposit earns ${met.ratePct}% p.a. upon completing full fixed tenure through ${esc(met.maturityDate)}. Early withdrawal / premature closure prior to maturity carries a <b>${met.penaltyPct}% premature closure charge</b> and reduced interest payout. Full maturity payout carries 0% closure charge.</p><div class="sig"><div>Account Status: <b>${esc(String(dep.status || 'pending_proof').toUpperCase())}</b></div><div style="text-align:right"><b>Authorised Signatory</b><br>${esc(firm)}</div></div><div class="no-p" style="text-align:center;margin-top:20px"><button onclick="window.print()" style="padding:10px 20px;background:#8B0000;color:#fff;border:none;border-radius:4px;cursor:pointer;font-weight:bold">Print / Save Certificate PDF</button></div></div></body></html>`;
   if (typeof window !== 'undefined' && typeof window.open === 'function') {
     const w = window.open('', '_blank', 'width=820,height=720');
     if (w) { w.document.open(); w.document.write(html); w.document.close(); setTimeout(() => { try { w.print(); } catch (e) {} }, 250); return; }
@@ -10433,6 +10556,7 @@ function vBg() {
                 <div class="mute" style="font-size:12px">${esc(dp.d || '')} · UTR: <b>${esc(dp.utr || '-')}</b></div>
               </div>
               <div class="row">
+                ${(dp.img || dp.hasImg) ? `<button class="ghost" onclick="viewDepositProof('${esc(dp.id)}')">${tr('View Proof','రుజువు చూడు')}</button>` : ''}
                 <button class="gold" onclick="verifyDepositProofAdmin('${esc(dp.depositId || dp.depId)}','${esc(dp.id)}','verified')">${tr('Verify & Credit Deposit ✓','ధృవీకరించి జమ చేయి ✓')}</button>
                 <button class="bad" onclick="verifyDepositProofAdmin('${esc(dp.depositId || dp.depId)}','${esc(dp.id)}','rejected')">${tr('Reject','తిరస్కరించు')}</button>
               </div>
@@ -11494,11 +11618,11 @@ function client(){
 
   const topClientLinks = `
     <a class="${tab==='loan'?'on':''}" onclick="window.cTab='loan';draw()">${tr('My Khata','నా ఖాతా')}</a>
-    <a class="${tab==='passbook'?'on':''}" onclick="window.cTab='passbook';draw()">${tr('Passbook & Receipts','పాస్‌బుక్')}</a>
-    <a class="${tab==='deposits'?'on':''}" onclick="window.cTab='deposits';draw()">${tr('FD & RD Savings','FD & RD పొదుపు')}</a>
-    <a class="${tab==='agreement'?'on':''}" onclick="window.cTab='agreement';draw()">${tr('Agreement & KYC','ఒప్పందం & KYC')}</a>
-    <a class="${tab==='notices'?'on':''}" onclick="openClientNotices('${m.id}')">${tr('Notifications','నోటీసులు')} ${unreadNf.length?`<span class="tab-badge">${unreadNf.length}</span>`:''}</a>
-    <a class="${tab==='helpdesk'?'on':''}" onclick="openClientHelpdesk('${m.id}')">${tr('Support & AI','సపోర్ట్ & AI')}</a>
+    <a class="${tab==='passbook'?'on':''}" onclick="window.cTab='passbook';draw()">${tr('Passbook','పాస్‌బుక్')}</a>
+    <a class="${tab==='deposits'?'on':''}" onclick="window.cTab='deposits';draw()">${tr('FD & RD','FD & RD')}</a>
+    <a class="${tab==='agreement'?'on':''}" onclick="window.cTab='agreement';draw()">${tr('KYC','ఒప్పందం')}</a>
+    <a class="${tab==='notices'?'on':''}" onclick="openClientNotices('${m.id}')">${tr('Notices','నోటీసులు')} ${unreadNf.length?`<span class="tab-badge">${unreadNf.length}</span>`:''}</a>
+    <a class="${tab==='helpdesk'?'on':''}" onclick="openClientHelpdesk('${m.id}')">${tr('Support','సహాయం')}</a>
     <a class="${tab==='profile'?'on':''}" onclick="window.cTab='profile';draw()">${tr('Profile','ప్రొఫైల్')}</a>
   `;
 
@@ -11588,7 +11712,7 @@ function client(){
             <div class="row" style="margin-top:20px">
               ${d > 0 ? `<button class="nf-play" onclick="document.getElementById('pay-section')?.scrollIntoView({behavior:'smooth'})">▶ ${tr('Pay Installment Now','వాయిదా చెల్లించండి')}</button>` : ''}
               <button onclick="openClientCalculatorM('${m.id}')">${tr('Loan Tier Calculator','రుణ క్యాలిక్యులేటర్')}</button>
-              <button onclick="window.cTab='deposits';draw()">${tr('FD & RD Savings (12.5%)','FD & RD పొదుపు')}</button>
+              <button onclick="window.cTab='deposits';draw()">${tr('FD & RD (+1.5%)','FD & RD పొదుపు')}</button>
               <button onclick="printPassbookDoc(mem('${m.id}'))">${tr('Passbook (PDF)','పాస్‌బుక్ PDF')}</button>
               <button onclick="exportPassbookCSV('${m.id}')">${tr('CSV Statement','CSV స్టేట్‌మెంట్')}</button>
               <button onclick="openChangePassM('${m.id}')">${tr('Change PIN','పిన్ మార్చండి')}</button>
@@ -11750,7 +11874,7 @@ function client(){
                   <h3 style="margin:0;font-size:16px">${tr('Dynamic Rate & Late-Fee Shield','డైనమిక్ వడ్డీ & ఆలస్యపు రుసుము')}</h3>
                   <span class="chip ${lfInfo.lateFee>0?'warn':'ok'}">${lfInfo.lateFee>0?`${tr('Late Fee','రుసుము')}: ${inr(lfInfo.lateFee)}`:tr('On Time · ₹0 Fee ✓','₹0 ఆలస్య రుసుము ✓')}</span>
                 </div>
-                <p class="mute" style="font-size:12px;margin:6px 0 8px">${tr('Trust Tier','ట్రస్ట్ స్థాయి')}: <b>${esc(dynOff.tierName)} (${dynOff.flatFeePct}%)</b> · ${tr('Borrowers pay higher than FD/RD yields (9.5%-12.5%). Grace period:','FD/RD వడ్డీ కంటే ఎక్కువ, బకాయి గ్రేస్ రోజులు:')} ${lfInfo.graceDays}d (${inr(lfInfo.weeklyFee)}/wk overdue fee).</p>
+                <p class="mute" style="font-size:12px;margin:6px 0 8px">${tr('Trust Tier','ట్రస్ట్ స్థాయి')}: <b>${esc(dynOff.tierName)} (${dynOff.flatFeePct}%)</b> · ${tr('Borrowers pay higher than FD/RD yields (7.0%-8.5%). Grace period:','FD/RD వడ్డీ కంటే ఎక్కువ, బకాయి గ్రేస్ రోజులు:')} ${lfInfo.graceDays}d (${inr(lfInfo.weeklyFee)}/wk overdue fee).</p>
                 <button class="ghost" onclick="openClientCalculatorM('${m.id}')">${tr('Open Customer Loan Calculator →','రుణ క్యాలిక్యులేటర్ తెరువు →')}</button>
               </div>
               <div class="card">
@@ -11872,9 +11996,9 @@ function client(){
       <div class="card" style="border-top:4px solid var(--ok)">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px">
           <div>
-            <span class="chip ok">${tr('HIGH-YIELD COMMUNITY SAVINGS · BEATS OUTSIDE BANKS','అధిక వడ్డీ పొదుపు · బ్యాంకుల కంటే ఎక్కువ రాబడి')}</span>
+            <span class="chip ok">${tr('COMMUNITY SAVINGS · +1.0% TO +1.5% OVER OUTSIDE BANKS','అధిక వడ్డీ పొదుపు · బ్యాంకుల కంటే 1%-1.5% ఎక్కువ')}</span>
             <h2 style="margin:6px 0 4px">${tr('Fixed Deposit (FD) & Recurring Deposit (RD)','ఫిక్స్‌డ్ డిపాజిట్ (FD) & రికరింగ్ డిపాజిట్ (RD)')}</h2>
-            <p class="mute" style="font-size:13px;margin:0">${tr('Earn 10.0%-12.5% p.a. on FD and 9.5%-11.0% p.a. on weekly RD (higher than outside banks ~6.0%-7.0%, lower than borrower yields so lending rates stay intact). Direct UPI proof upload, fixed tenure & official PDF Certificates included.','బయట బ్యాంకుల కంటే ఎక్కువ వడ్డీ (9.5%-12.5%) పొందండి. నేరుగా UPI రుజువు అప్‌లోడ్ చేయవచ్చు మరియు అధికారిక FD/RD సర్టిఫికెట్ పొందవచ్చు. మెచ్యూరిటీ ముందు క్లోజ్ చేస్తే 2% ఛార్జీ ఉంటుంది.')}</p>
+            <p class="mute" style="font-size:13px;margin:0">${tr('Earn 7.5%-8.5% p.a. on FD and 7.0%-8.0% p.a. on weekly RD (+1.0% to +1.5% higher than outside banks 6%-7%, lower than borrower yields). Pay via official UPI QR, verified by Admin before crediting & activating QR Certificates. Matured closures 0% fee; early closure 2% fee.','బయట బ్యాంకుల కంటే 1%-1.5% ఎక్కువ వడ్డీ (7.0%-8.5%) పొందండి. అధికారిక UPI QR ద్వారా చెల్లించి, అడ్మిన్ ధృవీకరణ తర్వాత సర్టిఫికెట్ పొందండి. మెచ్యూరిటీ ముందు క్లోజ్ చేస్తే 2% ఛార్జీ ఉంటుంది.')}</p>
           </div>
           <div class="row" style="gap:8px;flex-wrap:wrap">
             <button class="gold" onclick="openDepositM('${m.id}','fd')">+ ${tr('Open Fixed Deposit (FD)','FD ప్రారంభించు')}</button>
@@ -11894,7 +12018,7 @@ function client(){
           ${FD_PLANS_CLIENT.concat(RD_PLANS_CLIENT).map(pl => `<div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:10px 12px">
             <div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(pl.id)}</b><span class="chip ok">${pl.annualRatePct}% p.a.</span></div>
             <div class="mute" style="font-size:12px;margin-top:3px">${esc(tr(pl.label, pl.te))}</div>
-            <div style="font-size:11.5px;margin-top:4px;color:var(--ok)">${tr('Outside Bank','బయట బ్యాంకు')}: ${pl.bankRatePct}% · <b>+${(pl.annualRatePct - pl.bankRatePct).toFixed(1)}% ${tr('more','అధికం')}</b></div>
+            <div style="font-size:11.5px;margin-top:4px;color:var(--ok)">${tr('Outside Bank','బయట బ్యాంకు')}: ${pl.bankRatePct}% · <b>+${(pl.annualRatePct - pl.bankRatePct).toFixed(2).replace(/\.00$/,'').replace(/0$/,'')}% ${tr('more','అధికం')}</b></div>
           </div>`).join('')}
         </div>
       </div>
@@ -11925,8 +12049,8 @@ function client(){
         }).join('') : emptyStateHtml({
           compact: true,
           tag: tr('NO DEPOSITS YET', 'డిపాజిట్లు లేవు'),
-          title: tr('Start earning up to 12.5% p.a. with Gangaya FD & RD', 'గంగయ్య FD & RD తో 12.5% వరకు వడ్డీ పొందండి'),
-          desc: tr('Open a Fixed Deposit or weekly Recurring Deposit and submit your UPI payment proof directly for an instant digital certificate.', 'బయట బ్యాంకుల కంటే అధిక వడ్డీతో FD లేదా RD ప్రారంభించి అధికారిక సర్టిఫికెట్ పొందండి.'),
+          title: tr('Earn +1.0% to +1.5% Over Bank Rates with Gangaya FD & RD', 'గంగయ్య FD & RD తో బ్యాంకుల కంటే +1% నుండి +1.5% అధిక వడ్డీ'),
+          desc: tr('Open a Fixed Deposit (7.5%-8.5% p.a.) or weekly RD (7.0%-8.0% p.a.), pay via official UPI QR & verify with Admin for your QR Certificate.', 'బ్యాంకుల కంటే +1%-1.5% ఎక్కువ వడ్డీతో FD లేదా RD ప్రారంభించి అడ్మిన్ ధృవీకరణ తర్వాత సర్టిఫికెట్ పొందండి.'),
           actionsHtml: `<button class="gold" onclick="openDepositM('${m.id}','fd')">+ ${tr('Open Fixed Deposit (FD)','FD ప్రారంభించు')}</button>`
         })}
       </div>
@@ -13147,7 +13271,7 @@ if (typeof window !== 'undefined' && !_isTestMode) {
     setTimeout(_prefetchModules, 1400);
   }
 }
-setInterval(()=>{if(typeof fetch==='function'&&typeof document!=='undefined'&&!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c'))loadServerDB(false);},30000);
+setInterval(()=>{if(typeof fetch==='function'&&typeof document!=='undefined'&&!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c'))loadServerDB(false);},120000);
 if(typeof document!=='undefined'&&document.addEventListener){document.addEventListener('visibilitychange',()=>{if(!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c'))loadServerDB(false);});}
 
 // Seal only explicit safe UI handlers onto global namespace; keep S, U, setU, tab, _staffToken completely private
@@ -13187,7 +13311,7 @@ const _uiExports = {
   toggleBroadcastField, toggleBroadcastMember, toggleCustomField, toggleCustomerDeviceLock, toggleCustomerOtpSetting,
   toggleEpView, toggleFaq, togglePNoteSelectAndRedraw, toggleShowAllList, unblockDevice, unblockPhone,
   unlockAllDevices, unlockDevice, updateCalcValues, updateClientLoanPreview, updatePNoteLive,
-  updatePayPreview, updateQrPreview, updateUrgencyPreview, verifyBackupRestoreNow, verifyDepositProofAdmin, viewCustomerDetailsM, viewP, viewUrgencyProof, waitM, withBtnBusy
+  updatePayPreview, updateQrPreview, updateUrgencyPreview, verifyBackupRestoreNow, verifyDepositProofAdmin, viewCustomerDetailsM, viewDepositProof, viewP, viewUrgencyProof, waitM, withBtnBusy
 };
 for (const _k of Object.keys(_uiExports)) {
   if (_isTestMode) {

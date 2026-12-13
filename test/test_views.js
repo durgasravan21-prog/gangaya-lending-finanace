@@ -391,8 +391,8 @@ vm.runInContext(`
   S.members[0].customData = Object.assign({}, S.members[0].customData || {}, { fld_father_req: '9876543210' });
   outHtml = client();
   window.__reqGateCheck = {
-    lockedHasBlock: lockedHtml.includes('ACCESS LOCKED') && lockedHtml.includes('Father Number') && !lockedHtml.includes('Passbook & Receipts'),
-    unlockedHasKhata: outHtml.includes('Passbook & Receipts') && !outHtml.includes('REQUIRED FIELD VERIFICATION PENDING')
+    lockedHasBlock: lockedHtml.includes('ACCESS LOCKED') && lockedHtml.includes('Father Number') && !lockedHtml.includes('My Khata'),
+    unlockedHasKhata: outHtml.includes('My Khata') && outHtml.includes('Passbook') && !outHtml.includes('REQUIRED FIELD VERIFICATION PENDING')
   };
   S.customFields = prevCfs;
 `, context);
@@ -732,6 +732,10 @@ assert.ok(context.clLoanHtml.includes('openRestructureM'), 'Client My Khata must
 assert.ok(context.clPbHtml.includes('<svg viewBox=') && context.clPbHtml.includes('Repayment trend chart'), 'Client Passbook must render Partial Payment History SVG Chart (#3)');
 assert.ok(context.clDepHtml.includes('GFFD112233') && context.clDepHtml.includes('openDepositM') && context.clDepHtml.includes('openDepositProofM') && context.clDepHtml.includes('closeDepositClient'), 'Client FD & RD Savings tab must render deposits, direct proof upload, certificate print & closure (#12)');
 assert.ok(context.clAgrHtml.includes('KYC Document Version Control History') && context.clAgrHtml.includes('Version v1'), 'Client Agreement & KYC tab must render Document Version History (#8)');
+assert.ok(context.faHtml.includes('FD/RD Desk & Restructures'), 'Admin main dashboard highlights must show FD/RD Desk & Restructures card');
+vm.runInContext(`U = { role: null, phone: null }; homeHtml = login(); openFeatureSpotlight(1);`, context);
+assert.ok(context.homeHtml.includes('id="savings-rail"') && context.homeHtml.includes('FD-12M') && context.homeHtml.includes('8.25%') && context.homeHtml.includes('DYNAMIC LOYALTY TIER DISCOUNTS') && context.homeHtml.includes('2% Early Close Fee'), 'Public Home Page must showcase FD/RD Plans (+1%-1.5% over banks), Dynamic Loyalty Tiers, and Early Closure terms');
+assert.ok(lastModalEl.innerHTML.includes('7.5%-8.5%'), 'Home Feature Spotlight #2 must explain +1%-1.5% FD/RD savings and verified certificates');
 
 console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');
