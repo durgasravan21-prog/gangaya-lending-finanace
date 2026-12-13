@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v44';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v45';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2870,7 +2870,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v44')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v45')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }

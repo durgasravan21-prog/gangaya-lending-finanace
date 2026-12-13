@@ -83,10 +83,18 @@ module.exports = async (req, res) => {
     }
 
     const snap = buildSnapshotEnvelope(db);
-    db.backups = Array.isArray(db.backups) ? db.backups : [];
-    // Keep last 5 full snapshots inside JSON + metadata up to 14 to keep payload compact
-    db.backups.unshift(snap);
-    db.backups = db.backups.slice(0, 7).map((item, idx) => (idx < 3 ? item : Object.assign({}, item, { snapshotJson: undefined })));
+    if (!isAdmin && isCron && Number(db._rev || 1) === Number(db.lastBackupRev || 0)) {
+      return res.status(200).json({
+        ok: true,
+        skippedUnchanged: true,
+        backupId: snap.id,
+        dayKey: snap.dayKey,
+        sha256: snap.sha256,
+        bytes: snap.bytes,
+        counts: snap.counts
+      });
+    }
+    db.lastBackupRev = Number(db._rev || 1) + 1;
     appendAuditLog(db, {
       actor: isCron ? 'daily_cron' : 'Admin',
       ip: clientIpOf(req),

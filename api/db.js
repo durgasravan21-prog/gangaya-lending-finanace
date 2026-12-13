@@ -279,7 +279,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v44',
+      appVer: 'v45',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -322,7 +322,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v44', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v45', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -363,7 +363,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v44',
+      appVer: 'v45',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -495,7 +495,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v44',
+    appVer: 'v45',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -1134,7 +1134,7 @@ module.exports = async (req, res) => {
     }
 
     if (!isAdmin && !custMember && !q.section && !q.paginate && typeof res.setHeader === 'function') {
-      try { res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600'); } catch (e) {}
+      try { res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=900, stale-while-revalidate=3600'); } catch (e) {}
     }
     trace.finish({ status: 200 });
     return res.status(200).json(payload);

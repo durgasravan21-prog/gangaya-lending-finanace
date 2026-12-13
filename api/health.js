@@ -1,5 +1,5 @@
 // Public Lightweight Health & Real-User Core Web Vitals RUM Endpoint (Zero PII)
-const { loadDb } = require('../lib/store');
+const { loadDbMeta } = require('../lib/store');
 const { setApiHeaders, parseJsonBody } = require('../lib/security');
 const { isMailConfigured } = require('../lib/mailer');
 const { getRecentMonitorErrors, captureException } = require('../lib/monitor');
@@ -38,7 +38,7 @@ module.exports = async (req, res) => {
   }
 
   try {
-    const db = await trace.traceSpan('db_load', () => loadDb());
+    const meta = await trace.traceSpan('db_meta', () => loadDbMeta());
     if (typeof res.setHeader === 'function') {
       try { res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=120, stale-while-revalidate=300'); } catch (e) {}
     }
@@ -46,7 +46,7 @@ module.exports = async (req, res) => {
     return res.status(200).json({
       ok: true,
       status: 'healthy',
-      rev: Number(db._rev || 1),
+      rev: Number((meta && meta.rev) || 1),
       mailConfigured: isMailConfigured(),
       recentErrorCount: getRecentMonitorErrors().length,
       ts: Date.now()
