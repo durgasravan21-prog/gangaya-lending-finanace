@@ -757,5 +757,30 @@ vm.runInContext(`U = { role: null, phone: null }; homeHtml = login(); openFeatur
 assert.ok(context.homeHtml.includes('id="savings-rail"') && context.homeHtml.includes('FD-12M') && context.homeHtml.includes('8.25%') && context.homeHtml.includes('DYNAMIC LOYALTY TIER DISCOUNTS') && context.homeHtml.includes('2% Early Close Fee'), 'Public Home Page must showcase FD/RD Plans (+1%-1.5% over banks), Dynamic Loyalty Tiers, and Early Closure terms');
 assert.ok(lastModalEl.innerHTML.includes('7.5%-8.5%'), 'Home Feature Spotlight #2 must explain +1%-1.5% FD/RD savings and verified certificates');
 
+// v47: Zero unexported inline DOM handler references + safe compressProofImage & updateClientCalcM
+['buildQrSvg', 'calcDynamicLoanOfferClient', 'compressProofImage', 'safeMediaUrl', 'triggerPwaInstall', 'updateClientCalcM'].forEach((fnName) => {
+  assert.strictEqual(typeof context[fnName], 'function', `Inline DOM handler helper ${fnName} must be exported in _uiExports`);
+});
+const htmlSrcForAudit = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+const expStart = code.indexOf('const _uiExports = {');
+const expEnd = code.indexOf('for (const _k of Object.keys(_uiExports))');
+const expBlockAudit = code.slice(expStart, expEnd);
+const fnDeclsAudit = new Set([
+  ...[...code.matchAll(/(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g)].map(m => m[1]),
+  ...[...code.matchAll(/^(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>/gm)].map(m => m[1])
+]);
+const exportedAudit = new Set([...expBlockAudit.matchAll(/([A-Za-z_$][A-Za-z0-9_$]*)/g)].map(m => m[1]));
+const missingInlineFns = [];
+for (const m of (code + '\n' + htmlSrcForAudit).matchAll(/\b(?:onclick|oninput|onchange|onsubmit|onerror)="([^"]+)"/g)) {
+  for (const c of m[1].matchAll(/(?:^|[^.\w$])([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g)) {
+    const fn = c[1];
+    if (fnDeclsAudit.has(fn) && !exportedAudit.has(fn) && !missingInlineFns.includes(fn)) missingInlineFns.push(fn);
+  }
+}
+assert.deepStrictEqual(missingInlineFns, [], `Inline DOM handlers must not reference unexported functions: ${missingInlineFns.join(', ')}`);
+assert.strictEqual(code.includes(';r.onerror=no;i.onerror=no;'), false, 'compressProofImage must not reference out-of-scope image var');
+vm.runInContext(`openClientCalculatorM(__cm.id); calcModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');`, context);
+assert.ok(context.calcModalHtml.includes('updateClientCalcM('), 'Client loan calculator must invoke exported updateClientCalcM on input');
+
 console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

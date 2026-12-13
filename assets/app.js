@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v46';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v47';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2870,7 +2870,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v46')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v47')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -9853,6 +9853,19 @@ async function saveGuarantor(mid) {
   draw();
 }
 
+function updateClientCalcM(mid) {
+  const m = mem(mid) || (U.role === 'c' ? S.members[0] : null);
+  const rawAmt = Number($('#cc_amt')?.value || 0);
+  const rawWks = Number($('#cc_wks')?.value || 20);
+  const a = Number.isFinite(rawAmt) ? Math.max(0, rawAmt) : 0;
+  const w = Number.isFinite(rawWks) && rawWks >= 1 ? Math.max(4, Math.min(52, Math.round(rawWks))) : 20;
+  const o = calcDynamicLoanOfferClient(m, a, w);
+  const effPct = a > 0 ? Math.round((o.interestAmt / a) * 1000) / 10 : o.flatFeePct;
+  const repEl = $('#cc_rep'), wkEl = $('#cc_wk'), intEl = $('#cc_int');
+  if (wkEl) wkEl.textContent = inr(o.weekly) + ' / wk';
+  if (repEl) repEl.textContent = inr(o.repay);
+  if (intEl) intEl.textContent = inr(o.interestAmt) + ` (${effPct}%${w !== 20 ? ` for ${w} wks` : ''})`;
+}
 function openClientCalculatorM(mid) {
   const m = mem(mid) || (U.role === 'c' ? S.members[0] : null);
   const ts = m ? borrowerTrustScore(m) : { score: 650, tier: 'Silver', limit: 15000 };
@@ -9871,9 +9884,9 @@ function openClientCalculatorM(mid) {
       <div class="mute" style="font-size:11.5px;margin-top:6px">Platinum (&ge;800): 16% · Gold (&ge;700): 18% · Silver (&ge;620): 19% · Standard: 20%</div>
     </div>
     <label for="cc_amt">${tr('Loan Principal (₹)','రుణ అసలు మొత్తం (₹)')}</label>
-    <input id="cc_amt" type="number" min="1000" max="100000" step="500" value="${initAmt}" oninput="(function(){var a=Number($('#cc_amt').value||0),w=Number($('#cc_wks').value||20),o=calcDynamicLoanOfferClient(mem('${esc(m?m.id:'')}'),a,w);$('#cc_rep').textContent=inr(o.repay);$('#cc_wk').textContent=inr(o.weekly)+' / wk';$('#cc_int').textContent=inr(o.interestAmt)+' ('+o.flatFeePct+'%)';})()">
+    <input id="cc_amt" type="number" min="1000" max="100000" step="500" value="${initAmt}" oninput="updateClientCalcM('${esc(m?m.id:'')}')">
     <label for="cc_wks">${tr('Tenure (Weeks)','కాలపరిమితి (వారాలు)')}</label>
-    <input id="cc_wks" type="number" min="4" max="52" value="${initWks}" oninput="(function(){var a=Number($('#cc_amt').value||0),w=Number($('#cc_wks').value||20),o=calcDynamicLoanOfferClient(mem('${esc(m?m.id:'')}'),a,w);$('#cc_rep').textContent=inr(o.repay);$('#cc_wk').textContent=inr(o.weekly)+' / wk';$('#cc_int').textContent=inr(o.interestAmt)+' ('+o.flatFeePct+'%)';})()">
+    <input id="cc_wks" type="number" min="4" max="52" value="${initWks}" oninput="updateClientCalcM('${esc(m?m.id:'')}')">
     <div class="kpis" style="margin-top:12px">
       <div class="kpi"><span>${tr('Weekly Installment','వారపు వాయిదా')}</span><b class="amt" id="cc_wk" style="color:var(--brass)">${inr(off.weekly)} / wk</b></div>
       <div class="kpi"><span>${tr('Total Repayable','చెల్లించాల్సిన మొత్తం')}</span><b class="amt" id="cc_rep">${inr(off.repay)}</b></div>
@@ -10758,7 +10771,62 @@ function bugReopen(id) {
   toast(tr('Report re-opened', 'నివేదిక మళ్లీ తెరవబడింది'));
   draw();
 }
-function compressProofImage(f){return new Promise((ok,no)=>{const okType=!f?false:(/^image\//i.test(f.type)||/\.(jpe?g|png|webp|avif|bmp|gif|heic|heif)$/i.test(String(f.name||'')));if(!f||f.size>20*1024*1024||!okType)return no();const r=new FileReader();r.onload=()=>{const i=new Image();i.onload=()=>{const dims=[900,680,480];let out='';for(const maxD of dims){const k=Math.min(1,maxD/Math.max(i.width||1,i.height||1)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(i.width*k));c.height=Math.max(1,Math.round(i.height*k));c.getContext('2d').drawImage(i,0,0,c.width,c.height);let q=.78,mime='image/webp';let u=c.toDataURL(mime,q);if(!u||!u.startsWith('data:image/webp')){mime='image/jpeg';u=c.toDataURL(mime,q);}while(u.length>480000&&q>.28){q-=.12;u=c.toDataURL(mime,q);}if(u.length<=480000){out=u;break;}}out?ok(out):no();};i.onerror=no;i.src=r.result};r.onerror=no;i.onerror=no;r.readAsDataURL(f)})}
+function compressProofImage(f){
+  return new Promise((ok, no) => {
+    const okType = !f ? false : (/^image\//i.test(f.type) || /\.(jpe?g|png|webp|avif|bmp|gif|heic|heif)$/i.test(String(f.name || '')));
+    if (!f || f.size > 20 * 1024 * 1024 || !okType) return no(new Error('invalid_image_type_or_size'));
+    const drawImageToDataUrl = (imgEl) => {
+      try {
+        const dims = [900, 680, 480, 360];
+        let out = '';
+        for (const maxD of dims) {
+          const w0 = Number(imgEl.naturalWidth || imgEl.width || 1);
+          const h0 = Number(imgEl.naturalHeight || imgEl.height || 1);
+          const k = Math.min(1, maxD / Math.max(w0, h0));
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(w0 * k));
+          c.height = Math.max(1, Math.round(h0 * k));
+          c.getContext('2d').drawImage(imgEl, 0, 0, c.width, c.height);
+          let q = 0.78;
+          let mime = 'image/webp';
+          let u = c.toDataURL(mime, q);
+          if (!u || !u.startsWith('data:image/webp')) {
+            mime = 'image/jpeg';
+            u = c.toDataURL(mime, q);
+          }
+          while (u.length > 480000 && q > 0.25) {
+            q -= 0.12;
+            u = c.toDataURL(mime, q);
+          }
+          if (u && u.length <= 480000) { out = u; break; }
+        }
+        return out ? ok(out) : no(new Error('encode_failed'));
+      } catch (err) {
+        return no(err);
+      }
+    };
+    const decodeSource = (srcUrl, onFail) => {
+      const img = new Image();
+      img.onload = () => drawImageToDataUrl(img);
+      img.onerror = onFail;
+      img.src = srcUrl;
+    };
+    const tryObjectUrlFallback = () => {
+      try {
+        if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          const objUrl = URL.createObjectURL(f);
+          decodeSource(objUrl, () => { try { URL.revokeObjectURL(objUrl); } catch (e) {} no(new Error('decode_failed')); });
+          return;
+        }
+      } catch (e) {}
+      no(new Error('decode_failed'));
+    };
+    const r = new FileReader();
+    r.onload = () => decodeSource(r.result, tryObjectUrlFallback);
+    r.onerror = tryObjectUrlFallback;
+    r.readAsDataURL(f);
+  });
+}
 async function viewP(id){
   const p=S.proofs.find(x=>x.id===id);
   if(!p)return;
@@ -13416,13 +13484,13 @@ if(typeof document!=='undefined'&&document.addEventListener){document.addEventLi
 
 // Seal only explicit safe UI handlers onto global namespace; keep S, U, setU, tab, _staffToken completely private
 const _uiExports = {
-  $, esc, tr, inr, getUpiId,
+  $, esc, tr, inr, getUpiId, safeMediaUrl,
   acceptCookieConsent, addCustomField, addMM, addVM, adjustPayBoost, appP, appeal,
   applyBroadcastTemplate, applyFromHomeCalc, applyL, approveApplicationLocal, approvePNote,
   apv, apvM, archM, askExistingApplicants, askKhataAiStream, autoCalcPNoteWeekly, blockPhonePrompt,
-  bugR, bugReopen, bugS, bulkSendReminders, cLogin, calcAppPreview, calcNewLoanPreview,
+  bugR, bugReopen, bugS, buildQrSvg, bulkSendReminders, cLogin, calcAppPreview, calcDynamicLoanOfferClient, calcNewLoanPreview,
   calcRepayPreview, cancelReq, checkAdminIpGate, checkCustomerPhone, checkGatewayStatus, clearBootLoginCache, closeDepositClient,
-  clearKycSigPad, closeAdminNoticeAdmin, closeFieldRequestAdmin, closeM, confirmBlockDevice, confirmGatewayOrderAdmin, confirmRequestSignDocs, consumeEmailPortalToken, copyRem, copyTextSafe,
+  clearKycSigPad, closeAdminNoticeAdmin, closeFieldRequestAdmin, closeM, compressProofImage, confirmBlockDevice, confirmGatewayOrderAdmin, confirmRequestSignDocs, consumeEmailPortalToken, copyRem, copyTextSafe,
   debounceInput, deleteAnnouncement, deleteCustomField, deleteSavedPNote, disb, dismissOfflineMode, dlP,
   downloadBackup, downloadQrCard, draw, duplicateSavedPNote, editLoanM, editMM,
   enablePhoneNotifications, executeCloseDeposit, exportPassbookCSV, exportPortfolioCSV, fillNoticerySample, finishIntro, focusLoginPhone,
@@ -13449,8 +13517,8 @@ const _uiExports = {
   submitDirectAdminNoticeAdmin, submitDpdpRequest, submitForgotPass, submitPendingFieldRequest, submitReplacementLinkRequest, submitResetTokenPassword, submitUrgencyLoan, switchCollectorView,
   switchGatewayQrMode, switchPNoteTermMode, syncOfflinePaymentQueue, thm, toast, toggleA11y, toggleAdmin2faSetting, toggleAdminDemoPortal, toggleAnnouncement,
   toggleBroadcastField, toggleBroadcastMember, toggleCustomField, toggleCustomerDeviceLock, toggleCustomerOtpSetting,
-  toggleEpView, toggleFaq, togglePNoteSelectAndRedraw, toggleShowAllList, unblockDevice, unblockPhone,
-  unlockAllDevices, unlockDevice, updateCalcValues, updateClientLoanPreview, updatePNoteLive,
+  toggleEpView, toggleFaq, togglePNoteSelectAndRedraw, toggleShowAllList, triggerPwaInstall, unblockDevice, unblockPhone,
+  unlockAllDevices, unlockDevice, updateCalcValues, updateClientCalcM, updateClientLoanPreview, updatePNoteLive,
   updatePayPreview, updateQrPreview, updateUrgencyPreview, verifyBackupRestoreNow, verifyDepositProofAdmin, viewCustomerDetailsM, viewDepositProof, viewP, viewUrgencyProof, waitM, withBtnBusy
 };
 for (const _k of Object.keys(_uiExports)) {
