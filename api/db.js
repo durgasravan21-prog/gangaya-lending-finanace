@@ -279,7 +279,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v48',
+      appVer: 'v49',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -322,7 +322,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v48', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v49', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -363,7 +363,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v48',
+      appVer: 'v49',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -495,7 +495,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v48',
+    appVer: 'v49',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -2763,7 +2763,10 @@ module.exports = async (req, res) => {
             return res.status(200).json(Object.assign({ ok: true, deduplicated: true, _rev: Number(cloudDb._rev || 1) }, hit.res || {}));
           }
         }
-        const staffSess = getStaffSession(req, body, cloudDb);
+        const reqHdrs = req.headers || {};
+        const hasExplicitCustIntent = Boolean(reqHdrs['x-cust-token'] || (body && body._auth && body._auth.role === 'c'));
+        const hasExplicitStaffProof = Boolean(reqHdrs['x-staff-token'] || reqHdrs.authorization || reqHdrs.Authorization || (body && body.staffToken));
+        const staffSess = (hasExplicitCustIntent && !hasExplicitStaffProof) ? { ok: false } : getStaffSession(req, body, cloudDb);
         const isStaffWrite = Boolean(staffSess.ok);
         const isAdminRole = Boolean(staffSess.ok && staffSess.role === 'a');
         const cookieCustTok = extractCustomerTokenFromReq(req, body);
@@ -3308,6 +3311,10 @@ module.exports = async (req, res) => {
           appendAuditLog(cloudDb, { actor: 'Admin', ip: callerIp, action: 'late_fee_config_updated', details: JSON.stringify(cloudDb.settings.lateFeeConfig) });
           const sRes = await saveDb(cloudDb);
           return res.status(200).json({ ok: true, cloud: Boolean(sRes.cloud), _rev: sRes._rev, lateFeeConfig: cloudDb.settings.lateFeeConfig });
+        }
+
+        if (body.action) {
+          return res.status(400).json({ ok: false, error: 'Unsupported database action: ' + String(body.action).slice(0, 40) });
         }
 
         const deletedIds = new Set(Array.isArray(body._deletedIds) ? body._deletedIds.map(String) : []);

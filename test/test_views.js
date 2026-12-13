@@ -789,13 +789,15 @@ vm.runInContext(`
     { id: 'dpf_pend_1', depositId: 'dep_pend', certNo: 'GFFD990011', mid: __cm.id, type: 'fd', amt: 15000, utr: '412345678901', hasImg: true, status: 'pending', d: '2026-12-13', ts: Date.now() },
     { id: 'dpf_ver_1', depositId: 'dep_v1', certNo: 'GFFD112233', mid: __cm.id, type: 'fd', amt: 10000, utr: '499988877766', hasImg: true, status: 'verified', d: '2026-12-13', ts: Date.now() - 10000 }
   ];
+  tab = 'fd'; admFdHtml = staff();
   tab = 'rc'; admRcHtml = staff();
   tab = 'ac'; admAcHtml = staff();
   tab = 'fa'; admFaHtml = staff();
 `, context);
+assert.ok(context.admFdHtml.includes('GFFD990011') && context.admFdHtml.includes('412345678901') && context.admFdHtml.includes('499988877766') && context.admFdHtml.includes('Sync Latest') && context.admFdHtml.includes('viewDepositProof') && context.admFdHtml.includes('verifyDepositProofAdmin'), 'Dedicated Admin FD / RD Receipts tab (fd) must display filters, pending receipts, receipt history & verify controls');
 assert.ok(context.admRcHtml.includes('GFFD990011') && context.admRcHtml.includes('412345678901') && context.admRcHtml.includes('499988877766') && context.admRcHtml.includes('viewDepositProof') && context.admRcHtml.includes('verifyDepositProofAdmin'), 'Admin Receipts tab must display both pending FD/RD receipts and verified FD/RD receipt history with proof & verify actions');
 assert.ok(context.admAcHtml.includes('GFFD990011') && context.admAcHtml.includes('499988877766') && context.admAcHtml.includes('Submitted FD / RD Receipt History'), 'Admin Verify tab must display pending FD/RD proofs & receipt history');
-assert.ok(context.admFaHtml.includes('1 pending deposit proof(s)') && context.admFaHtml.includes('FD/RD Receipts') && context.admFaHtml.includes("href=\"#rc\"") && context.admFaHtml.includes('tab-badge warn-badge'), 'Admin Collect dashboard & sidebar badges must surface pending FD/RD payment receipts');
+assert.ok(context.admFaHtml.includes('1 pending deposit proof(s)') && context.admFaHtml.includes('FD / RD Receipts') && context.admFaHtml.includes("href=\"#fd\"") && context.admFaHtml.includes("href=\"#rc\"") && context.admFaHtml.includes('tab-badge warn-badge'), 'Admin Collect dashboard & sidebar badges must surface dedicated #fd tab and pending FD/RD payment receipts');
 
 console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

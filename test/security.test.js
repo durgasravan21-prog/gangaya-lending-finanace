@@ -1058,6 +1058,45 @@ async function run() {
     assert.strictEqual(res.body.deposit.certIssued, true, 'Official Certificate must become issued AFTER Admin verifies payment');
     assert.strictEqual(res.body.deposit.totalDeposited, 15000);
 
+    // 3b) Same-browser dual-tab test: Customer submits RD proof WHILE Admin gf_staff_sess cookie is also present
+    res = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': allowedIpForAdmin,
+        'cookie': `gf_staff_sess=${admTokK}`,
+        'x-cust-token': custSessTok
+      },
+      body: { action: 'create_deposit', type: 'rd', planCode: 'RD-40W', amount: 500, termsAccepted: true, _auth: { role: 'c', phone: testCust.phone, custToken: custSessTok } }
+    }, res);
+    assert.strictEqual(res.statusCode, 200);
+    assert.ok(res.body.deposit && res.body.deposit.id, 'Customer create_deposit must succeed even when gf_staff_sess cookie is present in browser');
+    const rdDepId = res.body.deposit.id;
+
+    res = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': allowedIpForAdmin,
+        'cookie': `gf_staff_sess=${admTokK}`,
+        'x-cust-token': custSessTok
+      },
+      body: { action: 'submit_deposit_proof', depositId: rdDepId, amt: 500, utr: '998877665545', img: samplePngB64, _auth: { role: 'c', phone: testCust.phone, custToken: custSessTok } }
+    }, res);
+    assert.strictEqual(res.statusCode, 200);
+    assert.ok(res.body.depositProof && res.body.depositProof.id, 'submit_deposit_proof must persist & return depositProof even when Admin cookie exists in same browser');
+    const dbAfterDualTab = await loadLiveDbForIp({ fresh: true });
+    assert.ok((dbAfterDualTab.depositProofs || []).some((dp) => dp && dp.depositId === rdDepId && dp.status === 'pending'), 'Dual-tab FD/RD proof must be saved in server depositProofs for Admin');
+
+    // Unsupported action must fail 400 (never silently succeed)
+    res = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-forwarded-for': allowedIpForAdmin, 'x-staff-token': admTokK },
+      body: { action: 'unknown_bad_action' }
+    }, res);
+    assert.strictEqual(res.statusCode, 400, 'Unhandled action must return 400 instead of silently saving');
+
     // 4) Customer closing without confirming Foreclosure Terms must fail 400; closing with acceptance deducts 2% penalty
     res = createMockRes();
     await dbHandler({

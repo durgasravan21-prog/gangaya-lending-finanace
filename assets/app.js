@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v48';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v49';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -289,7 +289,11 @@ async function refreshLocks(silent){
   if(typeof safeFetch!=='function'||lockSyncInFlight)return;
   lockSyncInFlight=true;
   try{
-    const res=await safeFetch('/api/db?lite=1', { cache: 'no-store', credentials: 'same-origin', headers: getStaffHeaders() });
+    const roleQs=(typeof U!=='undefined'&&U&&U.role==='c')?'&role=c':'';
+    const hdrs=getStaffHeaders();
+    if(silent&&typeof window!=='undefined'&&window.__lastDbEtag)hdrs['If-None-Match']=window.__lastDbEtag;
+    const res=await safeFetch('/api/db?lite=1'+roleQs, silent?{credentials:'same-origin',headers:hdrs}:{cache:'no-store',credentials:'same-origin',headers:hdrs});
+    if(res&&res.status===304)return;
     if(res&&res.ok){
       const data=await safeJson(res);
       const wasLocked=Boolean(S.locks&&typeof dev!=='undefined'&&S.locks[dev]);
@@ -1971,7 +1975,7 @@ function markNotifsRead(mid, silent) {
       tag: tr('FD/RD Receipt', 'FD/RD రసీదు'),
       ts,
       unread: !dp.admSeen && dp.status === 'pending' && ts > seenTs,
-      goTab: 'rc'
+      goTab: 'fd'
     });
   });
   (S.notifs || []).forEach(n => {
@@ -2005,7 +2009,7 @@ function openClientHelpdesk(mid) {
       tag: tr('FD/RD Receipt', 'FD/RD రసీదు'),
       ts,
       unread: !dp.admSeen && dp.status === 'pending' && ts > seenTs,
-      goTab: 'rc'
+      goTab: 'fd'
     });
   });
   (S.notifs || []).forEach(n => {
@@ -2036,7 +2040,7 @@ function openClientNotices(mid) {
       tag: tr('FD/RD Receipt', 'FD/RD రసీదు'),
       ts,
       unread: !dp.admSeen && dp.status === 'pending' && ts > seenTs,
-      goTab: 'rc'
+      goTab: 'fd'
     });
   });
   (S.notifs || []).forEach(n => {
@@ -2084,7 +2088,7 @@ function getAdminNotificationsFeed() {
       tag: tr('FD/RD Receipt', 'FD/RD రసీదు'),
       ts,
       unread: !dp.admSeen && dp.status === 'pending' && ts > seenTs,
-      goTab: 'rc'
+      goTab: 'fd'
     });
   });
   (S.notifs || []).forEach(n => {
@@ -2178,7 +2182,7 @@ function markAdminNotifsSeen(forceRedraw) {
       tag: tr('FD/RD Receipt', 'FD/RD రసీదు'),
       ts,
       unread: !dp.admSeen && dp.status === 'pending' && ts > seenTs,
-      goTab: 'rc'
+      goTab: 'fd'
     });
   });
   (S.notifs || []).forEach(n => { if (n) n.admSeen = true; });
@@ -2256,10 +2260,10 @@ const getUpiId=()=>(S.settings&&S.settings.upiId)?S.settings.upiId.trim():UPI_ID
 const getAdminPhone=()=>(S.settings&&S.settings.adminPhone)?S.settings.adminPhone.trim():ADMIN_PHONE;
 
 /* ---------- routing & auth ---------- */
-const MGMT=['fa','lg','nl','rm','nt','mb','ac','rc','pn','nf','su','bg','st','lk'];
-const STAFF_TAB_ALIASES={vr:'ac',co:'fa',notices:'nf'};
+const MGMT=['fa','lg','nl','rm','nt','mb','ac','fd','rc','pn','nf','su','bg','st','lk'];
+const STAFF_TAB_ALIASES={vr:'ac',co:'fa',notices:'nf',fdrd:'fd',deposits:'fd'};
 const COLLECTOR_TABS=['fa','lg','nl','rm','rc','pn'];
-const ADMIN_ONLY_TABS=['nt','mb','ac','nf','su','bg','st','lk'];
+const ADMIN_ONLY_TABS=['nt','mb','ac','fd','nf','su','bg','st','lk'];
 const CLIENT_TABS=['loan','passbook','deposits','agreement','notices','helpdesk','profile'];
 let _custSessionVerified = (typeof fetch !== 'function');
 let tab=location.hash.slice(1)||'',cflt='all',pay=null,remV='all',memV='all',q='';
@@ -2402,7 +2406,7 @@ const go=t=>{
   }
   tab=t;
   if(t==='lk'&&typeof refreshLocks==='function')refreshLocks(true);
-  if((t==='rc'||t==='ac')&&typeof fetch==='function'&&isStaff()&&window.appNet&&(Date.now()-(window.appNet.lastSyncAt||0)>=15000))loadServerDB(true);
+  if((t==='fd'||t==='rc'||t==='ac')&&typeof fetch==='function'&&isStaff()&&window.appNet&&(Date.now()-(window.appNet.lastSyncAt||0)>=5000))loadServerDB(true);
   if(t==='su'){const ids=Object.keys(S.chats||{}).filter(k=>(S.chats[k]||[]).length&&mem(k));const sel=ids.includes(window.suM)?window.suM:ids[0];if(sel){window.suM=sel;markSupportSeen(sel);}}
   if(t==='nf'&&isStaff()&&U.role==='a'){window.__admNfPrevSeenTs=getAdminNotifsSeenTs();markAdminNotifsSeen(false);}
   try {
@@ -2959,7 +2963,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v48')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v49')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -5007,13 +5011,13 @@ const runSecurityWatch=()=>{
     if(U.role==='c'&&((n.blockedPhones&&n.blockedPhones[U.phone])||(n.members||[]).some(x=>x.phone===U.phone&&x.blocked))){S=n;draw();return;}
     if(S.locks&&S.locks[dev]&&(!n.locks||!n.locks[dev])){S=n;fails=0;attemptLog=[];try{localStorage.removeItem('g_pk_fails')}catch(e){}draw();return;}
   }catch(e){}
-  if(!isStaff()&&typeof refreshLocks==='function'&&((S.locks&&S.locks[dev])||(S.blocked&&S.blocked[dev])||U.role==='c')){
+  if(!isStaff()&&typeof refreshLocks==='function'&&((S.locks&&S.locks[dev])||(S.blocked&&S.blocked[dev]))){
     refreshLocks(true);
   }
 };
-setInterval(runSecurityWatch,5000);
+setInterval(runSecurityWatch,30000);
 if(typeof window!=='undefined'&&window.addEventListener){
-  window.addEventListener('focus',()=>{if(!isStaff()&&typeof refreshLocks==='function')refreshLocks(true);});
+  window.addEventListener('focus',()=>{if(!isStaff()&&typeof refreshLocks==='function'&&((S.locks&&S.locks[dev])||(S.blocked&&S.blocked[dev])||(window.appNet&&(Date.now()-(window.appNet.lastSyncAt||0)>=30000))))refreshLocks(true);});
   window.addEventListener('pageshow',(ev)=>{
     if(ev&&ev.persisted&&typeof fetch==='function'){
       _serverGate.checked=false;_serverGate.authenticatedRole=null;
@@ -5022,7 +5026,7 @@ if(typeof window!=='undefined'&&window.addEventListener){
     }
   });
 }
-if(typeof document!=='undefined'&&document.addEventListener)document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!isStaff()&&typeof refreshLocks==='function')refreshLocks(true);});
+if(typeof document!=='undefined'&&document.addEventListener)document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!isStaff()&&typeof refreshLocks==='function'&&((S.locks&&S.locks[dev])||(S.blocked&&S.blocked[dev])||(window.appNet&&(Date.now()-(window.appNet.lastSyncAt||0)>=30000))))refreshLocks(true);});
 const out=async(opts)=>{
   const logoutReason = (opts && opts.reason) || '';
   const wasStaff = typeof isStaff === 'function' && isStaff();
@@ -5560,7 +5564,7 @@ async function consumeEmailPortalToken(ptTok) {
 }
 
 /* ---------- staff shell ---------- */
-const TABS={fa:['Collect','వసూలు'],lg:['Ledger','ఖాతా'],rm:['Reminders','రిమైండర్లు'],nt:['Publish & Email','ప్రచురణ & ఈమెయిల్'],mb:['Members','సభ్యులు'],ac:['Verify','ధృవీకరణ'],nl:['New loans','కొత్త రుణాలు'],rc:['Receipts','రసీదులు'],pn:['Notes & Agreements','నోట్ & ఒప్పందం'],nf:['Notifications','నోటీసులు'],su:['Support','సహాయం'],bg:['Bugs','బగ్‌లు'],st:['Settings','సెట్టింగ్స్'],lk:['Security','భద్రత']};
+const TABS={fa:['Collect','వసూలు'],lg:['Ledger','ఖాతా'],rm:['Reminders','రిమైండర్లు'],nt:['Publish & Email','ప్రచురణ & ఈమెయిల్'],mb:['Members','సభ్యులు'],ac:['Verify','ధృవీకరణ'],fd:['FD / RD Receipts','FD / RD రసీదులు'],nl:['New loans','కొత్త రుణాలు'],rc:['Receipts','రసీదులు'],pn:['Notes & Agreements','నోట్ & ఒప్పందం'],nf:['Notifications','నోటీసులు'],su:['Support','సహాయం'],bg:['Bugs','బగ్‌లు'],st:['Settings','సెట్టింగ్స్'],lk:['Security','భద్రత']};
 
 function getPendingIpRequests() {
   const fromGate = _isTestMode
@@ -5680,6 +5684,10 @@ function tabBadge(t) {
     const c = wf.proofs.length + (wf.depositProofs ? wf.depositProofs.length : 0) + wf.kycSubmitted.length;
     return c > 0 ? `<span class="tab-badge">${c}</span>` : '';
   }
+  if (t === 'fd') {
+    const c = wf.depositProofs ? wf.depositProofs.length : 0;
+    return c > 0 ? `<span class="tab-badge warn-badge">${c}</span>` : '';
+  }
   if (t === 'rc') {
     const c = wf.depositProofs ? wf.depositProofs.length : 0;
     return c > 0 ? `<span class="tab-badge warn-badge">${c}</span>` : '';
@@ -5731,7 +5739,7 @@ function staff(){
   if (!tab || tab === 'ac=adm') tab = 'fa';
   if (!adm && !COLLECTOR_TABS.includes(tab)) tab = 'fa';
   const validTab = tabs.includes(tab);
-  const viewFn = validTab ? {fa:vFa,lg:vLg,nl:vNl,rm:vRm,nt:vNt,mb:vMb,ac:vAc,rc:vRc,pn:vPn,nf:vNf,su:vSu,bg:vBg,st:vSt,lk:vLk}[tab] : null;
+  const viewFn = validTab ? {fa:vFa,lg:vLg,nl:vNl,rm:vRm,nt:vNt,mb:vMb,ac:vAc,fd:vFd,rc:vRc,pn:vPn,nf:vNf,su:vSu,bg:vBg,st:vSt,lk:vLk}[tab] : null;
 
   const lockedDevices = Object.keys(S.locks || {}).length;
   try {
@@ -5750,7 +5758,7 @@ function staff(){
 
   const sideGroups = adm
     ? [
-        { label: tr('Operations','రోజువారీ పనులు'), keys: ['fa','lg','rm','nt','nl','ac'] },
+        { label: tr('Operations','రోజువారీ పనులు'), keys: ['fa','lg','rm','nt','nl','ac','fd'] },
         { label: tr('Records & Desk','రికార్డులు & సహాయం'), keys: ['mb','rc','pn','nf','su','bg'] },
         { label: tr('Governance','నిర్వహణ & భద్రత'), keys: ['st','lk'] }
       ]
@@ -5809,7 +5817,7 @@ function staff(){
         ${lockBanner}
         ${adm ? renderPendingIpRequestsBanner() : ''}
         ${adm && tab === 'fa' ? renderAdminDemoControlCard() : ''}
-        ${adm && tab === 'fa' ? `<div class="card" style="padding:12px 16px;border-left:4px solid var(--ok);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:0"><div><span class="chip ok" style="margin-right:6px">${tr('BANKING & SAVINGS DESK','బ్యాంకింగ్ & పొదుపు డెస్క్')}</span><b>${tr('FD/RD Desk & Restructures','FD/RD పొదుపు & రీస్ట్రక్చర్')}</b><span class="mute" style="font-size:12.5px;margin-left:8px">${(S.deposits||[]).length} ${tr('FD/RD accounts','FD/RD ఖాతాలు')} · ${(S.depositProofs||[]).filter(x=>x&&x.status==='pending').length} ${tr('pending deposit proof(s)','పెండింగ్ రుజువులు')} · ${(S.restructureReqs||[]).filter(x=>x&&x.status==='pending').length} ${tr('restructure request(s)','పొడిగింపు అభ్యర్థనలు')}</span></div><div class="row" style="gap:6px"><button class="gold" style="padding:6px 12px;font-size:12px" onclick="go('rc')">${tr('FD/RD Receipts →','FD/RD రసీదులు →')}</button><button class="ghost" style="padding:6px 12px;font-size:12px" onclick="go('ac')">${tr('Verify Desk →','ధృవీకరణ డెస్క్ →')}</button><button class="ghost" style="padding:6px 12px;font-size:12px" onclick="go('nl')">${tr('Apps & Restructures →','పొడిగింపులు →')}</button></div></div>` : ''}
+        ${adm && tab === 'fa' ? `<div class="card" style="padding:12px 16px;border-left:4px solid var(--ok);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:0"><div><span class="chip ok" style="margin-right:6px">${tr('BANKING & SAVINGS DESK','బ్యాంకింగ్ & పొదుపు డెస్క్')}</span><b>${tr('FD/RD Desk & Restructures','FD/RD పొదుపు & రీస్ట్రక్చర్')}</b><span class="mute" style="font-size:12.5px;margin-left:8px">${(S.deposits||[]).length} ${tr('FD/RD accounts','FD/RD ఖాతాలు')} · ${(S.depositProofs||[]).filter(x=>x&&x.status==='pending').length} ${tr('pending deposit proof(s)','పెండింగ్ రుజువులు')} · ${(S.restructureReqs||[]).filter(x=>x&&x.status==='pending').length} ${tr('restructure request(s)','పొడిగింపు అభ్యర్థనలు')}</span></div><div class="row" style="gap:6px"><button class="gold" style="padding:6px 12px;font-size:12px" onclick="go('fd')">${tr('FD / RD Receipts →','FD / RD రసీదులు →')}</button><button class="ghost" style="padding:6px 12px;font-size:12px" onclick="go('ac')">${tr('Verify Desk →','ధృవీకరణ డెస్క్ →')}</button><button class="ghost" style="padding:6px 12px;font-size:12px" onclick="go('nl')">${tr('Apps & Restructures →','పొడిగింపులు →')}</button></div></div>` : ''}
         ${mainContent}
         <p class="ver" style="margin-top:8px">${VER} · <a class="lk" href="#privacy">${tr('Privacy Policy','గోప్యతా విధానం')}</a></p>
       </div>
@@ -5910,7 +5918,7 @@ function renderAdminActionCenter(wf) {
   const cards = [];
   if (wf.depositProofs && wf.depositProofs.length) {
     cards.push(`<div class="nf-wf-qcard" style="border-top:3px solid var(--ok)">
-      <div class="nf-wf-qhead"><span>${tr('FD / RD Payment Receipts','FD / RD చెల్లింపు రసీదులు')} (${wf.depositProofs.length})</span><a class="lk" href="#rc" onclick="event.preventDefault();go('rc')">${tr('Open Receipts','రసీదులు చూడు')} →</a></div>
+      <div class="nf-wf-qhead"><span>${tr('FD / RD Payment Receipts','FD / RD చెల్లింపు రసీదులు')} (${wf.depositProofs.length})</span><a class="lk" href="#fd" onclick="event.preventDefault();go('fd')">${tr('Open FD/RD Tab','FD/RD ట్యాబ్ చూడు')} →</a></div>
       ${wf.depositProofs.slice(0,3).map(dp => `<div class="nf-wf-qrow">
         <div><b>${esc(nm(mem(dp.mid)))}</b> · <span style="color:var(--ok);font-weight:700">${inr(dp.amt)}</span><div class="mute" style="font-size:11px">${esc(dp.certNo || dp.depositId || '')} · UTR: ${esc(dp.utr || '-')}</div></div>
         <div class="row" style="gap:4px">
@@ -9211,9 +9219,19 @@ setTimeout(()=>renderQrBox('#rqr',location.origin+location.pathname+'#vr-'+id,11
 function shareR(id){const r=S.rcpts.find(x=>x.id===id),m=mem(r.mid);const u=location.origin+location.pathname+'#vr-'+id;
 const txt=`గంగయ్య ఫైనాన్స్ అధికారిక రసీదు: ${m.name} గారు చెల్లించిన మొత్తం ${inr(r.amt)}, తేదీ ${r.d}. రసీదు లింక్: ${u}`;
 window.open(`https://wa.me/?text=${encodeURIComponent(txt)}`,'_blank')}
-function renderAdminDepositDeskHtml(){
-  const deps = (S.deposits || []).filter(x => x && !isDemoLeakItem(x)).slice().reverse();
-  const dProofs = (S.depositProofs || []).filter(x => x && !isDemoLeakItem(x)).slice().reverse();
+function renderAdminDepositDeskHtml(opts){
+  const filter = (opts && opts.filter) || 'all';
+  const sq = String((opts && opts.searchQ) || '').trim().toLowerCase();
+  const depsAll = (S.deposits || []).filter(x => x && !isDemoLeakItem(x)).slice().reverse();
+  const dProofsAll = (S.depositProofs || []).filter(x => x && !isDemoLeakItem(x)).slice().reverse();
+  const matchSearch = (it) => {
+    if (!sq) return true;
+    const m = mem(it.mid);
+    const hay = [it.certNo || '', it.depositId || '', it.utr || '', it.planCode || '', m ? nm(m) : '', m ? m.phone : ''].join(' ').toLowerCase();
+    return hay.includes(sq);
+  };
+  const deps = depsAll.filter(matchSearch);
+  const dProofs = dProofsAll.filter(dp => matchSearch(dp) && (filter === 'all' || dp.status === filter));
   const pendDepProofs = dProofs.filter(x => x.status === 'pending');
   const histDepProofs = dProofs.filter(x => x.status !== 'pending');
   return `<div class="card" style="margin-top:14px;border-top:3px solid var(--ok)">
@@ -9224,15 +9242,15 @@ function renderAdminDepositDeskHtml(){
       </div>
       <div class="row" style="gap:6px;flex-wrap:wrap">
         <span class="chip ${pendDepProofs.length ? 'warn' : 'ok'}">${pendDepProofs.length} ${tr('Pending Receipts','పెండింగ్ రసీదులు')}</span>
-        <span class="chip">${dProofs.length} ${tr('Total Submitted Receipts','మొత్తం రసీదులు')}</span>
-        <span class="chip">${deps.length} ${tr('FD/RD Accounts','FD/RD ఖాతాలు')}</span>
+        <span class="chip">${dProofsAll.length} ${tr('Total Submitted Receipts','మొత్తం రసీదులు')}</span>
+        <span class="chip">${depsAll.length} ${tr('FD/RD Accounts','FD/RD ఖాతాలు')}</span>
       </div>
     </div>
     ${pendDepProofs.length ? `<div style="margin-bottom:14px">
       <b style="font-size:12.5px;color:var(--warn)">${tr('Pending FD / RD Payment Receipts Awaiting Verification','ధృవీకరణ కోసం వేచి ఉన్న FD / RD చెల్లింపు రసీదులు')}</b>
       ${pendDepProofs.map(dp => {
         const m = mem(dp.mid);
-        const dep = deps.find(x => x.id === (dp.depositId || dp.depId));
+        const dep = depsAll.find(x => x.id === (dp.depositId || dp.depId));
         return `<div class="item" style="margin-top:6px;background:rgba(229,9,20,0.06);border:1px solid var(--brass);border-radius:6px;padding:10px 12px;flex-wrap:wrap;gap:8px">
           <div>
             <b>${esc(m ? nm(m) : dp.mid)}</b> ${m && m.phone ? `<span class="mute">· ${esc(m.phone)}</span>` : ''} · <b>${inr(dp.amt)}</b> · <code>${esc(dep ? dep.certNo : (dp.certNo || dp.depositId || dp.depId))}</code> (${esc(dep ? String(dep.type || dep.kind || '').toUpperCase() : String(dp.type || 'FD/RD').toUpperCase())})
@@ -9250,7 +9268,7 @@ function renderAdminDepositDeskHtml(){
       <b style="font-size:12.5px;color:var(--ink)">${tr('Submitted FD / RD Receipt History','సమర్పించిన FD / RD రసీదుల చరిత్ర')} (${histDepProofs.length})</b>
       ${histDepProofs.slice(0, 20).map(dp => {
         const m = mem(dp.mid);
-        const dep = deps.find(x => x.id === (dp.depositId || dp.depId));
+        const dep = depsAll.find(x => x.id === (dp.depositId || dp.depId));
         const st = String(dp.status || 'verified').toLowerCase();
         return `<div class="item" style="margin-top:6px;flex-wrap:wrap;gap:8px">
           <div>
@@ -9284,6 +9302,32 @@ function renderAdminDepositDeskHtml(){
       }).join('') : `<p class="mute" style="font-size:12.5px">${tr('No customer FD or RD deposits opened yet.','ఇంకా కస్టమర్ FD లేదా RD డిపాజిట్లు లేవు.')}</p>`}
     </div>
   </div>`;
+}
+function vFd(){
+  const depsAll = (S.deposits || []).filter(x => x && !isDemoLeakItem(x));
+  const proofsAll = (S.depositProofs || []).filter(x => x && !isDemoLeakItem(x));
+  const pendCnt = proofsAll.filter(x => x.status === 'pending').length;
+  const verCnt = proofsAll.filter(x => x.status === 'verified').length;
+  const verAmt = proofsAll.filter(x => x.status === 'verified').reduce((a, x) => a + (Number(x.amt) || 0), 0);
+  const fdFlt = window.fdFilter || 'all';
+  const fdQ = String(window.fdQ || '');
+  return `<div class="kpis" style="margin-bottom:14px">
+    <div class="kpi"><span>${tr('FD/RD Accounts','FD/RD ఖాతాలు')}</span><b class="amt">${depsAll.length}</b></div>
+    <div class="kpi"><span>${tr('Pending Receipts','పెండింగ్ రసీదులు')}</span><b class="amt" style="color:${pendCnt ? 'var(--warn)' : 'var(--ok)'}">${pendCnt}</b></div>
+    <div class="kpi"><span>${tr('Verified Receipts','ధృవీకరించిన రసీదులు')}</span><b class="amt" style="color:var(--ok) !important">${verCnt}</b></div>
+    <div class="kpi"><span>${tr('Verified Deposits Total','మొత్తం డిపాజిట్లు')}</span><b class="amt" style="color:var(--ok) !important">${inr(verAmt)}</b></div>
+  </div>
+  <div class="card" style="padding:12px 14px;margin-bottom:4px">
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <input class="grow" data-live="1" placeholder="${tr('Search customer, phone, Cert # or 12-digit UTR','కస్టమర్ పేరు, ఫోన్, సర్టిఫికెట్ నం. లేదా UTR వెతకండి')}" value="${esc(fdQ)}" oninput="window.fdQ=this.value;draw()">
+      <button type="button" class="pill ${fdFlt==='all'?'on':''}" onclick="window.fdFilter='all';draw()">${tr('All','అన్నీ')} (${proofsAll.length})</button>
+      <button type="button" class="pill ${fdFlt==='pending'?'on':''}" onclick="window.fdFilter='pending';draw()">${tr('Pending','పెండింగ్')} (${pendCnt})</button>
+      <button type="button" class="pill ${fdFlt==='verified'?'on':''}" onclick="window.fdFilter='verified';draw()">${tr('Verified','ధృవీకరణ ✓')} (${verCnt})</button>
+      <button type="button" class="pill ${fdFlt==='rejected'?'on':''}" onclick="window.fdFilter='rejected';draw()">${tr('Rejected','తిరస్కరణ')} (${proofsAll.filter(x=>x.status==='rejected').length})</button>
+      <button type="button" class="ghost" onclick="retryCloudSync(true)">${tr('Sync Latest ↻','కొత్తవి లోడ్ చేయి ↻')}</button>
+    </div>
+  </div>
+  ${renderAdminDepositDeskHtml({ filter: fdFlt, searchQ: fdQ })}`;
 }
 function vRc(){
 const rcQ=String(window.rcQ||'').trim().toLowerCase();
@@ -10269,7 +10313,7 @@ async function submitClientDeposit(mid, kind) {
         body: JSON.stringify(Object.assign({ action: 'create_deposit', mid, type: kind, planCode: planId, amount: amt, principal: amt, utr, img, termsAccepted: true }, getApiAuthPayload()))
       });
       const out = res ? await res.json().catch(() => null) : null;
-      if (!res || !res.ok || !out || !out.ok) {
+      if (!res || !res.ok || !out || !out.ok || !out.deposit) {
         if (errEl) errEl.textContent = (out && out.error) || tr('Could not create deposit', 'డిపాజిట్ ప్రారంభం విఫలమైంది');
         if (btn) btn.disabled = false;
         return;
@@ -10385,8 +10429,8 @@ async function submitDepositProofClient(depId) {
         body: JSON.stringify(Object.assign({ action: 'submit_deposit_proof', depositId: depId, amt, utr, img }, getApiAuthPayload()))
       });
       const out = res ? await res.json().catch(() => null) : null;
-      if (!res || !res.ok || !out || !out.ok) {
-        if (errEl) errEl.textContent = (out && out.error) || tr('Could not submit proof', 'రుజువు పంపడం విఫలమైంది');
+      if (!res || !res.ok || !out || !out.ok || !out.depositProof) {
+        if (errEl) errEl.textContent = (out && out.error) || tr('Could not submit proof — please retry', 'రుజువు పంపడం విఫలమైంది — మళ్లీ ప్రయత్నించండి');
         if (btn) btn.disabled = false;
         return;
       }
