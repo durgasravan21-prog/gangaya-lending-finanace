@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v41';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v42';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2863,7 +2863,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v41')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v42')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -5504,6 +5504,15 @@ function renderPendingIpRequestsBanner() {
   </div>`;
 }
 
+function pNoteStatus(n) {
+  if (!n) return 'draft';
+  if (n.status === 'pending_review' || n.status === 'rejected' || n.status === 'approved' || n.status === 'draft') return n.status;
+  return n.id ? 'approved' : 'draft';
+}
+function isPNoteApproved(n) {
+  return Boolean(n && n.id && pNoteStatus(n) === 'approved');
+}
+
 function getAdminWorkflowSummary() {
   const today = ist();
   const proofs = (S.proofs || []).filter(p => p.status === 'pending' || p.status === 'waiting');
@@ -7358,14 +7367,15 @@ function vAc(){
           const m = mem(dep.mid);
           const met = computeDepositMetricsClient(dep);
           const isClosed = ['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes(dep.status);
+          const isCertReady = ['active', 'matured', 'closed_matured', 'closed_early'].includes(dep.status) && dep.certIssued !== false;
           return `<div class="item" style="flex-wrap:wrap;gap:8px">
             <div>
               <b>${esc(m ? nm(m) : dep.mid)}</b> · <code>${esc(dep.certNo || dep.id)}</code> <span class="chip ${isClosed ? '' : dep.status === 'active' ? 'ok' : 'warn'}" style="font-size:10px">${esc((dep.status || 'pending_proof').toUpperCase())}</span>
               <div class="mute" style="font-size:12px">${esc(String(dep.type || dep.kind || 'fd').toUpperCase())} (${esc(dep.planCode || dep.planId || '')}) · <b>${met.ratePct}% p.a.</b> (Bank ${met.bankRatePct}%) · ${tr('Deposited','జమ')}: <b>${inr(met.totalDeposited)}</b> · ${tr('Maturity','మెచ్యూరిటీ')}: <b>${inr(met.maturityValue)}</b> on ${esc(met.maturityDate)}</div>
             </div>
             <div class="row">
-              <button class="ghost" onclick="printDepositCertificate('${esc(dep.id)}')">${tr('Certificate PDF','సర్టిఫికెట్ PDF')}</button>
-              ${!isClosed && met.totalDeposited > 0 ? `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${met.isMatured ? tr('Close Matured','మెచ్యూర్ క్లోజ్') : tr('Close (-2% Fee)','ముందస్తు క్లోజ్')}</button>` : ''}
+              <button class="ghost" onclick="printDepositCertificate('${esc(dep.id)}')">${isCertReady ? tr('Certificate PDF','సర్టిఫికెట్ PDF') : tr('Cert Locked (Verify First)','ధృవీకరణ తర్వాత PDF')}</button>
+              ${!isClosed && met.totalDeposited > 0 ? `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${met.isMatured ? tr('Close Matured','మెచ్యూర్ క్లోజ్') : tr('Foreclose (-2% Fee)','ముందస్తు క్లోజ్')}</button>` : ''}
             </div>
           </div>`;
         }).join('') : `<p class="mute" style="font-size:12.5px">${tr('No customer FD or RD deposits opened yet.','ఇంకా కస్టమర్ FD లేదా RD డిపాజిట్లు లేవు.')}</p>`}
@@ -9979,15 +9989,35 @@ function openDepositM(mid, kind) {
   openM(`
     <span class="chip ok">${k === 'rd' ? tr('OPEN WEEKLY RECURRING DEPOSIT (RD)','రికరింగ్ డిపాజిట్ (RD) ప్రారంభించండి') : tr('OPEN FIXED DEPOSIT (FD)','ఫిక్స్‌డ్ డిపాజిట్ (FD) ప్రారంభించండి')}</span>
     <h3 style="margin:8px 0 4px">${k === 'rd' ? tr('Community RD (7.0%-8.0% p.a. · +1%-1.5% Over Bank)','RD పొదుపు (బ్యాంకు కంటే +1%-1.5% ఎక్కువ)') : tr('Community FD (7.5%-8.5% p.a. · +1%-1.5% Over Bank)','FD పొదుపు (బ్యాంకు కంటే +1%-1.5% ఎక్కువ)')}</h3>
-    <p class="mute" style="font-size:12px;margin-bottom:10px">${tr('Pay via Official UPI QR or Bank below, then submit exact 12-digit UTR + screenshot for Admin verification before Certificate becomes Active. Premature closure penalty: 2.0% (0% at maturity).','కింది UPI QR లేదా బ్యాంకు ద్వారా చెల్లించి 12 అంకెల UTR & స్క్రీన్‌షాట్ పంపండి. అడ్మిన్ ధృవీకరించిన తర్వాతే ఖాతా యాక్టివ్ అవుతుంది.')}</p>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0 10px;font-size:11px;text-align:center">
+      <div style="background:rgba(29,185,84,0.12);border:1px solid var(--ok-border);border-radius:6px;padding:6px"><b>1. ${tr('Confirm Terms','నియమాలు అంగీకరించు')}</b><div class="mute">${tr('Read & accept rules','షరతులు & క్లోజ్ ఫీజు')}</div></div>
+      <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:6px"><b>2. ${tr('UPI Payment','UPI చెల్లింపు')}</b><div class="mute">${tr('Pay & enter 12-digit UTR','చెల్లించి UTR ఇవ్వండి')}</div></div>
+      <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:6px"><b>3. ${tr('Cert Issued','సర్టిఫికెట్ జారీ')}</b><div class="mute">${tr('After Admin verifies','అడ్మిన్ ధృవీకరణ తర్వాత')}</div></div>
+    </div>
     <label for="dp_plan">${tr('Select Fixed Tenure Plan *','కాలపరిమితి ప్లాన్ ఎంచుకోండి *')}</label>
     <select id="dp_plan" onchange="window._updateDepPreview()">
       ${plans.map(p => `<option value="${p.id}" ${p.id === defPlan.id ? 'selected' : ''}>${esc(tr(p.label, p.te))} · ${p.annualRatePct}% p.a. (Bank ${p.bankRatePct}%)</option>`).join('')}
     </select>
     <label for="dp_amt">${k === 'rd' ? tr('Weekly Deposit Amount (₹, min ₹250)','వారపు పొదుపు మొత్తం (₹)') : tr('One-Time Deposit Amount (₹, min ₹5,000)','డిపాజిట్ అసలు (₹, కనీసం ₹5,000)')}</label>
     <input id="dp_amt" type="number" min="${k === 'rd' ? 250 : 5000}" max="500000" step="100" value="${defAmt}" oninput="window._updateDepPreview()">
+    <div id="dp_prev" style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-top:10px;font-size:12.5px"></div>
+
+    <div id="dp_terms_box" style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.38);border-left:4px solid var(--warn);border-radius:8px;padding:10px 12px;margin-top:10px;font-size:11.5px;line-height:1.55">
+      <div style="font-weight:800;color:var(--warn);text-transform:uppercase;letter-spacing:.6px;margin-bottom:4px">${tr('MANDATORY DEPOSIT TERMS, CONDITIONS & FORECLOSURE POLICY','తప్పనిసరి డిపాజిట్ నియమాలు & ముందస్తు క్లోజ్ విధానం')}</div>
+      <ul style="margin:0;padding-left:16px">
+        <li><b>${tr('Rate & Interest','వడ్డీ రేటు')}:</b> ${tr('Fixed at +1.0% to +1.5% above outside banks (7.5%-8.5% p.a. FD; 7.0%-8.0% p.a. RD) for the selected fixed tenure.','ఎంచుకున్న కాలానికి బ్యాంకుల కంటే +1% నుండి +1.5% ఎక్కువ స్థిర వడ్డీ.')}</li>
+        <li><b>${tr('Step 1 -> Step 2 -> Step 3 Verification Order','ధృవీకరణ క్రమం')}:</b> ${tr('Confirming here creates your deposit request at ₹0 balance. Your Official QR Certificate PDF is issued ONLY AFTER you complete payment and Admin verifies the 12-digit UTR & screenshot.','నిబంధనలు అంగీకరించాక UPI చెల్లింపు చేసి, అడ్మిన్ ధృవీకరించిన తర్వాతే అధికారిక సర్టిఫికెట్ PDF జారీ అవుతుంది.')}</li>
+        <li><b>${tr('Premature Foreclosure Charge (2.0%)','ముందస్తు క్లోజ్ (Foreclosure) ఛార్జీ 2.0%')}:</b> ${tr('Early closure before the fixed maturity date deducts a strict 2.0% foreclosure penalty on principal plus reduced early-exit interest (4.0%-5.0% p.a.). Maturity closure carries 0% penalty.','మెచ్యూరిటీ తేదీకి ముందే క్లోజ్ చేస్తే అసలుపై 2.0% ఛార్జీ మరియు తగ్గిన వడ్డీ వర్తిస్తుంది. మెచ్యూరిటీకి 0% ఛార్జీ.')}</li>
+        <li><b>${tr('QR Authenticity','QR ధృవీకరణ')}:</b> ${tr('Every active certificate includes a scannable public verification code against Gangaya Finance records.','ప్రతి యాక్టివ్ సర్టిఫికెట్‌పై QR ధృవీకరణ కోడ్ ఉంటుంది.')}</li>
+      </ul>
+      <label style="display:flex;align-items:flex-start;gap:8px;margin-top:8px;cursor:pointer;font-weight:700;color:var(--ink)">
+        <input type="checkbox" id="dp_terms_chk" style="width:auto;margin-top:3px" onchange="window._updateDepBtnLabel()">
+        <span>${tr('I have read and agree to all Deposit Terms, Payment Confirmation Steps & 2.0% Premature Foreclosure Rules *','డిపాజిట్ నియమాలు, చెల్లింపు ధృవీకరణ & 2.0% ముందస్తు క్లోజ్ షరతులకు అంగీకరిస్తున్నాను *')}</span>
+      </label>
+    </div>
+
     <div style="background:var(--well);border:1px solid var(--line-strong);border-left:4px solid var(--ok);border-radius:8px;padding:12px;margin-top:10px">
-      <div style="font-size:11px;font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:var(--ok);margin-bottom:6px">${tr('WHERE TO PAY · OFFICIAL DEPOSIT ACCOUNT','చెల్లించాల్సిన అధికారిక ఖాతా & UPI QR')}</div>
+      <div style="font-size:11px;font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:var(--ok);margin-bottom:6px">${tr('STEP 2 · PAY VIA OFFICIAL UPI QR OR BANK','దశ 2 · అధికారిక UPI QR లేదా బ్యాంకు ద్వారా చెల్లించండి')}</div>
       <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
         <div id="dp_pay_qr" class="nf-qr-wrap" style="flex-shrink:0"></div>
         <div style="flex:1;min-width:190px;font-size:12.5px;line-height:1.5">
@@ -9997,23 +10027,22 @@ function openDepositM(mid, kind) {
         </div>
       </div>
     </div>
-    <label for="dp_utr" style="margin-top:10px">${tr('12-Digit UPI UTR Reference (Leave Blank to Submit Payment Later)','12-అంకెల UTR నం. (చెల్లించిన తర్వాత మాత్రమే 12 అంకెలు నమోదు చేయండి)')}</label>
-    <input id="dp_utr" maxlength="12" inputmode="numeric" placeholder="Optional: exact 12-digit UTR if paid now" oninput="window._updateDepBtnLabel()">
-    <label for="dp_img">${tr('Payment Screenshot (Mandatory Whenever Entering 12-Digit UTR)','చెల్లింపు స్క్రీన్‌షాట్ (UTR ఇస్తే తప్పనిసరి)')}</label>
+    <label for="dp_utr" style="margin-top:10px">${tr('12-Digit UPI UTR Reference (Only if Paid Now — or Leave Blank to Pay Next)','12-అంకెల UTR నం. (ఇప్పుడే చెల్లిస్తే మాత్రమే నమోదు చేయండి)')}</label>
+    <input id="dp_utr" maxlength="12" inputmode="numeric" placeholder="Optional now: exact 12-digit UTR if already paid" oninput="window._updateDepBtnLabel()">
+    <label for="dp_img">${tr('Payment Screenshot (Required Whenever Entering 12-Digit UTR)','చెల్లింపు స్క్రీన్‌షాట్ (UTR ఇస్తే తప్పనిసరి)')}</label>
     <input id="dp_img" type="file" accept="image/*" onchange="(function(inp){window._dpOpenImg='';var pv=$('#dp_img_prev');if(pv)pv.innerHTML='';if(inp.files&&inp.files[0])compressProofImage(inp.files[0]).then(function(d){window._dpOpenImg=d;if(pv)pv.innerHTML='<img src=\\''+safeMediaUrl(d)+'\\' style=\\'max-height:76px;border-radius:6px;border:1px solid var(--ok);margin-top:6px\\'>';window._updateDepBtnLabel();}).catch(function(){window._dpOpenImg='';if(pv)pv.innerHTML='<span style=\\'color:var(--bad);font-size:11.5px\\'>Invalid image file</span>';});})(this)">
     <div id="dp_img_prev"></div>
-    <div id="dp_prev" style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-top:10px;font-size:12.5px"></div>
     <div class="err" id="dp_err"></div>
     <div class="row" style="margin-top:12px">
       <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
-      <button type="button" id="dp_open_btn" class="gold grow" onclick="submitClientDeposit('${esc(m.id)}','${k}')">${tr('Open Deposit Draft (Pay Later) →','డిపాజిట్ ఖాతా తెరువు →')}</button>
+      <button type="button" id="dp_open_btn" class="gold grow" onclick="submitClientDeposit('${esc(m.id)}','${k}')">${tr('Confirm Terms & Proceed to Payment →','నిబంధనలు అంగీకరించి చెల్లింపుకు వెళ్ళు →')}</button>
     </div>
   `);
   window._dpOpenImg = '';
   window._updateDepBtnLabel = function () {
     const u = ($('#dp_utr')?.value || '').trim();
     const b = $('#dp_open_btn');
-    if (b) b.textContent = (u.length > 0 || window._dpOpenImg) ? tr('Submit Deposit & Proof for Admin Check ✓', 'అడ్మిన్ ధృవీకరణకు రుజువు పంపు ✓') : tr('Open Deposit Draft (Submit Proof Next) →', 'డిపాజిట్ ఖాతా తెరువు →');
+    if (b) b.textContent = (u.length > 0 || window._dpOpenImg) ? tr('Confirm Terms & Submit Proof for Admin Verify ✓', 'నిబంధనలు & రుజువు అడ్మిన్ ధృవీకరణకు పంపు ✓') : tr('Confirm Terms & Proceed to Payment →', 'నిబంధనలు అంగీకరించి చెల్లింపుకు వెళ్ళు →');
   };
   window._updateDepPreview = function () {
     const pId = $('#dp_plan')?.value;
@@ -10023,7 +10052,7 @@ function openDepositM(mid, kind) {
     const met = computeDepositMetricsClient(fakeDep);
     const prevEl = $('#dp_prev');
     if (prevEl && met) {
-      prevEl.innerHTML = `<div><b>${tr('Rate','వడ్డీ రేటు')}:</b> <span style="color:var(--ok)">${met.ratePct}% p.a.</span> (vs Bank ${met.bankRatePct}% · <b>+${(met.ratePct - met.bankRatePct).toFixed(2)}% extra</b>)</div><div><b>${tr('Projected Maturity','మెచ్యూరిటీ మొత్తం')}:</b> <b style="color:var(--brass)">${inr(met.maturityValue)}</b> on <b>${esc(met.maturityDate)}</b> (<span style="color:var(--ok)">+${inr(met.bankExtraRs)} ${tr('vs Bank','బ్యాంకు కంటే అదనంగా')}</span>)</div><div class="mute" style="font-size:11px;margin-top:3px">${tr('Balance stays ₹0 until Admin verifies payment proof · Early close fee','అడ్మిన్ ధృవీకరణ వరకు నిల్వ ₹0 · ముందస్తు క్లోజ్ ఛార్జీ')}: ${met.penaltyPct}%</div>`;
+      prevEl.innerHTML = `<div><b>${tr('Rate','వడ్డీ రేటు')}:</b> <span style="color:var(--ok)">${met.ratePct}% p.a.</span> (vs Bank ${met.bankRatePct}% · <b>+${(met.ratePct - met.bankRatePct).toFixed(2)}% extra</b>)</div><div><b>${tr('Projected Maturity','మెచ్యూరిటీ మొత్తం')}:</b> <b style="color:var(--brass)">${inr(met.maturityValue)}</b> on <b>${esc(met.maturityDate)}</b> (<span style="color:var(--ok)">+${inr(met.bankExtraRs)} ${tr('vs Bank','బ్యాంకు కంటే అదనంగా')}</span>)</div><div class="mute" style="font-size:11px;margin-top:3px">${tr('Balance stays ₹0 & Certificate remains LOCKED until Admin confirms payment · Foreclosure Fee','ధృవీకరణ వరకు నిల్వ ₹0 & సర్టిఫికెట్ లాక్ · ముందస్తు క్లోజ్ ఛార్జీ')}: ${met.penaltyPct}% (${inr(met.penaltyRs)})</div>`;
     }
     const upiStr = `upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(firm)}&am=${Math.max(100, amt)}&cu=INR&tn=${encodeURIComponent('Gangaya ' + k.toUpperCase() + ' Deposit')}`;
     const qEl = $('#dp_pay_qr');
@@ -10040,14 +10069,19 @@ async function submitClientDeposit(mid, kind) {
   const amt = Math.round(Number($('#dp_amt')?.value || 0));
   const utr = ($('#dp_utr')?.value || '').trim();
   const img = window._dpOpenImg || '';
+  const termsAccepted = Boolean($('#dp_terms_chk')?.checked);
   const plan = getDepositPlanClient(planId);
   const errEl = $('#dp_err');
   if (errEl) errEl.textContent = '';
+  if (!termsAccepted) {
+    if (errEl) errEl.textContent = tr('Please tick the checkbox to confirm all Deposit Terms & 2.0% Foreclosure Rules first.', 'దయచేసి డిపాజిట్ నియమాలు మరియు 2.0% ముందస్తు క్లోజ్ షరతులను అంగీకరించండి.');
+    return;
+  }
   if (!plan) { if (errEl) errEl.textContent = tr('Select a valid plan', 'సరైన ప్లాన్ ఎంచుకోండి'); return; }
   const minA = kind === 'rd' ? (plan.minWeekly || 250) : (plan.minAmount || 5000);
   if (amt < minA) { if (errEl) errEl.textContent = tr(`Minimum amount is ${inr(minA)}`, `కనీస మొత్తం ${inr(minA)}`); return; }
   if (utr && !/^\d{12}$/.test(utr)) {
-    if (errEl) errEl.textContent = tr('UTR must be exact 12 digits (you entered ' + utr.length + '). Or clear UTR to open without paying yet.', 'UTR ఖచ్చితంగా 12 అంకెలు ఉండాలి.');
+    if (errEl) errEl.textContent = tr('UTR must be exact 12 digits (you entered ' + utr.length + '). Clear UTR if you have not paid yet.', 'UTR ఖచ్చితంగా 12 అంకెలు ఉండాలి. చెల్లించకుంటే ఖాళీగా ఉంచండి.');
     return;
   }
   if (utr && !img) {
@@ -10065,7 +10099,7 @@ async function submitClientDeposit(mid, kind) {
       const res = await safeFetch('/api/db', {
         method: 'POST', credentials: 'same-origin',
         headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(Object.assign({ action: 'create_deposit', mid, type: kind, planCode: planId, amount: amt, principal: amt, utr, img }, getApiAuthPayload()))
+        body: JSON.stringify(Object.assign({ action: 'create_deposit', mid, type: kind, planCode: planId, amount: amt, principal: amt, utr, img, termsAccepted: true }, getApiAuthPayload()))
       });
       const out = res ? await res.json().catch(() => null) : null;
       if (!res || !res.ok || !out || !out.ok) {
@@ -10084,13 +10118,18 @@ async function submitClientDeposit(mid, kind) {
     }
   } else {
     const certNo = (kind === 'rd' ? 'GFRD' : 'GFFD') + String(Date.now()).slice(-6);
-    newDep = { id: 'dep_' + uid(), certNo, mid, type: kind, planCode: planId, principal: kind === 'fd' ? amt : 0, installmentAmt: kind === 'rd' ? amt : 0, totalDeposited: 0, paidInstallments: 0, ratePa: plan.annualRatePct, bankCompareRatePa: plan.bankRatePct, tenureDays: plan.tenureDays, tenureWeeks: plan.weeks || 0, earlyClosePenaltyPct: plan.prematurePenaltyPct, startDate: ist(), maturityDate: addDaysIsoClient(ist(), plan.tenureDays), status: (utr && img) ? 'pending_verify' : 'pending_proof', d: ist(), ts: Date.now() };
+    newDep = { id: 'dep_' + uid(), certNo, mid, type: kind, planCode: planId, principal: kind === 'fd' ? amt : 0, installmentAmt: kind === 'rd' ? amt : 0, totalDeposited: 0, paidInstallments: 0, ratePa: plan.annualRatePct, bankCompareRatePa: plan.bankRatePct, tenureDays: plan.tenureDays, tenureWeeks: plan.weeks || 0, earlyClosePenaltyPct: plan.prematurePenaltyPct, termsAccepted: true, certIssued: false, startDate: ist(), maturityDate: addDaysIsoClient(ist(), plan.tenureDays), status: (utr && img) ? 'pending_verify' : 'pending_proof', d: ist(), ts: Date.now() };
     S.deposits = S.deposits || []; S.deposits.push(newDep);
     if (utr && img) { S.depositProofs = S.depositProofs || []; S.depositProofs.push({ id: uid(), depositId: newDep.id, certNo, mid, type: kind, amt, utr, img, status: 'pending', d: ist(), ts: Date.now() }); }
   }
   window._dpOpenImg = '';
   closeM();
-  toast((utr && img) ? tr(`Deposit #${newDep ? newDep.certNo : ''} proof sent — awaiting Admin verification before activation ✓`, `రుజువు అడ్మిన్ ధృవీకరణకు పంపబడింది ✓`) : tr(`Deposit account #${newDep ? newDep.certNo : ''} created — pay via UPI & submit proof to activate.`, `డిపాజిట్ ఖాతా తెరవబడింది — UPI చెల్లింపు రుజువు పంపండి.`));
+  if (utr && img) {
+    toast(tr(`Terms confirmed & payment proof sent for #${newDep ? newDep.certNo : ''} — Certificate will be issued once Admin verifies ✓`, `రుజువు అడ్మిన్ ధృవీకరణకు పంపబడింది ✓`));
+  } else {
+    toast(tr(`Step 1 Confirmed (#${newDep ? newDep.certNo : ''}) — Now pay via UPI QR & submit proof. Certificate unlocks after Admin verification.`, `దశ 1 అంగీకరించబడింది — ఇప్పుడు UPI QR ద్వారా చెల్లించి రుజువు పంపండి.`));
+    if (newDep && newDep.id && !_isTestMode) openDepositProofM(newDep.id);
+  }
   draw();
 }
 async function viewDepositProof(id) {
@@ -10209,22 +10248,69 @@ async function verifyDepositProofAdmin(depId, proofId, act) {
   toast(act === 'verified' ? tr('Deposit verified & certificate active ✓', 'డిపాజిట్ ధృవీకరించబడింది ✓') : tr('Deposit proof rejected', 'రుజువు తిరస్కరించబడింది'));
   draw();
 }
-async function closeDepositClient(depId) {
+function openCloseDepositM(depId) {
   const dep = (S.deposits || []).find(x => x && x.id === depId);
   if (!dep) return;
   const met = computeDepositMetricsClient(dep);
-  const confirmMsg = met.isMatured
-    ? tr(`Close Matured Deposit ${dep.certNo}? Final payout: ${inr(met.payoutIfClosedToday)} (0% penalty).`, `మెచ్యూర్ డిపాజిట్ ${dep.certNo} క్లోజ్ చేయాలా?`)
-    : tr(`Premature Closure Warning: Closing ${dep.certNo} before maturity (${met.maturityDate}) deducts a ${met.penaltyPct}% early closure fee (${inr(met.penaltyRs)}). Net payout: ${inr(met.payoutIfClosedToday)}. Continue?`, `ముందస్తు క్లోజ్ హెచ్చరిక: ${met.maturityDate} ముందు క్లోజ్ చేస్తే ${met.penaltyPct}% ఛార్జీ (${inr(met.penaltyRs)}) కట్ అవుతుంది. నికర మొత్తం: ${inr(met.payoutIfClosedToday)}. కొనసాగాలా?`);
-  if (typeof confirm === 'function' && !confirm(confirmMsg)) return;
+  const isVerifiedDep = ['active', 'matured'].includes(dep.status);
+  if (!isVerifiedDep) {
+    return toast(tr('Only verified active or matured deposits can be closed or foreclosed.', 'ధృవీకరించబడిన యాక్టివ్ డిపాజిట్ మాత్రమే క్లోజ్ చేయవచ్చు.'));
+  }
+  openM(`
+    <span class="chip ${met.isMatured ? 'ok' : 'bad-t'}">${met.isMatured ? tr('MATURED DEPOSIT CLOSURE (0% FEE)','మెచ్యూర్ డిపాజిట్ క్లోజ్') : tr('PREMATURE FORECLOSURE (-2.0% FEE)','ముందస్తు క్లోజ్ / ఫోర్‌క్లోజర్ (-2.0% ఛార్జీ)')}</span>
+    <h3 style="margin:8px 0 4px">${esc(dep.certNo || dep.id)} · ${esc(String(dep.type || dep.kind || 'fd').toUpperCase())}</h3>
+    <p class="mute" style="font-size:12px;margin-bottom:10px">${met.isMatured
+      ? tr('Full tenure completed. Zero foreclosure charge applies.', 'పూర్తి కాలపరిమితి పూర్తయింది. ఫోర్‌క్లోజర్ ఛార్జీ లేదు.')
+      : tr(`This deposit matures on ${met.maturityDate}. Foreclosing early applies a strict ${met.penaltyPct}% charge on principal and reduced early-exit interest.`, `ఈ డిపాజిట్ ${met.maturityDate} న మెచ్యూర్ అవుతుంది. ముందే క్లోజ్ చేస్తే అసలుపై ${met.penaltyPct}% ఛార్జీ వర్తిస్తుంది.`)}</p>
+    <div style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:13px;line-height:1.7">
+      <div style="display:flex;justify-content:space-between"><span>${tr('Verified Deposited Principal','ధృవీకరించబడిన అసలు')}:</span><b>${inr(met.totalDeposited)}</b></div>
+      <div style="display:flex;justify-content:space-between"><span>${tr('Tenure Elapsed','గడిచిన కాలం')}:</span><b>${met.elapsedDays} / ${met.tenureDays} ${tr('days','రోజులు')}</b></div>
+      <div style="display:flex;justify-content:space-between"><span>${met.isMatured ? tr('Matured Interest','మెచ్యూరిటీ వడ్డీ') : tr('Reduced Foreclosure Interest','తగ్గిన ముందస్తు వడ్డీ')}:</span><b style="color:var(--ok)">+${inr(Math.max(0, (met.payoutIfClosedToday + met.penaltyRs) - met.totalDeposited))}</b></div>
+      <div style="display:flex;justify-content:space-between"><span>${tr('Foreclosure Penalty Charge','ముందస్తు క్లోజ్ ఛార్జీ')} (${met.penaltyPct}%):</span><b style="color:${met.penaltyRs > 0 ? 'var(--bad)' : 'var(--ok)'}">-${inr(met.penaltyRs)}</b></div>
+      <div style="display:flex;justify-content:space-between;border-top:1px dashed var(--line-strong);margin-top:6px;padding-top:6px;font-size:15px"><b>${tr('Net Final Settlement Payout','నికర తుది చెల్లింపు మొత్తం')}:</b><b style="color:var(--brass)">${inr(met.payoutIfClosedToday)}</b></div>
+    </div>
+    <div style="background:rgba(229,9,20,0.08);border:1px solid rgba(229,9,20,0.35);border-radius:8px;padding:10px 12px;margin-top:10px;font-size:11.5px;line-height:1.5">
+      <b>${tr('Foreclosure & Settlement Terms','ఫోర్‌క్లోజర్ నిబంధనలు')}:</b>
+      <ul style="margin:4px 0 0;padding-left:16px">
+        <li>${tr('Closure is irreversible once submitted; the certificate stops earning interest immediately.','క్లోజ్ చేశాక వడ్డీ నిలిపివేయబడుతుంది మరియు మార్చలేము.')}</li>
+        <li>${tr('Premature closure before maturity deducts 2.0% of principal + applies reduced early rate.','మెచ్యూరిటీ ముందు క్లోజ్ చేస్తే 2.0% ఛార్జీ కట్ అవుతుంది.')}</li>
+        <li>${tr('Final settlement payout is credited to your registered bank / UPI by Admin.','తుది మొత్తం అడ్మిన్ ద్వారా మీ ఖాతాకు పంపబడుతుంది.')}</li>
+      </ul>
+      <label style="display:flex;align-items:flex-start;gap:8px;margin-top:8px;cursor:pointer;font-weight:700">
+        <input type="checkbox" id="fc_agree_chk" style="width:auto;margin-top:3px">
+        <span>${tr(`I confirm & accept closure of ${dep.certNo || dep.id} with net payout ${inr(met.payoutIfClosedToday)} (${met.penaltyPct}% charge: ${inr(met.penaltyRs)}) *`, `నిబంధనలు & నికర మొత్తం ${inr(met.payoutIfClosedToday)} కు అంగీకరిస్తున్నాను *`)}</span>
+      </label>
+    </div>
+    <div class="err" id="fc_err"></div>
+    <div class="row" style="margin-top:12px">
+      <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button type="button" id="fc_confirm_btn" class="bad grow" onclick="executeCloseDeposit('${esc(dep.id)}')">${met.isMatured ? tr('Confirm Matured Closure ✓','మెచ్యూర్ క్లోజ్ నిర్ధారించు ✓') : tr('Confirm Premature Foreclosure ✓','ముందస్తు క్లోజ్ నిర్ధారించు ✓')}</button>
+    </div>
+  `);
+}
+async function executeCloseDeposit(depId) {
+  const dep = (S.deposits || []).find(x => x && x.id === depId);
+  if (!dep) return;
+  const errEl = $('#fc_err');
+  if (errEl) errEl.textContent = '';
+  if (!Boolean($('#fc_agree_chk')?.checked)) {
+    if (errEl) errEl.textContent = tr('Please tick the Foreclosure Terms acceptance checkbox first.', 'దయచేసి ఫోర్‌క్లోజర్ నిబంధనల బాక్స్ ఎంచుకోండి.');
+    return;
+  }
+  const btn = $('#fc_confirm_btn'); if (btn) btn.disabled = true;
+  const met = computeDepositMetricsClient(dep);
   if (typeof fetch === 'function') {
     const res = await safeFetch('/api/db', {
       method: 'POST', credentials: 'same-origin',
       headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(Object.assign({ action: 'close_deposit', depositId: depId }, getApiAuthPayload()))
+      body: JSON.stringify(Object.assign({ action: 'close_deposit', depositId: depId, foreclosureAccepted: true }, getApiAuthPayload()))
     });
     const out = res ? await res.json().catch(() => null) : null;
-    if (!res || !res.ok || !out || !out.ok) return toast((out && out.error) || tr('Could not close deposit', 'క్లోజ్ విఫలమైంది'));
+    if (!res || !res.ok || !out || !out.ok) {
+      if (errEl) errEl.textContent = (out && out.error) || tr('Could not close deposit', 'క్లోజ్ విఫలమైంది');
+      if (btn) btn.disabled = false;
+      return;
+    }
     if (out.deposit) Object.assign(dep, out.deposit);
     if (out._rev) S._rev = Number(out._rev);
   } else {
@@ -10233,8 +10319,12 @@ async function closeDepositClient(depId) {
     dep.penaltyCharged = met.penaltyRs;
     dep.finalPayout = met.payoutIfClosedToday;
   }
+  closeM();
   toast(tr(`Deposit closed · Net payout ${inr(dep.finalPayout || dep.closurePayoutRs || met.payoutIfClosedToday)} ✓`, `డిపాజిట్ క్లోజ్ అయింది ✓`));
   draw();
+}
+function closeDepositClient(depId) {
+  return openCloseDepositM(depId);
 }
 
 function printDepositCertificate(depId) {
@@ -10246,9 +10336,22 @@ function printDepositCertificate(depId) {
   const v = m ? vil(m.vid) : null;
   const verifyUrl = (typeof location !== 'undefined' ? (location.origin + location.pathname) : 'https://gangaya-money-lending.vercel.app/') + '#vc-' + encodeURIComponent(dep.certNo || dep.id);
   const qrHtml = buildQrSvg(verifyUrl, 96);
-  const isVerifiedDep = ['active', 'matured', 'closed_matured', 'closed_early'].includes(dep.status);
+  const isVerifiedDep = ['active', 'matured', 'closed_matured', 'closed_early'].includes(dep.status) && dep.certIssued !== false;
+  if (!isVerifiedDep) {
+    return openM(`
+      <span class="chip warn">${tr('CERTIFICATE NOT YET ISSUED','సర్టిఫికెట్ ఇంకా జారీ కాలేదు')}</span>
+      <h3 style="margin:8px 0 4px">${esc(dep.certNo || dep.id)} · ${tr('Admin Payment Confirmation Required','అడ్మిన్ చెల్లింపు నిర్ధారణ అవసరం')}</h3>
+      <p class="mute" style="font-size:13px;line-height:1.6">${dep.status === 'pending_proof'
+        ? tr('Step 1 (Terms Confirmed) is done. Complete Step 2 (pay via Official UPI QR & upload your 12-digit UTR screenshot) so Admin can verify & issue your Official Certificate PDF.', 'దశ 1 పూర్తయింది. UPI QR ద్వారా చెల్లించి UTR & స్క్రీన్‌షాట్ పంపండి. అడ్మిన్ ధృవీకరించిన తర్వాత సర్టిఫికెట్ జారీ అవుతుంది.')
+        : tr('Your payment proof is awaiting Admin verification. Once Admin confirms your payment receipt, your Official QR Certificate PDF is issued automatically.', 'మీ చెల్లింపు రుజువు అడ్మిన్ పరిశీలనలో ఉంది. అడ్మిన్ ధృవీకరించిన వెంటనే అధికారిక సర్టిఫికెట్ PDF జారీ అవుతుంది.')}</p>
+      <div class="row" style="margin-top:14px">
+        ${dep.status === 'pending_proof' && U.role === 'c' ? `<button type="button" class="gold grow" onclick="closeM();openDepositProofM('${esc(dep.id)}')">${tr('Pay via UPI QR & Submit Proof →','UPI చెల్లింపు & రుజువు పంపు →')}</button>` : ''}
+        <button type="button" class="ghost grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
+      </div>
+    `);
+  }
   const kindTitle = (dep.type || dep.kind) === 'rd' ? 'RECURRING DEPOSIT (RD) CERTIFICATE' : 'FIXED DEPOSIT (FD) CERTIFICATE';
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(dep.certNo || dep.id)} - ${kindTitle}</title><style>body{font-family:Georgia,serif;background:#fff;color:#111;margin:0;padding:24px} .cert{max-width:740px;margin:0 auto;border:6px double #B8860B;padding:28px;background:#FFFCF5;position:relative} .hdr{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #B8860B;padding-bottom:14px;margin-bottom:18px} h1{margin:4px 0;font-size:24px;color:#8B0000;letter-spacing:1px} .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0;font-size:14px} .box{background:#fff;border:1px solid #D8C79B;padding:10px 12px;border-radius:4px} .sig{display:flex;justify-content:space-between;align-items:flex-end;margin-top:34px;font-size:13px} @media print{body{padding:0}.no-p{display:none}}</style></head><body><div class="cert"><div class="hdr"><div><div style="font-size:11px;font-weight:bold;letter-spacing:1.5px;color:#666">${esc(firm.toUpperCase())} · EST. 1992 · ANDHRA PRADESH</div><h1>${kindTitle}</h1><div style="font-size:12px;color:#555">Certificate No: <b>${esc(dep.certNo || dep.id)}</b> · Issued: ${esc(met.startDate)}</div>${!isVerifiedDep ? '<div style="margin-top:6px;display:inline-block;padding:3px 8px;background:#FEF2F2;border:1px solid #B91C1C;color:#B91C1C;font-size:11px;font-weight:bold">PROVISIONAL · PENDING PAYMENT & ADMIN VERIFICATION</div>' : ''}</div><div style="text-align:center">${qrHtml}<div style="font-size:9px;margin-top:2px">Scan to Verify</div></div></div><p style="font-size:15px;line-height:1.6">This certifies that <b>${esc(m ? m.name : dep.mid)}</b> (Mobile: <b>${esc(m ? m.phone : '-')}</b>, Village: <b>${esc(v ? vl(v) : '-')}</b>) holds an official <b>${esc(dep.planCode || dep.planId || '')}</b> deposit account bearing Certificate Number <b>${esc(dep.certNo || dep.id)}</b> with ${esc(firm)}.</p><div class="grid"><div class="box"><b>Deposited / Verified Amount:</b><br><span style="font-size:20px;color:#0A7E2E">${inr(met.totalDeposited)}</span></div><div class="box"><b>Guaranteed Interest Rate:</b><br><span style="font-size:20px;color:#8B0000">${met.ratePct}% p.a.</span> <small>(Outside Banks ~${met.bankRatePct}%)</small></div><div class="box"><b>Fixed Maturity Date:</b><br><b>${esc(met.maturityDate)}</b> (${met.tenureDays} days)</div><div class="box"><b>Projected Maturity Value:</b><br><span style="font-size:20px">${inr(met.maturityValue)}</span> <small>(+${inr(met.bankExtraRs)} over bank)</small></div></div><p style="font-size:12px;color:#444;border-top:1px dashed #ccc;padding-top:10px"><b>Terms &amp; Premature Closure Policy:</b> Deposit earns ${met.ratePct}% p.a. upon completing full fixed tenure through ${esc(met.maturityDate)}. Early withdrawal / premature closure prior to maturity carries a <b>${met.penaltyPct}% premature closure charge</b> and reduced interest payout. Full maturity payout carries 0% closure charge.</p><div class="sig"><div>Account Status: <b>${esc(String(dep.status || 'pending_proof').toUpperCase())}</b></div><div style="text-align:right"><b>Authorised Signatory</b><br>${esc(firm)}</div></div><div class="no-p" style="text-align:center;margin-top:20px"><button onclick="window.print()" style="padding:10px 20px;background:#8B0000;color:#fff;border:none;border-radius:4px;cursor:pointer;font-weight:bold">Print / Save Certificate PDF</button></div></div></body></html>`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(dep.certNo || dep.id)} - ${kindTitle}</title><style>body{font-family:Georgia,serif;background:#fff;color:#111;margin:0;padding:24px} .cert{max-width:740px;margin:0 auto;border:6px double #B8860B;padding:28px;background:#FFFCF5;position:relative} .hdr{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #B8860B;padding-bottom:14px;margin-bottom:18px} h1{margin:4px 0;font-size:24px;color:#8B0000;letter-spacing:1px} .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0;font-size:14px} .box{background:#fff;border:1px solid #D8C79B;padding:10px 12px;border-radius:4px} .sig{display:flex;justify-content:space-between;align-items:flex-end;margin-top:34px;font-size:13px} @media print{body{padding:0}.no-p{display:none}}</style></head><body><div class="cert"><div class="hdr"><div><div style="font-size:11px;font-weight:bold;letter-spacing:1.5px;color:#666">${esc(firm.toUpperCase())} · EST. 1992 · ANDHRA PRADESH</div><h1>${kindTitle}</h1><div style="font-size:12px;color:#555">Certificate No: <b>${esc(dep.certNo || dep.id)}</b> · Issued: ${esc(met.startDate)}</div></div><div style="text-align:center">${qrHtml}<div style="font-size:9px;margin-top:2px">Scan to Verify</div></div></div><p style="font-size:15px;line-height:1.6">This certifies that <b>${esc(m ? m.name : dep.mid)}</b> (Mobile: <b>${esc(m ? m.phone : '-')}</b>, Village: <b>${esc(v ? vl(v) : '-')}</b>) holds an official <b>${esc(dep.planCode || dep.planId || '')}</b> deposit account bearing Certificate Number <b>${esc(dep.certNo || dep.id)}</b> with ${esc(firm)}.</p><div class="grid"><div class="box"><b>Deposited / Verified Amount:</b><br><span style="font-size:20px;color:#0A7E2E">${inr(met.totalDeposited)}</span></div><div class="box"><b>Guaranteed Interest Rate:</b><br><span style="font-size:20px;color:#8B0000">${met.ratePct}% p.a.</span> <small>(Outside Banks ~${met.bankRatePct}%)</small></div><div class="box"><b>Fixed Maturity Date:</b><br><b>${esc(met.maturityDate)}</b> (${met.tenureDays} days)</div><div class="box"><b>Projected Maturity Value:</b><br><span style="font-size:20px">${inr(met.maturityValue)}</span> <small>(+${inr(met.bankExtraRs)} over bank)</small></div></div><p style="font-size:12px;color:#444;border-top:1px dashed #ccc;padding-top:10px"><b>Terms &amp; Premature Closure Policy:</b> Deposit earns ${met.ratePct}% p.a. upon completing full fixed tenure through ${esc(met.maturityDate)}. Early withdrawal / premature closure prior to maturity carries a <b>${met.penaltyPct}% premature closure charge</b> and reduced interest payout. Full maturity payout carries 0% closure charge.</p><div class="sig"><div>Account Status: <b>${esc(String(dep.status || 'active').toUpperCase())}</b></div><div style="text-align:right"><b>Authorised Signatory</b><br>${esc(firm)}</div></div><div class="no-p" style="text-align:center;margin-top:20px"><button onclick="window.print()" style="padding:10px 20px;background:#8B0000;color:#fff;border:none;border-radius:4px;cursor:pointer;font-weight:bold">Print / Save Certificate PDF</button></div></div></body></html>`;
   if (typeof window !== 'undefined' && typeof window.open === 'function') {
     const w = window.open('', '_blank', 'width=820,height=720');
     if (w) { w.document.open(); w.document.write(html); w.document.close(); setTimeout(() => { try { w.print(); } catch (e) {} }, 250); return; }
@@ -10567,14 +10670,15 @@ function vBg() {
           const m = mem(dep.mid);
           const met = computeDepositMetricsClient(dep);
           const isClosed = ['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes(dep.status);
+          const isCertReady = ['active', 'matured', 'closed_matured', 'closed_early'].includes(dep.status) && dep.certIssued !== false;
           return `<div class="item" style="flex-wrap:wrap;gap:8px">
             <div>
               <b>${esc(m ? nm(m) : dep.mid)}</b> · <code>${esc(dep.certNo || dep.id)}</code> <span class="chip ${isClosed ? '' : dep.status === 'active' ? 'ok' : 'warn'}" style="font-size:10px">${esc((dep.status || 'pending_proof').toUpperCase())}</span>
               <div class="mute" style="font-size:12px">${esc(String(dep.type || dep.kind || 'fd').toUpperCase())} (${esc(dep.planCode || dep.planId || '')}) · <b>${met.ratePct}% p.a.</b> (Bank ${met.bankRatePct}%) · ${tr('Deposited','జమ')}: <b>${inr(met.totalDeposited)}</b> · ${tr('Maturity','మెచ్యూరిటీ')}: <b>${inr(met.maturityValue)}</b> on ${esc(met.maturityDate)}</div>
             </div>
             <div class="row">
-              <button class="ghost" onclick="printDepositCertificate('${esc(dep.id)}')">${tr('Certificate PDF','సర్టిఫికెట్ PDF')}</button>
-              ${!isClosed && met.totalDeposited > 0 ? `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${met.isMatured ? tr('Close Matured','మెచ్యూర్ క్లోజ్') : tr('Close (-2% Fee)','ముందస్తు క్లోజ్')}</button>` : ''}
+              <button class="ghost" onclick="printDepositCertificate('${esc(dep.id)}')">${isCertReady ? tr('Certificate PDF','సర్టిఫికెట్ PDF') : tr('Cert Locked (Verify First)','ధృవీకరణ తర్వాత PDF')}</button>
+              ${!isClosed && met.totalDeposited > 0 ? `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${met.isMatured ? tr('Close Matured','మెచ్యూర్ క్లోజ్') : tr('Foreclose (-2% Fee)','ముందస్తు క్లోజ్')}</button>` : ''}
             </div>
           </div>`;
         }).join('') : `<p class="mute" style="font-size:12.5px">${tr('No customer FD or RD deposits opened yet.','ఇంకా కస్టమర్ FD లేదా RD డిపాజిట్లు లేవు.')}</p>`}
@@ -12028,6 +12132,8 @@ function client(){
         ${myDeps.length ? myDeps.map(dep => {
           const mt = computeDepositMetricsClient(dep);
           const isClosed = ['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes(dep.status);
+          const isCertReady = ['active', 'matured', 'closed_matured', 'closed_early'].includes(dep.status) && dep.certIssued !== false;
+          const proofStepDone = dep.status === 'pending_verify' || isCertReady;
           return `<div class="item" style="flex-wrap:wrap;gap:12px;padding:12px 14px;border-radius:8px;border:1px solid ${isClosed?'var(--line)':'var(--ok-border)'};margin-bottom:10px">
             <div style="flex:1;min-width:240px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -12036,14 +12142,19 @@ function client(){
                 <span class="chip ${isClosed?'':'ok'}">${mt.ratePct}% p.a. (Bank ${mt.bankRatePct}%)</span>
                 <span class="chip ${isClosed?'bad-t':dep.status==='active'?'ok':'warn'}">${esc(String(dep.status || 'pending_proof').replace('_',' ').toUpperCase())}</span>
               </div>
+              <div class="mute" style="font-size:11px;margin-top:5px">
+                <span style="color:var(--ok)">1. ${tr('Terms Agreed ✓','నిబంధనలు ✓')}</span> →
+                <span style="color:${proofStepDone?'var(--ok)':'var(--warn)'}">2. ${proofStepDone ? tr('Payment Proof Sent ✓','చెల్లింపు రుజువు ✓') : tr('Pay via QR & Proof','QR చెల్లింపు పెండింగ్')}</span> →
+                <span style="color:${isCertReady?'var(--ok)':'var(--mute)'}">3. ${isCertReady ? tr('Verified & Certificate Issued ✓','ధృవీకరించబడింది · సర్టిఫికెట్ జారీ ✓') : tr('Admin Verify -> Cert Locked','అడ్మిన్ ధృవీకరణ తర్వాత సర్టిఫికెట్')}</span>
+              </div>
               <div style="margin-top:6px;font-size:13px">${tr('Deposited','జమ')}: <b>${inr(mt.totalDeposited)}</b> · ${tr('Maturity','మెచ్యూరిటీ')}: <b style="color:var(--brass)">${inr(mt.maturityValue)}</b> on <b>${esc(mt.maturityDate)}</b> (<span style="color:var(--ok)">+${inr(mt.bankExtraRs)} vs Bank</span>)</div>
               <div class="bar" style="margin:8px 0 4px"><i style="width:${mt.progressPct}%"></i></div>
-              <div class="mute" style="font-size:11.5px">${mt.elapsedDays}/${mt.tenureDays} ${tr('days elapsed','రోజులు గడిచాయి')} · ${mt.isMatured?tr('Matured (0% Closure Penalty) ✓','మెచ్యూరిటీ పూర్తయింది ✓'):`${tr('Early Close Fee before maturity','ముందస్తు క్లోజ్ ఛార్జీ')}: ${mt.penaltyPct}% (${inr(mt.penaltyRs)})`}</div>
+              <div class="mute" style="font-size:11.5px">${mt.elapsedDays}/${mt.tenureDays} ${tr('days elapsed','రోజులు గడిచాయి')} · ${mt.isMatured?tr('Matured (0% Closure Penalty) ✓','మెచ్యూరిటీ పూర్తయింది ✓'):`${tr('Early Foreclosure Fee before maturity','ముందస్తు క్లోజ్ ఛార్జీ')}: ${mt.penaltyPct}% (${inr(mt.penaltyRs)})`}</div>
             </div>
             <div class="row" style="gap:6px;flex-wrap:wrap">
-              ${!isClosed ? `<button class="gold" onclick="openDepositProofM('${esc(dep.id)}')">${tr('Submit Proof','రుజువు అప్‌లోడ్')}</button>` : ''}
-              <button class="ghost" onclick="printDepositCertificate('${esc(dep.id)}')">${tr('Certificate PDF','సర్టిఫికెట్ PDF')}</button>
-              ${!isClosed && mt.totalDeposited > 0 ? `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${mt.isMatured?tr('Close Matured','మెచ్యూర్ క్లోజ్'):tr('Premature Close (-2%)','ముందస్తు క్లోజ్')}</button>` : ''}
+              ${(!isClosed && (!(dep.type === 'fd' && isCertReady))) ? `<button class="gold" onclick="openDepositProofM('${esc(dep.id)}')">${tr('Pay & Upload Proof','చెల్లింపు రుజువు')}</button>` : ''}
+              <button class="ghost" style="${isCertReady ? '' : 'opacity:0.65'}" onclick="printDepositCertificate('${esc(dep.id)}')">${isCertReady ? tr('Certificate PDF','సర్టిఫికెట్ PDF') : tr('Cert After Verify','ధృవీకరణ తర్వాత PDF')}</button>
+              ${!isClosed && mt.totalDeposited > 0 ? `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${mt.isMatured?tr('Close Matured','మెచ్యూర్ క్లోజ్'):tr('Foreclose (-2%)','ముందస్తు క్లోజ్')}</button>` : ''}
             </div>
           </div>`;
         }).join('') : emptyStateHtml({
@@ -13285,11 +13396,11 @@ const _uiExports = {
   clearKycSigPad, closeAdminNoticeAdmin, closeFieldRequestAdmin, closeM, confirmBlockDevice, confirmGatewayOrderAdmin, confirmRequestSignDocs, consumeEmailPortalToken, copyRem, copyTextSafe,
   debounceInput, deleteAnnouncement, deleteCustomField, deleteSavedPNote, disb, dismissOfflineMode, dlP,
   downloadBackup, downloadQrCard, draw, duplicateSavedPNote, editLoanM, editMM,
-  enablePhoneNotifications, exportPassbookCSV, exportPortfolioCSV, fillNoticerySample, finishIntro, focusLoginPhone,
+  enablePhoneNotifications, executeCloseDeposit, exportPassbookCSV, exportPortfolioCSV, fillNoticerySample, finishIntro, focusLoginPhone,
   go, goHomeClean, hardRefreshApp, histM, isStaff, jumpToNextDueEp, kycM, kycM_client, kycR,
   kycReuploadPrompt, lng, loadAiAssistantModule, loadSavedPNote, lodge, manageAdminIp, manualBlockSubmit,
   markAdminNotifsSeen, markNotifsRead, markPhoneAppInstalled, markSupportSeen, mem, onVListScroll, openAboutModal, openAgreementM,
-  openAmortModal, openApplicationForm, openBlockDeviceM, openChangePassM, openClientCalculatorM, openClientHelpdesk, openClientNotices,
+  openAmortModal, openApplicationForm, openBlockDeviceM, openChangePassM, openClientCalculatorM, openClientHelpdesk, openClientNotices, openCloseDepositM,
   openCookieModal, openCustomFieldsManager, openCustomNoticeryForm, openDepositM, openDepositProofM, openFairModal, openFeatureSpotlight,
   openForgotPassModal, openGatewayM, openGuarantorM, openOnSiteQrCollectM, openPNoteForMember, openPassbookM, openPhoneInstallM, openPrivacyModal,
   openQuickJumpM, openRequiredFieldsPrompt, openRestructureM, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, previewUrgencyImgFile,

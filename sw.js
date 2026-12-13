@@ -1,12 +1,12 @@
-const CACHE_NAME = 'gangaya-finance-pwa-v41';
+const CACHE_NAME = 'gangaya-finance-pwa-v42';
 const APP_SHELL = [
   '/',
   '/index.html',
-  '/assets/theme-boot.js?v=41',
-  '/assets/qrcode.min.js?v=41',
-  '/assets/rum.js?v=41',
-  '/assets/ai-assistant.js?v=41',
-  '/assets/pn-studio.js?v=41',
+  '/assets/theme-boot.js?v=42',
+  '/assets/qrcode.min.js?v=42',
+  '/assets/rum.js?v=42',
+  '/assets/ai-assistant.js?v=42',
+  '/assets/pn-studio.js?v=42',
   '/assets/fonts/plus-jakarta-sans.woff2',
   '/assets/fonts/bebas-neue-400.woff2',
   '/assets/app.css?v=41',

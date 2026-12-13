@@ -693,7 +693,14 @@ vm.runInContext(`
   var __cm = S.members.find(x => x && x.phone === '9494201305') || S.members[0];
   U = { role: 'a', owner: true, phone: '9000000000' };
   S.rcpts.push({ id: 'DEMO-RCPT-LEAK', mid: 'demo_9000000001', amt: 777, mode: 'cash', d: '2026-12-10', isDemo: true });
-  S.deposits = [{ id: 'dep_v1', certNo: 'GFFD112233', mid: __cm.id, type: 'fd', planCode: 'FD-12M', principal: 10000, totalDeposited: 10000, ratePa: 11.5, bankCompareRatePa: 7.0, tenureDays: 365, startDate: '2026-12-01', maturityDate: '2027-12-01', expectedMaturityAmt: 11200, earlyClosePenaltyPct: 2.0, status: 'active' }];
+  S.pnotes = [
+    { id: 'pn_nonempty_1', status: 'pending_review', bName: 'Test Signer', amt: 10000, ts: Date.now() },
+    { id: 'pn_agr_1', mid: __cm.id, docType: 'agreement', syncToMember: true, status: 'approved', ts: Date.now() }
+  ];
+  S.deposits = [
+    { id: 'dep_v1', certNo: 'GFFD112233', mid: __cm.id, type: 'fd', planCode: 'FD-12M', principal: 10000, totalDeposited: 10000, ratePa: 8.25, bankCompareRatePa: 7.0, tenureDays: 365, startDate: '2026-12-01', maturityDate: '2027-12-01', expectedMaturityAmt: 10825, earlyClosePenaltyPct: 2.0, certIssued: true, termsAccepted: true, status: 'active' },
+    { id: 'dep_pend', certNo: 'GFFD990011', mid: __cm.id, type: 'fd', planCode: 'FD-6M', principal: 5000, totalDeposited: 0, ratePa: 7.5, bankCompareRatePa: 6.5, tenureDays: 180, startDate: '2026-12-01', maturityDate: '2027-05-30', expectedMaturityAmt: 5185, earlyClosePenaltyPct: 2.0, certIssued: false, termsAccepted: true, status: 'pending_proof' }
+  ];
   S.depositProofs = [{ id: 'dpf_v1', depositId: 'dep_v1', certNo: 'GFFD112233', mid: __cm.id, type: 'fd', amt: 10000, utr: '123456789012', status: 'pending', d: '2026-12-10' }];
   S.restructureReqs = [{ id: 'rst_v1', mid: __cm.id, restructureType: 'tenure_extension', extraWeeks: 6, reason: 'Medical hardship', status: 'pending', d: '2026-12-10' }];
   S.kycHistory = { [__cm.id]: [{ version: 1, status: 'verified', aadhaar: '4327', d: '2026-12-10' }] };
@@ -724,6 +731,12 @@ vm.runInContext(`
   window.cTab = 'passbook'; clPbHtml = client();
   window.cTab = 'deposits'; clDepHtml = client();
   window.cTab = 'agreement'; clAgrHtml = client();
+  printDepositCertificate('dep_pend');
+  depPendModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');
+  openDepositM(__cm.id, 'fd');
+  depOpenModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');
+  openCloseDepositM('dep_v1');
+  depForecloseModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');
 `, context);
 assert.ok(context.clLoanHtml.includes('Application Status Tracker'), 'Client My Khata must render App Status Tracker (#1)');
 assert.ok(context.clLoanHtml.includes('openClientCalculatorM'), 'Client My Khata must render Tier Calculator (#5/#19)');
@@ -732,6 +745,9 @@ assert.ok(context.clLoanHtml.includes('openRestructureM'), 'Client My Khata must
 assert.ok(context.clPbHtml.includes('<svg viewBox=') && context.clPbHtml.includes('Repayment trend chart'), 'Client Passbook must render Partial Payment History SVG Chart (#3)');
 assert.ok(context.clDepHtml.includes('GFFD112233') && context.clDepHtml.includes('openDepositM') && context.clDepHtml.includes('openDepositProofM') && context.clDepHtml.includes('closeDepositClient'), 'Client FD & RD Savings tab must render deposits, direct proof upload, certificate print & closure (#12)');
 assert.ok(context.clAgrHtml.includes('KYC Document Version Control History') && context.clAgrHtml.includes('Version v1'), 'Client Agreement & KYC tab must render Document Version History (#8)');
+assert.ok(lastModalEl.innerHTML.includes('Foreclosure') || context.depForecloseModalHtml.includes('fc_agree_chk'), 'Foreclosure modal must show settlement details & mandatory fc_agree_chk');
+assert.ok(context.depPendModalHtml.includes('CERTIFICATE NOT YET ISSUED'), 'Unverified pending_proof deposit must NOT issue Certificate PDF before payment & Admin verification');
+assert.ok(context.depOpenModalHtml.includes('dp_terms_chk') && context.depOpenModalHtml.includes('FORECLOSURE POLICY'), 'Open FD modal must show full Terms & Foreclosure Policy + dp_terms_chk upfront');
 assert.ok(context.faHtml.includes('FD/RD Desk & Restructures'), 'Admin main dashboard highlights must show FD/RD Desk & Restructures card');
 vm.runInContext(`U = { role: null, phone: null }; homeHtml = login(); openFeatureSpotlight(1);`, context);
 assert.ok(context.homeHtml.includes('id="savings-rail"') && context.homeHtml.includes('FD-12M') && context.homeHtml.includes('8.25%') && context.homeHtml.includes('DYNAMIC LOYALTY TIER DISCOUNTS') && context.homeHtml.includes('2% Early Close Fee'), 'Public Home Page must showcase FD/RD Plans (+1%-1.5% over banks), Dynamic Loyalty Tiers, and Early Closure terms');

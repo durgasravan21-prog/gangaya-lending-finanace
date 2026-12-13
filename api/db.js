@@ -279,7 +279,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v41',
+      appVer: 'v42',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -322,7 +322,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v41', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v42', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -363,7 +363,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v41',
+      appVer: 'v42',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -495,7 +495,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v41',
+    appVer: 'v42',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -964,6 +964,7 @@ module.exports = async (req, res) => {
       return res.status(200).json({
         ok: true,
         verified: isVerifiedCert,
+        certIssued: isVerifiedCert && dep.certIssued !== false,
         certNo: dep.certNo,
         type: dep.type,
         planCode: dep.planCode,
@@ -2803,6 +2804,9 @@ module.exports = async (req, res) => {
           }
 
           if (body.action === 'create_deposit') {
+            if (body.termsAccepted !== true) {
+              return res.status(400).json({ ok: false, error: 'Please read and confirm Deposit Terms & Premature Foreclosure Policy before opening FD/RD.' });
+            }
             const type = body.type === 'rd' ? 'rd' : 'fd';
             const plan = getDepositPlan(body.planCode, type);
             const amt = Math.round(Number(body.amount || 0));
@@ -2813,8 +2817,10 @@ module.exports = async (req, res) => {
             const nominee = String(body.nominee || '').trim().slice(0, 80);
             const utr = String(body.utr || '').trim();
             const imgClean = body.img ? sanitizeImageData(body.img) : '';
+            if (utr && !/^\d{12}$/.test(utr)) return res.status(400).json({ ok: false, error: 'UTR must be exactly 12 digits' });
+            if (utr && !imgClean) return res.status(400).json({ ok: false, error: 'Payment screenshot is required whenever submitting a 12-digit UTR' });
+            if (!utr && imgClean) return res.status(400).json({ ok: false, error: '12-digit UTR number is required with payment screenshot' });
             if (utr) {
-              if (!/^\d{12}$/.test(utr)) return res.status(400).json({ ok: false, error: 'UTR must be exactly 12 digits' });
               const dupUtr = (cloudDb.txns || []).some((t) => t && String(t.utr || '') === utr)
                 || (cloudDb.proofs || []).some((p) => p && p.status !== 'rejected' && String(p.utr || '') === utr)
                 || (cloudDb.depositProofs || []).some((dp) => dp && dp.status !== 'rejected' && String(dp.utr || '') === utr);
@@ -2850,6 +2856,10 @@ module.exports = async (req, res) => {
               totalDeposited: 0,
               paidInstallments: 0,
               earlyClosePenaltyPct: plan.earlyClosePenaltyPct,
+              termsAccepted: true,
+              termsAcceptedAt: Date.now(),
+              certIssued: false,
+              certIssuedAt: 0,
               status: hasProof ? 'pending_verify' : 'pending_proof',
               nominee: nominee || 'Family Nominee',
               ts: Date.now(),
@@ -2930,11 +2940,14 @@ module.exports = async (req, res) => {
           }
 
           if (body.action === 'close_deposit') {
+            if (body.foreclosureAccepted !== true) {
+              return res.status(400).json({ ok: false, error: 'Please review and confirm Deposit Closure & 2% Foreclosure Terms before closing.' });
+            }
             cloudDb.deposits = Array.isArray(cloudDb.deposits) ? cloudDb.deposits : [];
             const dep = cloudDb.deposits.find((d) => d && d.id === String(body.depositId || '') && d.mid === custMember.id);
             if (!dep) return res.status(404).json({ ok: false, error: 'Deposit not found' });
             if (dep.status !== 'active' && dep.status !== 'matured') {
-              return res.status(400).json({ ok: false, error: 'Only active or matured deposits can be closed' });
+              return res.status(400).json({ ok: false, error: 'Only Admin-verified active or matured deposits can be closed' });
             }
             const today = istDate();
             const metrics = computeDepositMetrics(dep, today);
@@ -2942,6 +2955,7 @@ module.exports = async (req, res) => {
             dep.closedAt = Date.now();
             dep.closedDate = today;
             dep.closedBy = custMember.name || 'Depositor';
+            dep.foreclosureAcceptedAt = Date.now();
             dep.penaltyCharged = metrics.penaltyRs;
             dep.finalPayout = metrics.netPayoutRs;
             dep.updatedAt = Date.now();
@@ -3148,20 +3162,26 @@ module.exports = async (req, res) => {
                 dep.totalDeposited = Number(dep.totalDeposited || 0) + Number(pf.amt || 0);
                 dep.paidInstallments = Number(dep.paidInstallments || 0) + 1;
               }
+              dep.certIssued = true;
+              dep.certIssuedAt = dep.certIssuedAt || now;
+              dep.verifiedBy = 'Admin';
               dep.updatedAt = now;
               cloudDb.notifs.push({
                 id: crypto.randomBytes(4).toString('hex'),
                 mid: dep.mid,
                 ts: now,
                 read: false,
-                en: `${dep.type.toUpperCase()} #${dep.certNo} (${inr(pf.amt)}) verified & certificate active (${dep.ratePa}% p.a., matures ${dep.maturityDate}).`,
-                te: `${dep.type.toUpperCase()} #${dep.certNo} (${inr(pf.amt)}) ధృవీకరించబడింది & సర్టిఫికెట్ యాక్టివ్ (${dep.ratePa}% p.a.).`
+                en: `${dep.type.toUpperCase()} #${dep.certNo} (${inr(pf.amt)}) payment confirmed by Admin! Official Certificate is now issued (${dep.ratePa}% p.a., matures ${dep.maturityDate}).`,
+                te: `${dep.type.toUpperCase()} #${dep.certNo} (${inr(pf.amt)}) అడ్మిన్ ద్వారా నిర్ధారించబడింది! అధికారిక సర్టిఫికెట్ జారీ చేయబడింది.`
               });
             }
           } else {
             pf.status = 'rejected';
             pf.rejectedAt = now;
-            if (dep.status === 'pending_verify') dep.status = 'pending_proof';
+            if (dep.status === 'pending_verify') {
+              dep.status = 'pending_proof';
+              dep.certIssued = false;
+            }
           }
           pf.updatedAt = now;
           appendAuditLog(cloudDb, { actor: 'Admin', ip: callerIp, action: approve ? 'deposit_proof_verified' : 'deposit_proof_rejected', targetId: dep.certNo, details: `pf=${pf.id} amt=${pf.amt}` });

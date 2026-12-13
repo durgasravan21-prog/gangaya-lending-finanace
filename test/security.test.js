@@ -993,17 +993,27 @@ async function run() {
   const custSessTok = signActionToken({ act: 'cust_session', mid: testCust.id, phone: testCust.phone, secVer: Number(testCust.secVer || 1) }, 30 * 86400 * 1000);
 
   try {
-    // 1) Customer creates FD & submits proof directly
+    // 0) Creating FD without confirming Terms & Foreclosure Policy must fail 400
     res = createMockRes();
     await dbHandler({
       method: 'POST',
       headers: { 'x-cust-token': custSessTok },
       body: { action: 'create_deposit', type: 'fd', planCode: 'FD-12M', amount: 15000, utr: '998877665544', img: samplePngB64, custToken: custSessTok }
     }, res);
-    assert.strictEqual(res.statusCode, 200, 'Customer must be able to create FD and upload proof directly');
+    assert.strictEqual(res.statusCode, 400, 'Deposit creation without termsAccepted:true must fail 400');
+
+    // 1) Customer confirms Terms & submits FD + payment proof
+    res = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-cust-token': custSessTok },
+      body: { action: 'create_deposit', type: 'fd', planCode: 'FD-12M', amount: 15000, utr: '998877665544', img: samplePngB64, termsAccepted: true, custToken: custSessTok }
+    }, res);
+    assert.strictEqual(res.statusCode, 200, 'Customer must be able to create FD and upload proof directly once termsAccepted');
     const createdDep = res.body.deposit;
     assert.ok(createdDep && createdDep.certNo && createdDep.ratePa >= 8.0 && createdDep.ratePa <= 9.0 && createdDep.expectedMaturityAmt > 15000);
     assert.strictEqual(createdDep.totalDeposited, 0, 'Deposit balance must stay Rs.0 BEFORE Admin verification');
+    assert.strictEqual(createdDep.certIssued, false, 'Official Certificate must NOT be issued BEFORE Admin verification');
     assert.strictEqual(createdDep.status, 'pending_verify');
 
     // 2) Public ?verifyCert= endpoint returns verified: false while pending Admin verification
@@ -1012,9 +1022,10 @@ async function run() {
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(res.body.ok, true);
     assert.strictEqual(res.body.verified, false, 'Unverified pending_verify deposit must NOT show verified:true on ?verifyCert');
+    assert.strictEqual(res.body.certIssued, false, 'Unverified deposit must show certIssued:false');
     assert.strictEqual(res.body.certNo, createdDep.certNo);
 
-    // 3) Admin verifies deposit proof -> becomes active and credits totalDeposited
+    // 3) Admin verifies deposit proof -> becomes active, credits totalDeposited, and issues Certificate
     const admTokK = signActionToken({ act: 'staff_session', role: 'a', ip: allowedIpForAdmin }, 180000);
     const postCreateDb = await loadLiveDbForIp({ fresh: true });
     const createdProof = (postCreateDb.depositProofs || []).find((p) => p && p.depositId === createdDep.id);
@@ -1027,14 +1038,23 @@ async function run() {
     }, res);
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(res.body.deposit.status, 'active');
+    assert.strictEqual(res.body.deposit.certIssued, true, 'Official Certificate must become issued AFTER Admin verifies payment');
     assert.strictEqual(res.body.deposit.totalDeposited, 15000);
 
-    // 4) Customer closes FD prematurely -> 2% early closure penalty deducted
+    // 4) Customer closing without confirming Foreclosure Terms must fail 400; closing with acceptance deducts 2% penalty
     res = createMockRes();
     await dbHandler({
       method: 'POST',
       headers: { 'x-cust-token': custSessTok },
       body: { action: 'close_deposit', depositId: createdDep.id, custToken: custSessTok }
+    }, res);
+    assert.strictEqual(res.statusCode, 400, 'Deposit foreclosure without foreclosureAccepted:true must fail 400');
+
+    res = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-cust-token': custSessTok },
+      body: { action: 'close_deposit', depositId: createdDep.id, foreclosureAccepted: true, custToken: custSessTok }
     }, res);
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(res.body.deposit.status, 'closed_early');
