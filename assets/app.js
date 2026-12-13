@@ -2713,7 +2713,7 @@ function draw(){
             }
           }, 5000);
         }
-        commitAppHtml(a, head(tr('Verifying Borrower Session', 'ఖాతా సెషన్ తనిఖీ చేస్తోంది'), `<button class="ghost" onclick="out()">${tr('Sign In Again','మళ్లీ లాగిన్')}</button>`) + `<div class="nf-state-shell"><div class="nf-state-card"><span class="chip">${tr('SECURITY CHECK', 'భద్రతా తనిఖీ')}</span><h2 style="margin-top:12px">${tr('Verifying Active Session...', 'మీ లాగిన్ సెషన్ తనిఖీ చేస్తోంది...')}</h2><p class="mute">${tr('Checking server session cookie for account safety.', 'ఖాతా భద్రత కోసం సర్వర్‌తో తనిఖీ చేస్తోంది.')}</p><div class="row" style="margin-top:14px"><button class="gold" onclick="retryCloudSync(true)">⟳ ${tr('Retry Verification','మళ్లీ తనిఖీ చేయి')}</button><button class="ghost" onclick="out()">${tr('Back to Login','లాగిన్‌కు వెళ్లు')}</button></div></div></div>`);
+        commitAppHtml(a, head(tr('Verifying Borrower Session', 'ఖాతా సెషన్ తనిఖీ చేస్తోంది'), `<button class="ghost" onclick="out()">${tr('Sign In Again','మళ్లీ లాగిన్')}</button>`) + `<div class="nf-state-shell"><div class="nf-state-card"><span class="chip">${tr('SECURITY CHECK', 'భద్రతా తనిఖీ')}</span><h2 style="margin-top:12px">${tr('Verifying Active Session...', 'మీ లాగిన్ సెషన్ తనిఖీ చేస్తోంది...')}</h2><p class="mute">${tr('Checking server session cookie for account safety.', 'ఖాతా భద్రత కోసం సర్వర్‌తో తనిఖీ చేస్తోంది.')}</p><div class="row" style="margin-top:14px"><button class="gold" onclick="retryCloudSync(true)">${tr('Retry Verification','మళ్లీ తనిఖీ చేయి')}</button><button class="ghost" onclick="out()">${tr('Back to Login','లాగిన్‌కు వెళ్లు')}</button></div></div></div>`);
         return;
       }
       const pBlk=getPhoneBlock(U.phone);
@@ -4513,7 +4513,7 @@ async function resendCustomerLoginOtp() {
         if (errEl) errEl.textContent = (out && out.error) || tr('Could not resend OTP', 'OTP మళ్లీ పంపలేకపోయాము');
         if (res && res.status === 429 && out && out.retryAfterSec) {
           cooldownSet = true;
-          startOtpCooldown('#cust_otp_resend_btn', out.retryAfterSec, `⟳ ${tr('Resend OTP','మళ్లీ OTP పంపు')}`);
+          startOtpCooldown('#cust_otp_resend_btn', out.retryAfterSec, tr('Resend OTP','మళ్లీ OTP పంపు'));
         }
       } else if (out.mailCode === 'DEMO_OTP') {
         if (statEl) statEl.innerHTML = `<span class="chip ok" style="margin-right:6px">${tr('DEMO PORTAL OPEN','డెమో పోర్టల్')}</span> ${tr('Fixed inspection OTP remains active for this Demo account (no email sent).','ఈ డెమో ఖాతా కోసం స్థిర OTP యాక్టివ్‌గా ఉంది (ఈమెయిల్ పంపబడదు).')}`;
@@ -4522,7 +4522,7 @@ async function resendCustomerLoginOtp() {
         if (statEl) statEl.innerHTML = `${tr('Fresh 6-digit login OTP sent to','కొత్త 6-అంకెల OTP పంపబడింది')}: <b>${esc(out.maskedEmail || pend.maskedEmail || 'Email')}</b> (${tr('check Inbox or Spam folder','ఇన్‌బాక్స్ లేదా స్పామ్ చూడండి')})`;
         toast(tr('Fresh login OTP emailed ✓', 'కొత్త లాగిన్ OTP పంపబడింది ✓'));
         cooldownSet = true;
-        startOtpCooldown('#cust_otp_resend_btn', Number(out.resendCooldownSec || 60), `⟳ ${tr('Resend OTP','మళ్లీ OTP పంపు')}`);
+        startOtpCooldown('#cust_otp_resend_btn', Number(out.resendCooldownSec || 60), tr('Resend OTP','మళ్లీ OTP పంపు'));
       } else {
         if (statEl) statEl.innerHTML = `<span style="color:var(--bad);font-weight:700">${tr('Email OTP could not be delivered right now.', 'ప్రస్తుతం ఈమెయిల్ OTP పంపలేకపోయాము.')}</span> ${tr('Please try Resend OTP in a moment or contact Admin.', 'దయచేసి కాసేపు ఆగి మళ్లీ ప్రయత్నించండి లేదా అడ్మిన్‌ను సంప్రదించండి.')}`;
         if (errEl) errEl.textContent = tr('OTP email delivery failed. Tap Resend OTP or contact Admin.', 'OTP ఈమెయిల్ విఫలమైంది. దయచేసి అడ్మిన్‌ను సంప్రదించండి.');
@@ -4819,13 +4819,13 @@ async function resendAdmin2faCode() {
         if (errEl) errEl.textContent = (out && out.error) || tr('Could not resend 2FA code', '2FA కోడ్ మళ్లీ పంపలేకపోయాము');
         if (res && res.status === 429 && out && out.retryAfterSec) {
           cooldownSet = true;
-          startOtpCooldown('#otp_2fa_resend_btn', out.retryAfterSec, `⟳ ${tr('Resend Code','మళ్లీ కోడ్ పంపు')}`);
+          startOtpCooldown('#otp_2fa_resend_btn', out.retryAfterSec, tr('Resend Code','మళ్లీ కోడ్ పంపు'));
         }
       } else if (out.emailSent) {
         if (statEl) statEl.innerHTML = `${tr('Fresh 6-digit verification code sent to','కొత్త 6-అంకెల కోడ్ పంపబడింది')}: <b>${esc(out.maskedEmail || pend.maskedEmail || 'Admin Email')}</b>`;
         toast(tr('Fresh 2FA code emailed ✓', 'కొత్త 2FA కోడ్ పంపబడింది ✓'));
         cooldownSet = true;
-        startOtpCooldown('#otp_2fa_resend_btn', Number(out.resendCooldownSec || 60), `⟳ ${tr('Resend Code','మళ్లీ కోడ్ పంపు')}`);
+        startOtpCooldown('#otp_2fa_resend_btn', Number(out.resendCooldownSec || 60), tr('Resend Code','మళ్లీ కోడ్ పంపు'));
       } else {
         if (statEl) statEl.innerHTML = `<span style="color:var(--bad);font-weight:700">${tr('Email delivery issue:', 'ఈమెయిల్ పంపడంలో లోపం:')}</span> ${esc(out.mailError || tr('Unable to email 2FA code right now.', 'ఈమెయిల్ పంపడం విఫలమైంది.'))}`;
         if (errEl) errEl.textContent = out.mailError || tr('Mail provider rejected delivery', 'ఈమెయిల్ ప్రొవైడర్ లోపం');
