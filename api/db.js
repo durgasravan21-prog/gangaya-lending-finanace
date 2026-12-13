@@ -27,7 +27,8 @@ const {
 } = require('../lib/demoAccount');
 const {
   calculateLoanMetricsPaise, computeBorrowerBalancesPaise, isReasonableLedgerDate,
-  calcDynamicLoanOffer, computeLateFeeInfo, computeDepositMetrics, getDepositPlan, addDaysToIsoDate
+  calcDynamicLoanOffer, computeLateFeeInfo, computeDepositMetrics, getDepositPlan, addDaysToIsoDate,
+  parseDepositPayoutDetails
 } = require('../lib/ledgerMath');
 const { captureException } = require('../lib/monitor');
 const portalLinkHandler = require('../lib/portalLinkHandler');
@@ -279,7 +280,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v50',
+      appVer: 'v51',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -322,7 +323,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v50', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v51', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -363,7 +364,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v50',
+      appVer: 'v51',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -495,7 +496,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v50',
+    appVer: 'v51',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -2964,6 +2965,13 @@ module.exports = async (req, res) => {
             }
             const today = istDate();
             const metrics = computeDepositMetrics(dep, today);
+            if (metrics.isLocked15d) {
+              return res.status(400).json({ ok: false, error: `Fixed Deposits are locked for 15 days (${metrics.daysUntilUnlock} day(s) remaining; unlocks on ${metrics.unlockDate}).` });
+            }
+            const payoutChk = parseDepositPayoutDetails(body);
+            if (!payoutChk.ok) {
+              return res.status(400).json({ ok: false, error: payoutChk.error });
+            }
             dep.status = metrics.isPremature ? 'closed_early' : 'closed_matured';
             dep.closedAt = Date.now();
             dep.closedDate = today;
@@ -2971,6 +2979,9 @@ module.exports = async (req, res) => {
             dep.foreclosureAcceptedAt = Date.now();
             dep.penaltyCharged = metrics.penaltyRs;
             dep.finalPayout = metrics.netPayoutRs;
+            dep.payoutDetails = payoutChk.payout;
+            dep.payoutStatus = 'scheduled_24_48h';
+            dep.payoutSla = '24-48 hours';
             dep.updatedAt = Date.now();
             cloudDb.notifs = Array.isArray(cloudDb.notifs) ? cloudDb.notifs : [];
             cloudDb.notifs.push({
@@ -2978,10 +2989,10 @@ module.exports = async (req, res) => {
               mid: custMember.id,
               ts: Date.now(),
               read: false,
-              en: `${dep.type.toUpperCase()} #${dep.certNo} closed (${metrics.isPremature ? `Premature charge deducted: ${inr(metrics.penaltyRs)}` : 'Matured · 0% penalty'}). Net Payout: ${inr(metrics.netPayoutRs)}.`,
-              te: `${dep.type.toUpperCase()} #${dep.certNo} మూసివేయబడింది. నికర చెల్లింపు: ${inr(metrics.netPayoutRs)}.`
+              en: `${dep.type.toUpperCase()} #${dep.certNo} closed (${metrics.isPremature ? `Premature charge deducted: ${inr(metrics.penaltyRs)}` : 'Matured · 0% penalty'}). Net Payout: ${inr(metrics.netPayoutRs)} will be deposited to ${payoutChk.payout.label} within 24-48 hours.`,
+              te: `${dep.type.toUpperCase()} #${dep.certNo} మూసివేయబడింది. నికర మొత్తం ${inr(metrics.netPayoutRs)} 24-48 గంటల్లో ${payoutChk.payout.label} కు జమ చేయబడుతుంది.`
             });
-            appendAuditLog(cloudDb, { actor: custMember.name || custMember.id, ip: callerIp, action: 'deposit_closed', targetId: dep.certNo, details: `premature=${metrics.isPremature} penalty=${metrics.penaltyRs} payout=${metrics.netPayoutRs}` });
+            appendAuditLog(cloudDb, { actor: custMember.name || custMember.id, ip: callerIp, action: 'deposit_closed', targetId: dep.certNo, details: `premature=${metrics.isPremature} penalty=${metrics.penaltyRs} payout=${metrics.netPayoutRs} dest=${payoutChk.payout.label}` });
             const cSaveRes = await saveDb(cloudDb);
             return res.status(200).json({ ok: true, cloud: Boolean(cSaveRes.cloud), _rev: cSaveRes._rev, deposit: dep, metrics });
           }
@@ -3208,6 +3219,13 @@ module.exports = async (req, res) => {
           if (!dep) return res.status(404).json({ ok: false, error: 'Deposit not found' });
           const today = istDate();
           const metrics = computeDepositMetrics(dep, today);
+          if (metrics.isLocked15d && !body.overrideLock15d) {
+            return res.status(400).json({ ok: false, error: `Fixed Deposits are locked for 15 days (${metrics.daysUntilUnlock} day(s) remaining; unlocks on ${metrics.unlockDate}).` });
+          }
+          const payoutChk = (body.payoutMode || body.upiId || body.accNo) ? parseDepositPayoutDetails(body) : { ok: true, payout: dep.payoutDetails || { mode: 'manual', label: 'Registered Bank / UPI' } };
+          if (!payoutChk.ok) {
+            return res.status(400).json({ ok: false, error: payoutChk.error });
+          }
           const chargePenalty = body.waivePenalty ? 0 : metrics.penaltyRs;
           const netPayout = body.waivePenalty ? (metrics.netPayoutRs + metrics.penaltyRs) : metrics.netPayoutRs;
           dep.status = metrics.isPremature ? 'closed_early' : 'closed_matured';
@@ -3216,6 +3234,9 @@ module.exports = async (req, res) => {
           dep.closedBy = 'Admin';
           dep.penaltyCharged = chargePenalty;
           dep.finalPayout = netPayout;
+          dep.payoutDetails = payoutChk.payout;
+          dep.payoutStatus = 'scheduled_24_48h';
+          dep.payoutSla = '24-48 hours';
           dep.updatedAt = Date.now();
           cloudDb.notifs = Array.isArray(cloudDb.notifs) ? cloudDb.notifs : [];
           cloudDb.notifs.push({
@@ -3223,8 +3244,8 @@ module.exports = async (req, res) => {
             mid: dep.mid,
             ts: Date.now(),
             read: false,
-            en: `${dep.type.toUpperCase()} #${dep.certNo} closed by Admin. Net Payout: ${inr(netPayout)}${chargePenalty > 0 ? ` (Early closure penalty deducted: ${inr(chargePenalty)})` : ''}.`,
-            te: `${dep.type.toUpperCase()} #${dep.certNo} క్లోజ్ చేయబడింది. నికర చెల్లింపు: ${inr(netPayout)}.`
+            en: `${dep.type.toUpperCase()} #${dep.certNo} closed by Admin. Net Payout: ${inr(netPayout)} will be deposited to ${payoutChk.payout.label} within 24-48 hours${chargePenalty > 0 ? ` (Early closure penalty deducted: ${inr(chargePenalty)})` : ''}.`,
+            te: `${dep.type.toUpperCase()} #${dep.certNo} క్లోజ్ చేయబడింది. నికర మొత్తం ${inr(netPayout)} 24-48 గంటల్లో జమ చేయబడుతుంది.`
           });
           appendAuditLog(cloudDb, { actor: 'Admin', ip: callerIp, action: 'deposit_closed_admin', targetId: dep.certNo, details: `penalty=${chargePenalty} payout=${netPayout}` });
           const sRes = await saveDb(cloudDb);

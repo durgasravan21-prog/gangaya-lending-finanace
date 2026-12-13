@@ -699,6 +699,7 @@ vm.runInContext(`
   ];
   S.deposits = [
     { id: 'dep_v1', certNo: 'GFFD112233', mid: __cm.id, type: 'fd', planCode: 'FD-12M', principal: 10000, totalDeposited: 10000, ratePa: 8.25, bankCompareRatePa: 7.0, tenureDays: 365, startDate: '2026-12-01', maturityDate: '2027-12-01', expectedMaturityAmt: 10825, earlyClosePenaltyPct: 2.0, certIssued: true, termsAccepted: true, status: 'active' },
+    { id: 'dep_v2_unlocked', certNo: 'GFFD556677', mid: __cm.id, type: 'fd', planCode: 'FD-12M', principal: 10000, totalDeposited: 10000, ratePa: 8.25, bankCompareRatePa: 7.0, tenureDays: 365, startDate: '2026-11-15', maturityDate: '2027-11-15', expectedMaturityAmt: 10825, earlyClosePenaltyPct: 2.0, certIssued: true, termsAccepted: true, status: 'active' },
     { id: 'dep_pend', certNo: 'GFFD990011', mid: __cm.id, type: 'fd', planCode: 'FD-6M', principal: 5000, totalDeposited: 0, ratePa: 7.5, bankCompareRatePa: 6.5, tenureDays: 180, startDate: '2026-12-01', maturityDate: '2027-05-30', expectedMaturityAmt: 5185, earlyClosePenaltyPct: 2.0, certIssued: false, termsAccepted: true, status: 'pending_proof' }
   ];
   S.depositProofs = [{ id: 'dpf_v1', depositId: 'dep_v1', certNo: 'GFFD112233', mid: __cm.id, type: 'fd', amt: 10000, utr: '123456789012', status: 'pending', d: '2026-12-10' }];
@@ -736,7 +737,11 @@ vm.runInContext(`
   openDepositM(__cm.id, 'fd');
   depOpenModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');
   openCloseDepositM('dep_v1');
+  depLock15ModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');
+  openCloseDepositM('dep_v2_unlocked');
   depForecloseModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');
+  showDepositClosedPayoutModal({ id: 'dep_v2_unlocked', certNo: 'GFFD556677', finalPayout: 9820, penaltyCharged: 200, payoutDetails: { mode: 'upi', upiId: 'user@okaxis', label: 'UPI: user@okaxis' } });
+  depClosedDoneModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');
   openDepositProofM('dep_pend');
   depProofUploadModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');
   dpSubmitSrc = String(submitDepositProofClient);
@@ -748,7 +753,9 @@ assert.ok(context.clLoanHtml.includes('openRestructureM'), 'Client My Khata must
 assert.ok(context.clPbHtml.includes('<svg viewBox=') && context.clPbHtml.includes('Repayment trend chart'), 'Client Passbook must render Partial Payment History SVG Chart (#3)');
 assert.ok(context.clDepHtml.includes('GFFD112233') && context.clDepHtml.includes('openDepositM') && context.clDepHtml.includes('openDepositProofM') && context.clDepHtml.includes('closeDepositClient'), 'Client FD & RD Savings tab must render deposits, direct proof upload, certificate print & closure (#12)');
 assert.ok(context.clAgrHtml.includes('KYC Document Version Control History') && context.clAgrHtml.includes('Version v1'), 'Client Agreement & KYC tab must render Document Version History (#8)');
-assert.ok(lastModalEl.innerHTML.includes('Foreclosure') || context.depForecloseModalHtml.includes('fc_agree_chk'), 'Foreclosure modal must show settlement details & mandatory fc_agree_chk');
+assert.ok(context.depLock15ModalHtml.includes('15-DAY FD LOCK-IN ACTIVE') && context.depLock15ModalHtml.includes('Early Closure Locked for 15 Days'), 'FD under 15 days must show mandatory 15-Day Lock-In modal');
+assert.ok(context.depForecloseModalHtml.includes('fc_agree_chk') && context.depForecloseModalHtml.includes('fc_upi') && context.depForecloseModalHtml.includes('fc_bank_acc') && context.depForecloseModalHtml.includes('24–48 hours'), 'Unlocked FD Foreclosure modal must ask UPI/Bank payout details, show 24-48h deposit notice & mandatory fc_agree_chk');
+assert.ok(context.depClosedDoneModalHtml.includes('24–48 hours') && context.depClosedDoneModalHtml.includes('UPI: user@okaxis'), 'Post-closure payout confirmation screen must show 24-48 hours deposit SLA & chosen Bank/UPI destination');
 assert.ok(context.depPendModalHtml.includes('CERTIFICATE NOT YET ISSUED'), 'Unverified pending_proof deposit must NOT issue Certificate PDF before payment & Admin verification');
 assert.ok(context.depOpenModalHtml.includes('dp_terms_chk') && context.depOpenModalHtml.includes('FORECLOSURE POLICY'), 'Open FD modal must show full Terms & Foreclosure Policy + dp_terms_chk upfront');
 assert.ok(context.depProofUploadModalHtml.includes('id="dpf_img_prev"') && context.dpSubmitSrc.includes('_dpProofPromise'), 'FD/RD payment receipt upload must render preview & await async image compression');

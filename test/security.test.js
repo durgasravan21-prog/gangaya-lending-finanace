@@ -1097,7 +1097,24 @@ async function run() {
     }, res);
     assert.strictEqual(res.statusCode, 400, 'Unhandled action must return 400 instead of silently saving');
 
-    // 4) Customer closing without confirming Foreclosure Terms must fail 400; closing with acceptance deducts 2% penalty
+    // 4a) 15-Day FD Lock-In Enforcement: newly-opened FD (< 15 days) CANNOT be closed
+    res = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-cust-token': custSessTok },
+      body: { action: 'close_deposit', depositId: createdDep.id, foreclosureAccepted: true, payoutMode: 'upi', upiId: 'cust99@okaxis', custToken: custSessTok }
+    }, res);
+    assert.strictEqual(res.statusCode, 400, 'FD within first 15 days must be rejected 400');
+    assert.ok(String(res.body.error || '').includes('15 days'), '15-day lock rejection must mention 15 days');
+
+    // Backdate createdDep.startDate by 20 days to test post-lock-in closure & Bank/UPI payout checks
+    const dbUnlock = await loadLiveDbForIp({ fresh: true });
+    const targetDepUnlock = (dbUnlock.deposits || []).find((d) => d && d.id === createdDep.id);
+    assert.ok(targetDepUnlock);
+    targetDepUnlock.startDate = new Date(Date.now() - 20 * 86400000).toISOString().slice(0, 10);
+    await require('../lib/store').saveDb(dbUnlock);
+
+    // 4b) Customer closing without confirming Foreclosure Terms or without Bank/UPI payout fails 400
     res = createMockRes();
     await dbHandler({
       method: 'POST',
@@ -1112,9 +1129,20 @@ async function run() {
       headers: { 'x-cust-token': custSessTok },
       body: { action: 'close_deposit', depositId: createdDep.id, foreclosureAccepted: true, custToken: custSessTok }
     }, res);
+    assert.strictEqual(res.statusCode, 400, 'Deposit closure without valid Bank/UPI payout destination must fail 400');
+
+    // 4c) Closing unlocked FD (>= 15d) with valid UPI payout succeeds, deducts 2% penalty & schedules 24-48h deposit
+    res = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-cust-token': custSessTok },
+      body: { action: 'close_deposit', depositId: createdDep.id, foreclosureAccepted: true, payoutMode: 'upi', upiId: 'cust99@okaxis', holderName: 'Sec FD Tester', custToken: custSessTok }
+    }, res);
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(res.body.deposit.status, 'closed_early');
     assert.strictEqual(res.body.deposit.penaltyCharged, 300, '2% premature penalty on Rs.15,000 FD must equal Rs.300');
+    assert.strictEqual(res.body.deposit.payoutStatus, 'scheduled_24_48h');
+    assert.strictEqual(res.body.deposit.payoutDetails && res.body.deposit.payoutDetails.upiId, 'cust99@okaxis');
 
     // 5) Customer requests Loan Restructuring & Admin approves it
     res = createMockRes();

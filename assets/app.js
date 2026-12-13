@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v50';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v51';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1804,7 +1804,7 @@ function computeDepositMetricsClient(dep) {
     const penaltyRs = isMatured ? 0 : Math.round((totalDeposited * penaltyPct) / 100);
     const earlyInterest = isMatured ? accruedInterest : Math.round(accruedInterest * 0.45);
     const payoutIfClosedToday = Math.max(0, totalDeposited + earlyInterest - penaltyRs);
-    return { kind: 'rd', planCode: pCode, ratePct, bankRatePct, penaltyPct, startDate: startIso, maturityDate, tenureDays, elapsedDays, progressPct, isMatured, weeklyAmt: weekly, totalWeeks, projectedPrincipal, totalDeposited, interest, maturityValue, bankMaturityValue, bankExtraRs: Math.max(0, maturityValue - bankMaturityValue), penaltyRs, earlyInterest, payoutIfClosedToday };
+    return { kind: 'rd', planCode: pCode, ratePct, bankRatePct, penaltyPct, startDate: startIso, maturityDate, tenureDays, elapsedDays, progressPct, isMatured, fdLockDays: 0, isLocked15d: false, daysUntilUnlock: 0, unlockDate: '', weeklyAmt: weekly, totalWeeks, projectedPrincipal, totalDeposited, interest, maturityValue, bankMaturityValue, bankExtraRs: Math.max(0, maturityValue - bankMaturityValue), penaltyRs, earlyInterest, payoutIfClosedToday };
   }
   const principal = Math.max(0, Math.round(Number(dep.principal || dep.amt || 0)));
   const verifiedDeposit = Number(dep.totalDeposited ?? dep.depositedAmt ?? 0);
@@ -1816,7 +1816,11 @@ function computeDepositMetricsClient(dep) {
   const penaltyRs = isMatured ? 0 : Math.round((verifiedDeposit * penaltyPct) / 100);
   const earlyInterest = isMatured ? accruedInterest : Math.round(accruedInterest * 0.45);
   const payoutIfClosedToday = Math.max(0, verifiedDeposit + earlyInterest - penaltyRs);
-  return { kind: 'fd', planCode: pCode, ratePct, bankRatePct, penaltyPct, startDate: startIso, maturityDate, tenureDays, elapsedDays, progressPct, isMatured, principal, projectedPrincipal: principal, totalDeposited: verifiedDeposit, interest, maturityValue, bankMaturityValue, bankExtraRs: Math.max(0, maturityValue - bankMaturityValue), penaltyRs, earlyInterest, payoutIfClosedToday };
+  const fdLockDays = 15;
+  const isLocked15d = elapsedDays < fdLockDays;
+  const daysUntilUnlock = Math.max(0, fdLockDays - elapsedDays);
+  const unlockDate = addDaysIsoClient(startIso, fdLockDays);
+  return { kind: 'fd', planCode: pCode, ratePct, bankRatePct, penaltyPct, startDate: startIso, maturityDate, tenureDays, elapsedDays, progressPct, isMatured, fdLockDays, isLocked15d, daysUntilUnlock, unlockDate, principal, projectedPrincipal: principal, totalDeposited: verifiedDeposit, interest, maturityValue, bankMaturityValue, bankExtraRs: Math.max(0, maturityValue - bankMaturityValue), penaltyRs, earlyInterest, payoutIfClosedToday };
 }
 function renderPaymentTrendChartSvg(m) {
   if (!m) return '';
@@ -2896,7 +2900,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v50')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v51')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -9226,10 +9230,13 @@ function renderAdminDepositDeskHtml(opts){
           <div>
             <b>${esc(m ? nm(m) : dep.mid)}</b> · <code>${esc(dep.certNo || dep.id)}</code> <span class="chip ${isClosed ? '' : dep.status === 'active' ? 'ok' : 'warn'}" style="font-size:10px">${esc((dep.status || 'pending_proof').toUpperCase())}</span>
             <div class="mute" style="font-size:12px">${esc(String(dep.type || dep.kind || 'fd').toUpperCase())} (${esc(dep.planCode || dep.planId || '')}) · <b>${met.ratePct}% p.a.</b> (Bank ${met.bankRatePct}%) · ${tr('Deposited','జమ')}: <b>${inr(met.totalDeposited)}</b> · ${tr('Maturity','మెచ్యూరిటీ')}: <b>${inr(met.maturityValue)}</b> on ${esc(met.maturityDate)}</div>
+            ${isClosed && dep.payoutDetails ? `<div style="font-size:11.5px;color:var(--brass);margin-top:3px"><b>${tr('Settlement Payout (24-48h)','చెల్లింపు గమ్యం (24-48 గంటలు)')}:</b> ${inr(dep.finalPayout || met.payoutIfClosedToday)} → ${esc(dep.payoutDetails.label || dep.payoutDetails.upiId || dep.payoutDetails.accNo || '')}</div>` : ''}
           </div>
           <div class="row">
             <button class="ghost" onclick="printDepositCertificate('${esc(dep.id)}')">${isCertReady ? tr('Certificate PDF','సర్టిఫికెట్ PDF') : tr('Cert Locked (Verify First)','ధృవీకరణ తర్వాత PDF')}</button>
-            ${!isClosed && met.totalDeposited > 0 ? `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${met.isMatured ? tr('Close Matured','మెచ్యూర్ క్లోజ్') : tr('Foreclose (-2% Fee)','ముందస్తు క్లోజ్')}</button>` : ''}
+            ${!isClosed && met.totalDeposited > 0 ? (met.isLocked15d
+              ? `<span class="chip warn" style="font-size:10.5px">${tr(`Locked 15d (${met.daysUntilUnlock}d left · ${met.unlockDate})`,`15 రోజుల లాక్ (${met.daysUntilUnlock} రోజులు)`)}</span>`
+              : `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${met.isMatured ? tr('Close Matured','మెచ్యూర్ క్లోజ్') : tr('Foreclose (-2% Fee)','ముందస్తు క్లోజ్')}</button>`) : ''}
           </div>
         </div>`;
       }).join('') : `<p class="mute" style="font-size:12.5px">${tr('No customer FD or RD deposits opened yet.','ఇంకా కస్టమర్ FD లేదా RD డిపాజిట్లు లేవు.')}</p>`}
@@ -10145,6 +10152,7 @@ function openDepositM(mid, kind) {
       <ul style="margin:0;padding-left:16px">
         <li><b>${tr('Rate & Interest','వడ్డీ రేటు')}:</b> ${tr('Fixed at +1.0% to +1.5% above outside banks (7.5%-8.5% p.a. FD; 7.0%-8.0% p.a. RD) for the selected fixed tenure.','ఎంచుకున్న కాలానికి బ్యాంకుల కంటే +1% నుండి +1.5% ఎక్కువ స్థిర వడ్డీ.')}</li>
         <li><b>${tr('Step 1 -> Step 2 -> Step 3 Verification Order','ధృవీకరణ క్రమం')}:</b> ${tr('Confirming here creates your deposit request at ₹0 balance. Your Official QR Certificate PDF is issued ONLY AFTER you complete payment and Admin verifies the 12-digit UTR & screenshot.','నిబంధనలు అంగీకరించాక UPI చెల్లింపు చేసి, అడ్మిన్ ధృవీకరించిన తర్వాతే అధికారిక సర్టిఫికెట్ PDF జారీ అవుతుంది.')}</li>
+        <li><b>${tr('15-Day Mandatory Lock-In & 24-48 hr Payout','15 రోజుల లాక్-ఇన్ & 24-48 గంటల్లో చెల్లింపు')}:</b> ${tr('Fixed Deposits remain locked for the first 15 days; after 15 days you can close/foreclose by providing your Bank Account or UPI ID (deposited within 24-48 hours).','FD మొదటి 15 రోజులు లాక్ చేయబడుతుంది; 15 రోజుల తర్వాత మీ బ్యాంకు ఖాతా లేదా UPI ఇచ్చి క్లోజ్ చేయవచ్చు (24-48 గంటల్లో జమ అవుతుంది).')}</li>
         <li><b>${tr('Premature Foreclosure Charge (2.0%)','ముందస్తు క్లోజ్ (Foreclosure) ఛార్జీ 2.0%')}:</b> ${tr('Early closure before the fixed maturity date deducts a strict 2.0% foreclosure penalty on principal plus reduced early-exit interest (4.0%-5.0% p.a.). Maturity closure carries 0% penalty.','మెచ్యూరిటీ తేదీకి ముందే క్లోజ్ చేస్తే అసలుపై 2.0% ఛార్జీ మరియు తగ్గిన వడ్డీ వర్తిస్తుంది. మెచ్యూరిటీకి 0% ఛార్జీ.')}</li>
         <li><b>${tr('QR Authenticity','QR ధృవీకరణ')}:</b> ${tr('Every active certificate includes a scannable public verification code against Gangaya Finance records.','ప్రతి యాక్టివ్ సర్టిఫికెట్‌పై QR ధృవీకరణ కోడ్ ఉంటుంది.')}</li>
       </ul>
@@ -10408,6 +10416,42 @@ async function verifyDepositProofAdmin(depId, proofId, act) {
   toast(act === 'verified' ? tr('Deposit verified & certificate active ✓', 'డిపాజిట్ ధృవీకరించబడింది ✓') : tr('Deposit proof rejected', 'రుజువు తిరస్కరించబడింది'));
   draw();
 }
+function toggleFcPayoutMode(mode) {
+  const m = mode === 'bank' ? 'bank' : 'upi';
+  window._fcPayoutMode = m;
+  const uBox = $('#fc_upi_box'), bBox = $('#fc_bank_box');
+  const uBtn = $('#fc_btn_upi'), bBtn = $('#fc_btn_bank');
+  if (uBox) uBox.style.display = m === 'upi' ? 'block' : 'none';
+  if (bBox) bBox.style.display = m === 'bank' ? 'block' : 'none';
+  if (uBtn) uBtn.className = m === 'upi' ? 'pill on' : 'pill';
+  if (bBtn) bBtn.className = m === 'bank' ? 'pill on' : 'pill';
+}
+function showDepositClosedPayoutModal(dep, met) {
+  if (!dep) return;
+  const pd = dep.payoutDetails || {};
+  const netAmt = Number(dep.finalPayout || dep.closurePayoutRs || (met && met.payoutIfClosedToday) || 0);
+  const penAmt = Number(dep.penaltyCharged ?? (met && met.penaltyRs) ?? 0);
+  const destLabel = pd.label || (pd.mode === 'bank' ? `${pd.bankName || ''} A/C ****${String(pd.accNo || '').slice(-4)} (${pd.ifsc || ''})` : `UPI: ${pd.upiId || 'Registered Account'}`);
+  openM(`
+    <span class="chip ok">${tr('DEPOSIT CLOSED · PAYOUT SCHEDULED ✓','డిపాజిట్ క్లోజ్ అయింది · చెల్లింపు షెడ్యూల్ చేయబడింది ✓')}</span>
+    <h3 style="margin:10px 0 4px">${esc(dep.certNo || dep.id)} · ${tr('Settlement Scheduled','తుది చెల్లింపు')}</h3>
+    <div style="background:rgba(70,211,105,0.12);border:1.5px solid var(--ok);border-radius:10px;padding:14px;margin:10px 0;text-align:center">
+      <div style="font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--ok);font-weight:800">${tr('EXPECTED DEPOSIT TIMELINE','డబ్బు జమ అయ్యే సమయం')}</div>
+      <div style="font-size:22px;font-weight:900;color:var(--brass);margin:4px 0">${inr(netAmt)}</div>
+      <div style="font-size:13.5px;font-weight:700">${tr('Will be deposited to your selected Bank / UPI within 24–48 hours.','మీ డబ్బు 24–48 గంటల్లో మీ బ్యాంకు ఖాతా లేదా UPI కి జమ చేయబడుతుంది.')}</div>
+    </div>
+    <div style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:13px;line-height:1.75">
+      <div style="display:flex;justify-content:space-between"><span>${tr('Payout Destination','చెల్లింపు ఖాతా')}:</span><b>${esc(destLabel)}</b></div>
+      ${pd.holderName ? `<div style="display:flex;justify-content:space-between"><span>${tr('Account Holder','ఖాతాదారుని పేరు')}:</span><b>${esc(pd.holderName)}</b></div>` : ''}
+      <div style="display:flex;justify-content:space-between"><span>${tr('Deductions / Penalty','కట్ అయిన ఛార్జీ')}:</span><b>${inr(penAmt)}</b></div>
+      <div style="display:flex;justify-content:space-between"><span>${tr('Net Credited Amount','జమ అయ్యే మొత్తం')}:</span><b style="color:var(--ok)">${inr(netAmt)}</b></div>
+      <div style="display:flex;justify-content:space-between"><span>${tr('Processing Status','స్థితి')}:</span><span class="chip ok" style="font-size:10px">${tr('IN QUEUE · 24–48 HRS','24–48 గంటల్లో జమ')}</span></div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button type="button" class="gold grow" onclick="closeM()">${tr('Done ✓','సరే ✓')}</button>
+    </div>
+  `);
+}
 function openCloseDepositM(depId) {
   const dep = (S.deposits || []).find(x => x && x.id === depId);
   if (!dep) return;
@@ -10416,12 +10460,29 @@ function openCloseDepositM(depId) {
   if (!isVerifiedDep) {
     return toast(tr('Only verified active or matured deposits can be closed or foreclosed.', 'ధృవీకరించబడిన యాక్టివ్ డిపాజిట్ మాత్రమే క్లోజ్ చేయవచ్చు.'));
   }
+  if (met.isLocked15d) {
+    openM(`
+      <span class="chip warn">${tr('15-DAY FD LOCK-IN ACTIVE','15 రోజుల లాక్-ఇన్ కాలం')}</span>
+      <h3 style="margin:8px 0 4px">${esc(dep.certNo || dep.id)} · ${tr('Early Closure Locked for 15 Days','15 రోజుల వరకు క్లోజ్ చేయడం కుదరదు')}</h3>
+      <p class="mute" style="font-size:13px;line-height:1.6">${tr(`All Fixed Deposits carry a mandatory 15-day initial lock-in period from the opening date (${met.startDate}). Only after 15 days can closure / payout options be unlocked.`, `ప్రతి FD ప్రారంభ తేదీ (${met.startDate}) నుండి మొదటి 15 రోజులు లాక్ చేయబడి ఉంటుంది. 15 రోజుల తర్వాతే క్లోజ్ మరియు చెల్లింపు ఆప్షన్లు అందుబాటులోకి వస్తాయి.`)}</p>
+      <div style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:13px;line-height:1.7">
+        <div style="display:flex;justify-content:space-between"><span>${tr('Days Elapsed','గడిచిన రోజులు')}:</span><b>${met.elapsedDays} / 15 ${tr('days','రోజులు')}</b></div>
+        <div style="display:flex;justify-content:space-between"><span>${tr('Remaining Lock Period','మిగిలిన లాక్ రోజులు')}:</span><b style="color:var(--warn)">${met.daysUntilUnlock} ${tr('day(s) remaining','రోజులు మిగిలి ఉన్నాయి')}</b></div>
+        <div style="display:flex;justify-content:space-between"><span>${tr('Closure & Payout Unlocks On','క్లోజ్ ఆప్షన్ తెరుచుకునే తేదీ')}:</span><b style="color:var(--ok)">${esc(met.unlockDate)}</b></div>
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button type="button" class="gold grow" onclick="closeM()">${tr('Understood','సరే')}</button>
+      </div>
+    `);
+    return;
+  }
+  window._fcPayoutMode = 'upi';
   openM(`
     <span class="chip ${met.isMatured ? 'ok' : 'bad-t'}">${met.isMatured ? tr('MATURED DEPOSIT CLOSURE (0% FEE)','మెచ్యూర్ డిపాజిట్ క్లోజ్') : tr('PREMATURE FORECLOSURE (-2.0% FEE)','ముందస్తు క్లోజ్ / ఫోర్‌క్లోజర్ (-2.0% ఛార్జీ)')}</span>
     <h3 style="margin:8px 0 4px">${esc(dep.certNo || dep.id)} · ${esc(String(dep.type || dep.kind || 'fd').toUpperCase())}</h3>
     <p class="mute" style="font-size:12px;margin-bottom:10px">${met.isMatured
       ? tr('Full tenure completed. Zero foreclosure charge applies.', 'పూర్తి కాలపరిమితి పూర్తయింది. ఫోర్‌క్లోజర్ ఛార్జీ లేదు.')
-      : tr(`This deposit matures on ${met.maturityDate}. Foreclosing early applies a strict ${met.penaltyPct}% charge on principal and reduced early-exit interest.`, `ఈ డిపాజిట్ ${met.maturityDate} న మెచ్యూర్ అవుతుంది. ముందే క్లోజ్ చేస్తే అసలుపై ${met.penaltyPct}% ఛార్జీ వర్తిస్తుంది.`)}</p>
+      : tr(`This deposit matures on ${met.maturityDate}. Foreclosing early applies a strict ${met.penaltyPct}% charge on principal and reduced early-exit interest.`, `ఈ డిపాజిట్ ${met.maturityDate} న మెచ్యూరి అవుతుంది. ముందే క్లోజ్ చేస్తే అసలుపై ${met.penaltyPct}% ఛార్జీ వర్తిస్తుంది.`)}</p>
     <div style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:13px;line-height:1.7">
       <div style="display:flex;justify-content:space-between"><span>${tr('Verified Deposited Principal','ధృవీకరించబడిన అసలు')}:</span><b>${inr(met.totalDeposited)}</b></div>
       <div style="display:flex;justify-content:space-between"><span>${tr('Tenure Elapsed','గడిచిన కాలం')}:</span><b>${met.elapsedDays} / ${met.tenureDays} ${tr('days','రోజులు')}</b></div>
@@ -10429,22 +10490,48 @@ function openCloseDepositM(depId) {
       <div style="display:flex;justify-content:space-between"><span>${tr('Foreclosure Penalty Charge','ముందస్తు క్లోజ్ ఛార్జీ')} (${met.penaltyPct}%):</span><b style="color:${met.penaltyRs > 0 ? 'var(--bad)' : 'var(--ok)'}">-${inr(met.penaltyRs)}</b></div>
       <div style="display:flex;justify-content:space-between;border-top:1px dashed var(--line-strong);margin-top:6px;padding-top:6px;font-size:15px"><b>${tr('Net Final Settlement Payout','నికర తుది చెల్లింపు మొత్తం')}:</b><b style="color:var(--brass)">${inr(met.payoutIfClosedToday)}</b></div>
     </div>
+
+    <div style="background:var(--well);border:1px solid var(--ok-border);border-left:4px solid var(--ok);border-radius:8px;padding:12px;margin-top:10px">
+      <b style="font-size:12.5px">${tr('Where Should We Deposit Your Money? *','డబ్బు ఎక్కడికి జమ చేయాలి? (బ్యాంకు లేదా UPI) *')}</b>
+      <div class="mute" style="font-size:11.5px;margin:2px 0 8px">${tr('Your settlement money will be deposited to this destination within 24–48 hours.','మీ తుది మొత్తం 24–48 గంటల్లో ఈ ఖాతా/UPI కి జమ చేయబడుతుంది.')}</div>
+      <div class="row" style="gap:6px;margin-bottom:8px">
+        <button type="button" id="fc_btn_upi" class="pill on" onclick="toggleFcPayoutMode('upi')">${tr('UPI ID Transfer','UPI ఐడీ ద్వారా')}</button>
+        <button type="button" id="fc_btn_bank" class="pill" onclick="toggleFcPayoutMode('bank')">${tr('Bank Account (NEFT/IMPS)','బ్యాంకు ఖాతా ద్వారా')}</button>
+      </div>
+      <div id="fc_upi_box">
+        <label for="fc_upi">${tr('Your Active UPI ID *','మీ UPI ID *')}</label>
+        <input id="fc_upi" placeholder="e.g. 9876543210@ybl or name@okaxis">
+        <label for="fc_upi_name">${tr('Account Holder Name','ఖాతాదారుని పేరు')}</label>
+        <input id="fc_upi_name" placeholder="Name on UPI account">
+      </div>
+      <div id="fc_bank_box" style="display:none">
+        <label for="fc_bank_holder">${tr('Account Holder Name *','ఖాతాదారుని పేరు *')}</label>
+        <input id="fc_bank_holder" placeholder="Exact name as per bank passbook">
+        <label for="fc_bank_name">${tr('Bank Name *','బ్యాంకు పేరు *')}</label>
+        <input id="fc_bank_name" placeholder="e.g. SBI, HDFC, Union Bank">
+        <label for="fc_bank_acc">${tr('Bank Account Number *','బ్యాంకు ఖాతా సంఖ్య *')}</label>
+        <input id="fc_bank_acc" inputmode="numeric" placeholder="8 to 20 digit Account Number">
+        <label for="fc_bank_ifsc">${tr('IFSC Code *','IFSC కోడ్ *')}</label>
+        <input id="fc_bank_ifsc" maxlength="11" style="text-transform:uppercase" placeholder="e.g. SBIN0001234">
+      </div>
+    </div>
+
     <div style="background:rgba(229,9,20,0.08);border:1px solid rgba(229,9,20,0.35);border-radius:8px;padding:10px 12px;margin-top:10px;font-size:11.5px;line-height:1.5">
       <b>${tr('Foreclosure & Settlement Terms','ఫోర్‌క్లోజర్ నిబంధనలు')}:</b>
       <ul style="margin:4px 0 0;padding-left:16px">
         <li>${tr('Closure is irreversible once submitted; the certificate stops earning interest immediately.','క్లోజ్ చేశాక వడ్డీ నిలిపివేయబడుతుంది మరియు మార్చలేము.')}</li>
         <li>${tr('Premature closure before maturity deducts 2.0% of principal + applies reduced early rate.','మెచ్యూరిటీ ముందు క్లోజ్ చేస్తే 2.0% ఛార్జీ కట్ అవుతుంది.')}</li>
-        <li>${tr('Final settlement payout is credited to your registered bank / UPI by Admin.','తుది మొత్తం అడ్మిన్ ద్వారా మీ ఖాతాకు పంపబడుతుంది.')}</li>
+        <li>${tr('Net settlement payout will be deposited to your selected Bank / UPI within 24–48 hours.','తుది మొత్తం 24–48 గంటల్లో మీ బ్యాంకు / UPI కు జమ చేయబడుతుంది.')}</li>
       </ul>
       <label style="display:flex;align-items:flex-start;gap:8px;margin-top:8px;cursor:pointer;font-weight:700">
         <input type="checkbox" id="fc_agree_chk" style="width:auto;margin-top:3px">
-        <span>${tr(`I confirm & accept closure of ${dep.certNo || dep.id} with net payout ${inr(met.payoutIfClosedToday)} (${met.penaltyPct}% charge: ${inr(met.penaltyRs)}) *`, `నిబంధనలు & నికర మొత్తం ${inr(met.payoutIfClosedToday)} కు అంగీకరిస్తున్నాను *`)}</span>
+        <span>${tr(`I confirm closure of ${dep.certNo || dep.id} (Net payout ${inr(met.payoutIfClosedToday)}, 24–48h deposit to above Bank/UPI) *`, `నిబంధనలు & 24–48 గంటల్లో జమయ్యే మొత్తం ${inr(met.payoutIfClosedToday)} కు అంగీకరిస్తున్నాను *`)}</span>
       </label>
     </div>
     <div class="err" id="fc_err"></div>
     <div class="row" style="margin-top:12px">
       <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
-      <button type="button" id="fc_confirm_btn" class="bad grow" onclick="executeCloseDeposit('${esc(dep.id)}')">${met.isMatured ? tr('Confirm Matured Closure ✓','మెచ్యూర్ క్లోజ్ నిర్ధారించు ✓') : tr('Confirm Premature Foreclosure ✓','ముందస్తు క్లోజ్ నిర్ధారించు ✓')}</button>
+      <button type="button" id="fc_confirm_btn" class="bad grow" onclick="executeCloseDeposit('${esc(dep.id)}')">${met.isMatured ? tr('Confirm Matured Closure ✓','మెచ్యూర్ క్లోజ్ నిర్ధారించు ✓') : tr('Confirm Foreclosure & Request Payout ✓','క్లోజ్ నిర్ధారించి చెల్లింపు కోరు ✓')}</button>
     </div>
   `);
 }
@@ -10453,17 +10540,43 @@ async function executeCloseDeposit(depId) {
   if (!dep) return;
   const errEl = $('#fc_err');
   if (errEl) errEl.textContent = '';
+  const met = computeDepositMetricsClient(dep);
+  if (met && met.isLocked15d) {
+    if (errEl) errEl.textContent = tr(`FD is locked for 15 days (${met.daysUntilUnlock} day(s) remaining; unlocks ${met.unlockDate}).`, `FD 15 రోజులు లాక్ చేయబడి ఉంది (${met.daysUntilUnlock} రోజులు మిగిలి ఉన్నాయి).`);
+    return;
+  }
+  const payoutMode = window._fcPayoutMode === 'bank' ? 'bank' : 'upi';
+  const payoutPayload = { payoutMode };
+  if (payoutMode === 'upi') {
+    const upiId = ($('#fc_upi')?.value || '').trim();
+    const holderName = ($('#fc_upi_name')?.value || '').trim();
+    if (!/^[a-z0-9._-]{2,64}@[a-z0-9]{2,32}$/i.test(upiId)) {
+      if (errEl) errEl.textContent = tr('Enter a valid UPI ID (e.g. name@okaxis) for payout.', 'చెల్లింపు కోసం సరైన UPI ID నమోదు చేయండి.');
+      return;
+    }
+    payoutPayload.upiId = upiId;
+    payoutPayload.holderName = holderName;
+  } else {
+    const holderName = ($('#fc_bank_holder')?.value || '').trim();
+    const bankName = ($('#fc_bank_name')?.value || '').trim();
+    const accNo = ($('#fc_bank_acc')?.value || '').replace(/\s+/g, '');
+    const ifsc = ($('#fc_bank_ifsc')?.value || '').trim().toUpperCase();
+    if (holderName.length < 2 || bankName.length < 2 || !/^\d{8,20}$/.test(accNo) || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) {
+      if (errEl) errEl.textContent = tr('Enter valid Holder Name, Bank Name, 8-20 digit Account Number & 11-char IFSC.', 'ఖాతాదారుని పేరు, బ్యాంకు పేరు, ఖాతా నంబర్ & IFSC సరిగ్గా నమోదు చేయండి.');
+      return;
+    }
+    Object.assign(payoutPayload, { holderName, bankName, accNo, ifsc });
+  }
   if (!Boolean($('#fc_agree_chk')?.checked)) {
     if (errEl) errEl.textContent = tr('Please tick the Foreclosure Terms acceptance checkbox first.', 'దయచేసి ఫోర్‌క్లోజర్ నిబంధనల బాక్స్ ఎంచుకోండి.');
     return;
   }
   const btn = $('#fc_confirm_btn'); if (btn) btn.disabled = true;
-  const met = computeDepositMetricsClient(dep);
   if (typeof fetch === 'function') {
     const res = await safeFetch('/api/db', {
       method: 'POST', credentials: 'same-origin',
       headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(Object.assign({ action: 'close_deposit', depositId: depId, foreclosureAccepted: true }, getApiAuthPayload()))
+      body: JSON.stringify(Object.assign({ action: 'close_deposit', depositId: depId, foreclosureAccepted: true }, payoutPayload, getApiAuthPayload()))
     });
     const out = res ? await res.json().catch(() => null) : null;
     if (!res || !res.ok || !out || !out.ok) {
@@ -10478,10 +10591,13 @@ async function executeCloseDeposit(depId) {
     dep.closedAt = Date.now();
     dep.penaltyCharged = met.penaltyRs;
     dep.finalPayout = met.payoutIfClosedToday;
+    dep.payoutDetails = Object.assign({}, payoutPayload, {
+      label: payoutMode === 'upi' ? `UPI: ${payoutPayload.upiId}` : `${payoutPayload.bankName} A/C ****${payoutPayload.accNo.slice(-4)} (${payoutPayload.ifsc})`
+    });
+    dep.payoutStatus = 'scheduled_24_48h';
   }
-  closeM();
-  toast(tr(`Deposit closed · Net payout ${inr(dep.finalPayout || dep.closurePayoutRs || met.payoutIfClosedToday)} ✓`, `డిపాజిట్ క్లోజ్ అయింది ✓`));
   draw();
+  showDepositClosedPayoutModal(dep, met);
 }
 function closeDepositClient(depId) {
   return openCloseDepositM(depId);
@@ -12317,12 +12433,15 @@ function client(){
               </div>
               <div style="margin-top:6px;font-size:13px">${tr('Deposited','జమ')}: <b>${inr(mt.totalDeposited)}</b> · ${tr('Maturity','మెచ్యూరిటీ')}: <b style="color:var(--brass)">${inr(mt.maturityValue)}</b> on <b>${esc(mt.maturityDate)}</b> (<span style="color:var(--ok)">+${inr(mt.bankExtraRs)} vs Bank</span>)</div>
               <div class="bar" style="margin:8px 0 4px"><i style="width:${mt.progressPct}%"></i></div>
-              <div class="mute" style="font-size:11.5px">${mt.elapsedDays}/${mt.tenureDays} ${tr('days elapsed','రోజులు గడిచాయి')} · ${mt.isMatured?tr('Matured (0% Closure Penalty) ✓','మెచ్యూరిటీ పూర్తయింది ✓'):`${tr('Early Foreclosure Fee before maturity','ముందస్తు క్లోజ్ ఛార్జీ')}: ${mt.penaltyPct}% (${inr(mt.penaltyRs)})`}</div>
+              <div class="mute" style="font-size:11.5px">${mt.elapsedDays}/${mt.tenureDays} ${tr('days elapsed','రోజులు గడిచాయి')} · ${mt.isMatured?tr('Matured (0% Closure Penalty) ✓','మెచ్యూరిటీ పూర్తయింది ✓'):mt.isLocked15d?tr(`15-Day Lock-In Active · Unlocks ${mt.unlockDate}`,`15 రోజుల లాక్ · ${mt.unlockDate} న తెరుచుకుంటుంది`):`${tr('Early Foreclosure Fee before maturity','ముందస్తు క్లోజ్ ఛార్జీ')}: ${mt.penaltyPct}% (${inr(mt.penaltyRs)})`}</div>
+              ${isClosed && dep.payoutDetails ? `<div style="font-size:11.5px;color:var(--ok);margin-top:4px"><b>${tr('Payout Scheduled (24–48 hrs)','24–48 గంటల్లో జమ')}:</b> ${inr(dep.finalPayout || mt.payoutIfClosedToday)} → ${esc(dep.payoutDetails.label || dep.payoutDetails.upiId || dep.payoutDetails.accNo || '')}</div>` : ''}
             </div>
             <div class="row" style="gap:6px;flex-wrap:wrap">
               ${(!isClosed && (!(dep.type === 'fd' && isCertReady))) ? `<button class="gold" onclick="openDepositProofM('${esc(dep.id)}')">${tr('Pay & Upload Proof','చెల్లింపు రుజువు')}</button>` : ''}
               <button class="ghost" style="${isCertReady ? '' : 'opacity:0.65'}" onclick="printDepositCertificate('${esc(dep.id)}')">${isCertReady ? tr('Certificate PDF','సర్టిఫికెట్ PDF') : tr('Cert After Verify','ధృవీకరణ తర్వాత PDF')}</button>
-              ${!isClosed && mt.totalDeposited > 0 ? `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${mt.isMatured?tr('Close Matured','మెచ్యూర్ క్లోజ్'):tr('Foreclose (-2%)','ముందస్తు క్లోజ్')}</button>` : ''}
+              ${!isClosed && mt.totalDeposited > 0 ? (mt.isLocked15d
+                ? `<span class="chip warn" style="font-size:10.5px">${tr(`Locked 15d (${mt.daysUntilUnlock}d left)`,`15 రోజుల లాక్`)}</span>`
+                : `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${mt.isMatured?tr('Close Matured','మెచ్యూర్ క్లోజ్'):tr('Foreclose (-2%)','ముందస్తు క్లోజ్')}</button>`) : ''}
             </div>
           </div>`;
         }).join('') : emptyStateHtml({
@@ -13584,11 +13703,11 @@ const _uiExports = {
   sendBroadcastEmails, sendCustomerActivationEmail, sendEveningReportNow, sendMonthlyReportNow,
   sendRem, sendTestAdminEmail, setA, setAppStatusAdmin, setCollectorPasskey, setHomePlanCat, setListPage, setMemVillage,
   setPNoteActionPreset, setPayStep, setRemFilter, setRemVillage, setSearchQ, shareDueSummary,
-  shareR, showR, submitAdmin2faCode, submitAdminNoticeAck, submitApplicationForm, submitClientDeposit, submitClientRestructure, submitCreateFieldRequestAdmin, submitCustomerLoginOtp, submitDepositProofClient,
+  shareR, showR, showDepositClosedPayoutModal, submitAdmin2faCode, submitAdminNoticeAck, submitApplicationForm, submitClientDeposit, submitClientRestructure, submitCreateFieldRequestAdmin, submitCustomerLoginOtp, submitDepositProofClient,
   submitDirectAdminNoticeAdmin, submitDpdpRequest, submitForgotPass, submitPendingFieldRequest, submitReplacementLinkRequest, submitResetTokenPassword, submitUrgencyLoan, switchCollectorView,
   switchGatewayQrMode, switchPNoteTermMode, syncOfflinePaymentQueue, thm, toast, toggleA11y, toggleAdmin2faSetting, toggleAdminDemoPortal, toggleAnnouncement,
   toggleBroadcastField, toggleBroadcastMember, toggleCustomField, toggleCustomerDeviceLock, toggleCustomerOtpSetting,
-  toggleEpView, toggleFaq, togglePNoteSelectAndRedraw, toggleShowAllList, triggerPwaInstall, unblockDevice, unblockPhone,
+  toggleEpView, toggleFaq, toggleFcPayoutMode, togglePNoteSelectAndRedraw, toggleShowAllList, triggerPwaInstall, unblockDevice, unblockPhone,
   unlockAllDevices, unlockDevice, updateCalcValues, updateClientCalcM, updateClientLoanPreview, updatePNoteLive,
   updatePayPreview, updateQrPreview, updateUrgencyPreview, verifyBackupRestoreNow, verifyDepositProofAdmin, viewCustomerDetailsM, viewDepositProof, viewP, viewUrgencyProof, waitM, withBtnBusy
 };
