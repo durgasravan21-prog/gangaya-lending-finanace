@@ -279,7 +279,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v47',
+      appVer: 'v48',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -322,7 +322,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v47', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v48', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -363,7 +363,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v47',
+      appVer: 'v48',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -495,7 +495,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v47',
+    appVer: 'v48',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -2868,8 +2868,9 @@ module.exports = async (req, res) => {
             cloudDb.deposits = Array.isArray(cloudDb.deposits) ? cloudDb.deposits : [];
             cloudDb.depositProofs = Array.isArray(cloudDb.depositProofs) ? cloudDb.depositProofs : [];
             cloudDb.deposits.unshift(dep);
+            let createdDepProof = null;
             if (hasProof) {
-              cloudDb.depositProofs.unshift({
+              createdDepProof = {
                 id: 'dpf_' + crypto.randomBytes(4).toString('hex'),
                 depositId: depId,
                 certNo,
@@ -2882,7 +2883,8 @@ module.exports = async (req, res) => {
                 d: today,
                 ts: Date.now(),
                 updatedAt: Date.now()
-              });
+              };
+              cloudDb.depositProofs.unshift(createdDepProof);
             }
             appendAuditLog(cloudDb, { actor: custMember.name || custMember.id, ip: callerIp, action: 'deposit_created', targetId: certNo, details: `${plan.code} amt=${amt} proof=${hasProof}` });
             const dSave = await saveDb(cloudDb);
@@ -2896,7 +2898,7 @@ module.exports = async (req, res) => {
                 submissionReceiptNo: certNo
               }, cloudDb), 'fd_proof_mail');
             }
-            return res.status(200).json({ ok: true, cloud: Boolean(dSave.cloud), _rev: dSave._rev, deposit: dep, metrics });
+            return res.status(200).json({ ok: true, cloud: Boolean(dSave.cloud), _rev: dSave._rev, deposit: dep, depositProof: createdDepProof ? Object.assign({}, createdDepProof, { img: undefined, hasImg: true }) : null, metrics });
           }
 
           if (body.action === 'submit_deposit_proof') {
@@ -2936,6 +2938,14 @@ module.exports = async (req, res) => {
             dep.updatedAt = Date.now();
             appendAuditLog(cloudDb, { actor: custMember.name || custMember.id, ip: callerIp, action: 'deposit_proof_submitted', targetId: dep.certNo, details: `amt=${amt} utr=${utr}` });
             const dpSave = await saveDb(cloudDb);
+            runInBackground(() => notifyAdminEvent('payment_proof', {
+              mid: custMember.id,
+              amt,
+              utr,
+              id: dep.certNo,
+              gatewayApp: `${String(dep.type || 'fd').toUpperCase()} Receipt`,
+              submissionReceiptNo: dep.certNo
+            }, cloudDb), 'fd_proof_mail');
             return res.status(200).json({ ok: true, cloud: Boolean(dpSave.cloud), _rev: dpSave._rev, depositProof: Object.assign({}, dpf, { img: undefined, hasImg: true }), deposit: dep });
           }
 
@@ -3423,6 +3433,9 @@ module.exports = async (req, res) => {
           if (cloudDb.blocked && typeof cloudDb.blocked === 'object') payloadToSave.blocked = cloudDb.blocked;
           else if (!payloadToSave.blocked || typeof payloadToSave.blocked !== 'object') payloadToSave.blocked = {};
           if (cloudDb.blockedPhones && typeof cloudDb.blockedPhones === 'object') payloadToSave.blockedPhones = cloudDb.blockedPhones;
+          if (cloudDb.sessionLastActive && typeof cloudDb.sessionLastActive === 'object' && (!payloadToSave.sessionLastActive || !Object.keys(payloadToSave.sessionLastActive).length)) {
+            payloadToSave.sessionLastActive = cloudDb.sessionLastActive;
+          }
           else if (!payloadToSave.blockedPhones || typeof payloadToSave.blockedPhones !== 'object') payloadToSave.blockedPhones = {};
           if (Array.isArray(cloudDb.mailLogs)) payloadToSave.mailLogs = cloudDb.mailLogs;
           if (Array.isArray(cloudDb.agentRuns)) payloadToSave.agentRuns = cloudDb.agentRuns;
