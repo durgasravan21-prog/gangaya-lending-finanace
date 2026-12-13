@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v49';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v50';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1961,23 +1961,6 @@ function nextCollectionInfo(m) {
 
 function markNotifsRead(mid, silent) {
   let changed = false;
-  (S.depositProofs || []).forEach(dp => {
-    if (!dp) return;
-    const m = mem(dp.mid);
-    const ts = Number(dp.ts || dp.updatedAt || 0);
-    items.push({
-      id: 'dpf_' + (dp.id || ts),
-      kind: 'borrower',
-      mid: dp.mid || '',
-      who: m ? nm(m) : tr('Depositor', 'డిపాజిటర్'),
-      phone: m ? (m.phone || '') : '',
-      title: `${String(dp.type || 'fd').toUpperCase()} Receipt #${dp.certNo || dp.depositId || '-'} · ${inr(dp.amt)} · UTR ${dp.utr || '-'} (${String(dp.status || 'pending').toUpperCase()})`,
-      tag: tr('FD/RD Receipt', 'FD/RD రసీదు'),
-      ts,
-      unread: !dp.admSeen && dp.status === 'pending' && ts > seenTs,
-      goTab: 'fd'
-    });
-  });
   (S.notifs || []).forEach(n => {
     if (n.mid === mid && !n.read) {
       n.read = true;
@@ -1995,23 +1978,6 @@ function markNotifsRead(mid, silent) {
 function openClientHelpdesk(mid) {
   window.cTab = 'helpdesk';
   let changed = false;
-  (S.depositProofs || []).forEach(dp => {
-    if (!dp) return;
-    const m = mem(dp.mid);
-    const ts = Number(dp.ts || dp.updatedAt || 0);
-    items.push({
-      id: 'dpf_' + (dp.id || ts),
-      kind: 'borrower',
-      mid: dp.mid || '',
-      who: m ? nm(m) : tr('Depositor', 'డిపాజిటర్'),
-      phone: m ? (m.phone || '') : '',
-      title: `${String(dp.type || 'fd').toUpperCase()} Receipt #${dp.certNo || dp.depositId || '-'} · ${inr(dp.amt)} · UTR ${dp.utr || '-'} (${String(dp.status || 'pending').toUpperCase()})`,
-      tag: tr('FD/RD Receipt', 'FD/RD రసీదు'),
-      ts,
-      unread: !dp.admSeen && dp.status === 'pending' && ts > seenTs,
-      goTab: 'fd'
-    });
-  });
   (S.notifs || []).forEach(n => {
     if (n.mid === mid && !n.read) {
       n.read = true;
@@ -2026,23 +1992,6 @@ function openClientHelpdesk(mid) {
 function openClientNotices(mid) {
   window.cTab = 'notices';
   let changed = false;
-  (S.depositProofs || []).forEach(dp => {
-    if (!dp) return;
-    const m = mem(dp.mid);
-    const ts = Number(dp.ts || dp.updatedAt || 0);
-    items.push({
-      id: 'dpf_' + (dp.id || ts),
-      kind: 'borrower',
-      mid: dp.mid || '',
-      who: m ? nm(m) : tr('Depositor', 'డిపాజిటర్'),
-      phone: m ? (m.phone || '') : '',
-      title: `${String(dp.type || 'fd').toUpperCase()} Receipt #${dp.certNo || dp.depositId || '-'} · ${inr(dp.amt)} · UTR ${dp.utr || '-'} (${String(dp.status || 'pending').toUpperCase()})`,
-      tag: tr('FD/RD Receipt', 'FD/RD రసీదు'),
-      ts,
-      unread: !dp.admSeen && dp.status === 'pending' && ts > seenTs,
-      goTab: 'fd'
-    });
-  });
   (S.notifs || []).forEach(n => {
     if (n.mid === mid && !n.read) {
       n.read = true;
@@ -2168,24 +2117,8 @@ function markAdminNotifsSeen(forceRedraw) {
   const prevTs = Number(S.settings.adminNotifLastSeenTs || 0);
   if (nextTs > prevTs) {
     S.settings.adminNotifLastSeenTs = nextTs;
-    (S.depositProofs || []).forEach(dp => {
-    if (!dp) return;
-    const m = mem(dp.mid);
-    const ts = Number(dp.ts || dp.updatedAt || 0);
-    items.push({
-      id: 'dpf_' + (dp.id || ts),
-      kind: 'borrower',
-      mid: dp.mid || '',
-      who: m ? nm(m) : tr('Depositor', 'డిపాజిటర్'),
-      phone: m ? (m.phone || '') : '',
-      title: `${String(dp.type || 'fd').toUpperCase()} Receipt #${dp.certNo || dp.depositId || '-'} · ${inr(dp.amt)} · UTR ${dp.utr || '-'} (${String(dp.status || 'pending').toUpperCase()})`,
-      tag: tr('FD/RD Receipt', 'FD/RD రసీదు'),
-      ts,
-      unread: !dp.admSeen && dp.status === 'pending' && ts > seenTs,
-      goTab: 'fd'
-    });
-  });
-  (S.notifs || []).forEach(n => { if (n) n.admSeen = true; });
+    (S.depositProofs || []).forEach(dp => { if (dp) dp.admSeen = true; });
+    (S.notifs || []).forEach(n => { if (n) n.admSeen = true; });
     if (typeof window !== 'undefined' && !_isTestMode) save();
   }
   if (forceRedraw) {
@@ -2963,7 +2896,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v49')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v50')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }

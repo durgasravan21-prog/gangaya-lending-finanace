@@ -799,5 +799,21 @@ assert.ok(context.admRcHtml.includes('GFFD990011') && context.admRcHtml.includes
 assert.ok(context.admAcHtml.includes('GFFD990011') && context.admAcHtml.includes('499988877766') && context.admAcHtml.includes('Submitted FD / RD Receipt History'), 'Admin Verify tab must display pending FD/RD proofs & receipt history');
 assert.ok(context.admFaHtml.includes('1 pending deposit proof(s)') && context.admFaHtml.includes('FD / RD Receipts') && context.admFaHtml.includes("href=\"#fd\"") && context.admFaHtml.includes("href=\"#rc\"") && context.admFaHtml.includes('tab-badge warn-badge'), 'Admin Collect dashboard & sidebar badges must surface dedicated #fd tab and pending FD/RD payment receipts');
 
+// v50: Verify all Notification handlers run cleanly with ZERO items/seenTs ReferenceError
+vm.runInContext(`
+  U = { role: 'a', owner: true, phone: '9000000000' };
+  markAdminNotifsSeen(true);
+  tab = 'nf'; admNfHtml = staff();
+  U = { role: 'c', phone: __cm.phone };
+  S.notifs = S.notifs || [];
+  S.notifs.push({ id: 'nf_v50_1', mid: __cm.id, en: 'FD receipt verified', te: 'FD రసీదు ధృవీకరించబడింది', read: false, ts: Date.now() });
+  openClientNotices(__cm.id);
+  clNoticesHtml = client();
+  openClientHelpdesk(__cm.id);
+  clHelpHtml2 = client();
+  markNotifsRead(__cm.id, false);
+`, context);
+assert.ok(context.admNfHtml.includes('FD/RD Receipt') && context.clNoticesHtml.includes('Notifications Center') && context.clHelpHtml2.includes('Reminders &amp; Notices') || context.clHelpHtml2.includes('Reminders & Notices'), 'Admin & Client notification handlers must execute cleanly without items ReferenceError');
+
 console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');
