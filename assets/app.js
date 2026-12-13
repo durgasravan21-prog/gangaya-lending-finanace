@@ -98,7 +98,7 @@ function startOtpCooldown(btnSel, seconds, defaultLabel) {
     }
     if (rem <= 0) {
       b.disabled = false;
-      b.textContent = defaultLabel || `⟳ ${tr('Resend Code', 'మళ్లీ కోడ్ పంపు')}`;
+      b.textContent = defaultLabel || tr('Resend Code', 'మళ్లీ కోడ్ పంపు');
       clearInterval(_otpCooldownTimers[btnSel]);
       delete _otpCooldownTimers[btnSel];
       return;
@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v43';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v44';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -378,26 +378,26 @@ function renderNetStatusBanner() {
   if (!net.online) {
     return `<div class="nf-net-banner offline" role="status">
       <span>● ${tr('OFFLINE MODE · No internet connection. Viewing locally cached records.','ఆఫ్‌లైన్ మోడ్ · ఇంటర్నెట్ లేదు. పరికరంలో నిల్వ ఉన్న వివరాలు చూపబడుతున్నాయి.')}${net.syncPending ? ' · <b>' + tr('Pending changes queued','మార్పులు క్యూలో ఉన్నాయి') + '</b>' : ''}</span>
-      <button class="ghost" onclick="retryCloudSync(true)">⟳ ${tr('Retry','మళ్లీ ప్రయత్నించు')}</button>
+      <button class="ghost" onclick="retryCloudSync(true)">${tr('Retry','మళ్లీ ప్రయత్నించు')}</button>
     </div>`;
   }
   if (net.slow && (net.booting || net.syncing)) {
     return `<div class="nf-net-banner slow" role="status">
       <span><i class="nf-pulse-dot" style="background:var(--warn)"></i>${tr('SLOW NETWORK / LAGGING · Connection is weak; syncing ledger safely in background...','నెట్‌వర్క్ నెమ్మదిగా ఉంది · క్లౌడ్ లెడ్జర్‌తో కనెక్ట్ అవుతోంది...')}</span>
-      <button class="ghost" onclick="retryCloudSync(true)">⟳ ${tr('Retry Sync','మళ్లీ సింక్')}</button>
+      <button class="ghost" onclick="retryCloudSync(true)">${tr('Retry Sync','మళ్లీ సింక్')}</button>
     </div>`;
   }
   if (net.loadError) {
     const codeTxt = net.loadError.code ? ` (${esc(net.loadError.code)})` : '';
     return `<div class="nf-net-banner err" role="alert">
       <span>! ${tr('CLOUD SYNC ERROR','క్లౌడ్ సింక్ లోపం')}${codeTxt} · ${tr('Could not reach cloud server. Local data is safe.','సర్వర్‌ను చేరుకోలేకపోయాము. లోకల్ డేటా సురక్షితంగా ఉంది.')}</span>
-      <button class="ghost" onclick="retryCloudSync(true)">⟳ ${tr('Retry Sync','మళ్లీ ప్రయత్నించు')}</button>
+      <button class="ghost" onclick="retryCloudSync(true)">${tr('Retry Sync','మళ్లీ ప్రయత్నించు')}</button>
     </div>`;
   }
   if (net.syncPending) {
     return `<div class="nf-net-banner slow" role="status">
       <span><i class="nf-pulse-dot" style="background:var(--warn)"></i>${tr('PENDING CLOUD SYNC · Local changes are waiting to upload.','క్లౌడ్ సింక్ పెండింగ్ · లోకల్ మార్పులు అప్‌లోడ్ కోసం వేచి ఉన్నాయి.')}</span>
-      <button class="ghost" onclick="retryCloudSync(true)">⟳ ${tr('Sync Now','ఇప్పుడే సింక్')}</button>
+      <button class="ghost" onclick="retryCloudSync(true)">${tr('Sync Now','ఇప్పుడే సింక్')}</button>
     </div>`;
   }
   return '';
@@ -877,8 +877,8 @@ function renderAdminDemoControlCard() {
     </div>
     <div class="row" style="gap:8px">
       ${open
-        ? `<button type="button" class="bad" onclick="toggleAdminDemoPortal(false)">✕ ${tr('Close Demo & Clear All','డెమో క్లోజ్ & క్లియర్')}</button>`
-        : `<button type="button" class="gold" onclick="toggleAdminDemoPortal(true)">▶ ${tr('Open Demo Account','డెమో ఖాతా తెరువు')}</button>`}
+        ? `<button type="button" class="bad" onclick="toggleAdminDemoPortal(false)">${tr('Close Demo & Clear All','డెమో క్లోజ్ & క్లియర్')}</button>`
+        : `<button type="button" class="gold" onclick="toggleAdminDemoPortal(true)"><svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg> ${tr('Open Demo Account','డెమో ఖాతా తెరువు')}</button>`}
     </div>
   </div>`;
 }
@@ -1773,7 +1773,7 @@ function computeDepositMetricsClient(dep) {
   const pCode = dep.planCode || dep.planId;
   const plan = getDepositPlanClient(pCode) || {};
   const kind = String(dep.type || dep.kind || plan.kind || 'fd').toLowerCase();
-  const ratePct = Number(dep.ratePa || dep.ratePct || plan.annualRatePct || (kind === 'fd' ? 11.5 : 10.5));
+  const ratePct = Number(dep.ratePa || dep.ratePct || plan.annualRatePct || (kind === 'fd' ? 8.25 : 7.75));
   const bankRatePct = Number(dep.bankCompareRatePa || dep.bankRatePct || plan.bankRatePct || (kind === 'fd' ? 7.0 : 6.5));
   const penaltyPct = Number(dep.earlyClosePenaltyPct ?? dep.prematurePenaltyPct ?? plan.earlyClosePenaltyPct ?? plan.prematurePenaltyPct ?? 2.0);
   const todayIso = ist();
@@ -2352,7 +2352,7 @@ function blockedDeviceView(blk){
         <div class="mute" style="margin-top:4px">${tr('Blocked on','బ్లాక్ చేసిన సమయం')}: ${esc(bTime)}</div>
       </div>
       <div class="row" style="margin-top:14px">
-        <button class="ghost grow" onclick="refreshLocks(false)">⟳ ${tr('Check Status','స్టేటస్ చూడండి')}</button>
+        <button class="ghost grow" onclick="refreshLocks(false)">${tr('Check Status','స్టేటస్ చూడండి')}</button>
       </div>
     </div>`;
 }
@@ -2373,7 +2373,7 @@ function blockedAccountView(blk, phone){
       </div>
       <div class="row" style="margin-top:14px">
         <button class="ghost grow" onclick="if(typeof window!=='undefined'){window.lastBlockedInfo=null;window.curPhone='';}draw()">← ${tr('Back to Sign In','లాగిన్‌కు తిరిగి వెళ్లండి')}</button>
-        <button class="gold" onclick="refreshLocks(false)">⟳ ${tr('Check Status','స్టేటస్ చూడండి')}</button>
+        <button class="gold" onclick="refreshLocks(false)">${tr('Check Status','స్టేటస్ చూడండి')}</button>
       </div>
     </div>`;
 }
@@ -2414,7 +2414,7 @@ function loadingScreenView(isSlow) {
         </div>
         ${isSlow ? `
           <div class="row" style="margin-top:18px">
-            <button class="gold" onclick="retryCloudSync(true)">⟳ ${tr('Retry Connection Now', 'ఇప్పుడే మళ్లీ ప్రయత్నించు')}</button>
+            <button class="gold" onclick="retryCloudSync(true)">${tr('Retry Connection Now', 'ఇప్పుడే మళ్లీ ప్రయత్నించు')}</button>
             <button class="ghost" onclick="dismissOfflineMode()">${tr('Continue Without Waiting', 'వేచి ఉండకుండా కొనసాగు')}</button>
           </div>` : ''}
       </div>
@@ -2439,7 +2439,7 @@ function offlineScreenView(errObj) {
           ${errObj && errObj.en ? `<div>3. ${esc(tr(errObj.en, errObj.te || errObj.en))}</div>` : ''}
         </div>
         <div class="row">
-          <button class="gold grow" onclick="retryCloudSync(true)">⟳ ${tr('Retry Internet Connection', 'మళ్లీ కనెక్ట్ చేయి')}</button>
+          <button class="gold grow" onclick="retryCloudSync(true)">${tr('Retry Internet Connection', 'మళ్లీ కనెక్ట్ చేయి')}</button>
           ${cachedReady ? `<button class="ghost" onclick="dismissOfflineMode()">${tr('Open Saved Device Data', 'సేవ్ చేసిన డేటా చూడు')}</button>` : ''}
           <button class="ghost" onclick="goHomeClean(false)">${tr('Go Home', 'హోమ్‌కు వెళ్లు')}</button>
         </div>
@@ -2469,7 +2469,7 @@ function errorScreenView(err) {
           <div style="margin-top:4px">${tr('Your stored records in local browser storage remain safe.', 'మీ పరికరంలో ఉన్న పాత రికార్డులు సురక్షితంగా ఉన్నాయి.')}</div>
         </div>
         <div class="row">
-          <button class="gold" onclick="retryCloudSync(true)">⟳ ${tr('Retry Sync', 'మళ్లీ ప్రయత్నించు')}</button>
+          <button class="gold" onclick="retryCloudSync(true)">${tr('Retry Sync', 'మళ్లీ ప్రయత్నించు')}</button>
           <button class="ghost" onclick="goHomeClean(${isStaff() ? 'true' : 'false'})">${tr('Back to Safe Home', 'హోమ్‌కు తిరిగి వెళ్లు')}</button>
           ${canShowDiag ? `<button class="ghost" onclick="copyTextSafe('${esc(diagText).replace(/'/g, '')}',tr('Error code copied','లోపం కోడ్ కాపీ అయింది'))">${tr('Copy Details', 'వివరాలు కాపీ')}</button>` : ''}
           <button class="ghost" onclick="hardRefreshApp()">${tr('Reload App', 'యాప్ రీలోడ్')}</button>
@@ -2547,7 +2547,7 @@ function ipRestrictedView(ipAddr) {
         </div>
         <div class="row">
           <button class="gold grow" onclick="requestPhoneIpApproval()">${tr('Send IP Approval Link to Owner Email', 'అడ్మిన్ ఈమెయిల్‌కు IP ఆమోదం లింక్ పంపు')}</button>
-          <button class="ghost" onclick="checkAdminIpGate(true)">⟳ ${tr('Check IP Again', 'మళ్లీ తనిఖీ చేయి')}</button>
+          <button class="ghost" onclick="checkAdminIpGate(true)">${tr('Check IP Again', 'మళ్లీ తనిఖీ చేయి')}</button>
           <button class="ghost" onclick="goHomeClean(false)">← ${tr('Borrower Home', 'హోమ్ పేజీ')}</button>
         </div>
       </div>
@@ -2870,7 +2870,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v43')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v44')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -3751,10 +3751,10 @@ function login(){
           ${tr('Direct doorstep weekly money lending & community Fixed/Recurring Deposit savings (7.0%-8.5% p.a. — +1.0% to +1.5% over outside banks) across Andhra Pradesh. Track 4-step applications, payment trend charts, Trust Tiers, and verified QR Certificates live in your Khata.','ఆంధ్రప్రదేశ్ గ్రామాల్లో వారపు రుణాలు మరియు బ్యాంకుల కంటే 1%-1.5% ఎక్కువ వడ్డీ (7.0%-8.5%) తో FD & RD పొదుపు పథకాలు, లైవ్ ట్రాకింగ్ & అధికారిక QR సర్టిఫికెట్లు.')}
         </p>
         <div class="row">
-          <button class="nf-play" onclick="document.getElementById('ph')?.focus()">▶ ${tr('Access My Khata','నా ఖాతాలోకి వెళ్లండి')}</button>
+          <button class="nf-play" onclick="document.getElementById('ph')?.focus()"><svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg> ${tr('Access My Khata','నా ఖాతాలోకి వెళ్లండి')}</button>
           <button class="gold" onclick="openApplicationForm()">+ ${tr('Apply for New Loan','కొత్త రుణ దరఖాస్తు')}</button>
           <button onclick="document.getElementById('savings-rail')?.scrollIntoView({behavior:'smooth',block:'center'})">${tr('FD & RD (8.5%)','FD & RD పొదుపు')}</button>
-          <button onclick="document.getElementById('loan-calc')?.scrollIntoView({behavior:'smooth',block:'center'})">ⓘ ${tr('Weekly Calculator','వారపు క్యాలిక్యులేటర్')}</button>
+          <button onclick="document.getElementById('loan-calc')?.scrollIntoView({behavior:'smooth',block:'center'})">${tr('Weekly Calculator','వారపు క్యాలిక్యులేటర్')}</button>
         </div>
       </div>
 
@@ -3974,7 +3974,7 @@ function login(){
         <a href="javascript:void(0)" onclick="openFairModal()">${tr('Lending Code & Terms','లెండింగ్ నియమావళి & నిబంధనలు')}</a>
       </div>
       <p class="mute" style="font-size:12px;margin:8px 0">${tr('Gangaya Finance · Independent Private Village Money Lending · Andhra Pradesh (Not an RBI Bank / NBFC)','గంగయ్య ఫైనాన్స్ · స్వంత ప్రైవేట్ గ్రామీణ మనీ లెండింగ్ · ఆంధ్రప్రదేశ్')}</p>
-      <p class="ver" style="margin:4px 0">${VER} · <a class="lk" href="javascript:void(0)" onclick="hardRefreshApp()">⟳ ${tr('Hard Refresh','రీఫ్రెష్')}</a></p>
+      <p class="ver" style="margin:4px 0">${VER} · <a class="lk" href="javascript:void(0)" onclick="hardRefreshApp()">${tr('Hard Refresh','రీఫ్రెష్')}</a></p>
     </div>
   </section>
   ${cookieBannerHtml}
@@ -4432,10 +4432,10 @@ async function cLogin(){
             <div class="err" id="cust_otp_err"></div>
             <div class="row" style="margin-top:12px;flex-wrap:wrap">
               <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
-              <button type="button" id="cust_otp_resend_btn" class="ghost" onclick="resendCustomerLoginOtp()">⟳ ${tr('Resend OTP','మళ్లీ OTP పంపు')}</button>
+              <button type="button" id="cust_otp_resend_btn" class="ghost" onclick="resendCustomerLoginOtp()">${tr('Resend OTP','మళ్లీ OTP పంపు')}</button>
               <button type="button" id="cust_otp_submit_btn" class="gold grow" onclick="submitCustomerLoginOtp()">${tr('Verify OTP & Sign In','OTP ధృవీకరించి లాగిన్ చేయండి')}</button>
             </div>`);
-          if (lData.emailSent !== false) startOtpCooldown('#cust_otp_resend_btn', Number(lData.resendCooldownSec || 60), `⟳ ${tr('Resend OTP','మళ్లీ OTP పంపు')}`);
+          if (lData.emailSent !== false) startOtpCooldown('#cust_otp_resend_btn', Number(lData.resendCooldownSec || 60), tr('Resend OTP','మళ్లీ OTP పంపు'));
           return;
         }
         verified = true;
@@ -4630,7 +4630,7 @@ function renderLoginCaptchaBox(scope) {
   return `<div id="cap_box_${s}" style="margin-top:10px;padding:10px 12px;border-radius:6px;background:var(--well);border:1px solid var(--line)">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
       <label for="cap_ans_${s}" style="margin:0;font-size:12px;font-weight:700">${tr('Security Check (CAPTCHA)','భద్రతా తనిఖీ (CAPTCHA)')}</label>
-      <button type="button" class="ghost" style="padding:3px 8px;font-size:11px" onclick="refreshLoginCaptcha(true)">↻ ${tr('New','మార్చు')}</button>
+      <button type="button" class="ghost" style="padding:3px 8px;font-size:11px" onclick="refreshLoginCaptcha(true)">${tr('New','మార్చు')}</button>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
       <div class="cap-svg-slot" style="min-width:136px;min-height:38px;display:flex;align-items:center;justify-content:center">${cap.svg || `<span class="mute" style="font-size:12px">${esc(cap.question || tr('Loading check...','లోడ్ అవుతోంది...'))}</span>`}</div>
@@ -4755,10 +4755,10 @@ async function pkGo(r){
           <div class="err" id="otp_2fa_err"></div>
           <div class="row" style="margin-top:12px;flex-wrap:wrap">
             <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
-            <button type="button" id="otp_2fa_resend_btn" class="ghost" onclick="resendAdmin2faCode()">⟳ ${tr('Resend Code','మళ్లీ కోడ్ పంపు')}</button>
+            <button type="button" id="otp_2fa_resend_btn" class="ghost" onclick="resendAdmin2faCode()">${tr('Resend Code','మళ్లీ కోడ్ పంపు')}</button>
             <button type="button" id="otp_2fa_verify_btn" class="gold grow" onclick="submitAdmin2faCode()">${tr('Verify & Unlock Admin','ధృవీకరించి అన్‌లాక్ చేయండి')}</button>
           </div>`);
-        if (gateData.emailSent !== false) startOtpCooldown('#otp_2fa_resend_btn', Number(gateData.resendCooldownSec || 60), `⟳ ${tr('Resend Code','మళ్లీ కోడ్ పంపు')}`);
+        if (gateData.emailSent !== false) startOtpCooldown('#otp_2fa_resend_btn', Number(gateData.resendCooldownSec || 60), tr('Resend Code','మళ్లీ కోడ్ పంపు'));
         return;
       }
       if (!res.ok || !gateData || !gateData.ok || gateData.ipBlocked) {
@@ -5665,7 +5665,7 @@ function staff(){
     ? `<button class="ghost" style="width:100%" onclick="switchCollectorView()">${tr('Collector view','కలెక్టర్ వ్యూ')}</button>`
     : (U.owner ? `<button class="ghost" style="width:100%" onclick="pkGo2()">${tr('Back to Admin','అడ్మిన్‌కు తిరిగి')}</button>` : '');
 
-  const topBtns = `<button class="ghost" onclick="openQuickJumpM()">⌘ ${tr('Quick Jump','త్వరిత శోధన')}</button>` + (adm ? `<button class="ghost" onclick="switchCollectorView()">${tr('Collector','కలెక్టర్')}</button>` : (U.owner ? `<button class="ghost" onclick="pkGo2()">${tr('Admin','అడ్మిన్')}</button>` : '')) + `<button class="ghost" onclick="out()">${tr('Sign out','సైన్ అవుట్')}</button>`;
+  const topBtns = `<button class="ghost" onclick="openQuickJumpM()"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg> ${tr('Quick Jump','త్వరిత శోధన')}</button>` + (adm ? `<button class="ghost" onclick="switchCollectorView()">${tr('Collector','కలెక్టర్')}</button>` : (U.owner ? `<button class="ghost" onclick="pkGo2()">${tr('Admin','అడ్మిన్')}</button>` : '')) + `<button class="ghost" onclick="out()">${tr('Sign out','సైన్ అవుట్')}</button>`;
   const roleTag = `<span class="chip nf-portal-chip">${adm ? tr('Admin Studio','అడ్మిన్ స్టూడియో') : tr('Collector Hub','కలెక్టర్ హబ్')}</span>`;
 
   let mainContent = '';
@@ -5678,7 +5678,7 @@ function staff(){
       <p class="mute">${esc((err && err.message) || String(err))}</p>
       <div class="row" style="margin-top:12px">
         <button class="gold" onclick="go('fa')">${tr('Back to Collections','వసూళ్లకు వెళ్లు')}</button>
-        <button class="ghost" onclick="retryCloudSync(true)">⟳ ${tr('Retry Sync','మళ్లీ సింక్')}</button>
+        <button class="ghost" onclick="retryCloudSync(true)">${tr('Retry Sync','మళ్లీ సింక్')}</button>
       </div>
     </div>`;
   }
@@ -5709,7 +5709,7 @@ function staff(){
             <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--brass)">${adm ? tr('COMMAND CENTER','కమాండ్ సెంటర్') : tr('VILLAGE OPERATIONS','గ్రామ ఆపరేషన్స్')}</div>
             <h2 style="font-size:26px;margin:2px 0 0">${validTab ? tr(...TABS[tab]) : tr('Page Not Found','పేజీ కనబడలేదు')}</h2>
           </div>
-          <div class="mute" style="font-size:12.5px">${VER} · <a class="lk" href="javascript:void(0)" onclick="hardRefreshApp()">⟳ ${tr('Refresh','రీఫ్రెష్')}</a></div>
+          <div class="mute" style="font-size:12.5px">${VER} · <a class="lk" href="javascript:void(0)" onclick="hardRefreshApp()">${tr('Refresh','రీఫ్రెష్')}</a></div>
         </div>
         ${lockBanner}
         ${adm ? renderPendingIpRequestsBanner() : ''}
@@ -8314,7 +8314,7 @@ function openQuickJumpM() {
   const tabs = adm ? Object.keys(TABS) : COLLECTOR_TABS;
   const ms = active().slice(0, 60);
   openM(`
-    <h3 style="margin:0 0 6px">⌘ ${tr('Quick Command & Member Jump','త్వరిత శోధన & విభాగ జంప్')}</h3>
+    <h3 style="margin:0 0 6px">${tr('Quick Command & Member Jump','త్వరిత శోధన & విభాగ జంప్')}</h3>
     <p class="mute" style="margin:0 0 10px;font-size:12px">${tr('Jump instantly to any section or search any borrower. (Shortcut: Ctrl+K)','ఏ విభాగానికైనా లేదా సభ్యుని ఖాతాకు త్వరగా వెళ్లండి.')}</p>
     <input id="qj_inp" data-live="1" placeholder="${tr('Type borrower name, phone, or tab...','పేరు, ఫోన్ లేదా విభాగం టైప్ చేయండి...')}" oninput="const v=this.value.toLowerCase();debounceInput('qj_flt',()=>{document.querySelectorAll('#qj_list .qj-row').forEach(el=>{el.style.display=el.dataset.s.includes(v)?'flex':'none'});},140)">
     <div class="pills" style="margin:10px 0">${tabs.map(t => `<button class="pill" onclick="closeM();go('${t}')">${tr(...TABS[t])}</button>`).join('')}</div>
@@ -8512,9 +8512,9 @@ function printIsolatedDoc(title, bodyHtml, opts) {
   <meta charset="utf-8">
   <title>${esc(title)}</title>
   <style>
-    @font-face { font-family: 'Bebas Neue'; font-style: normal; font-weight: 400; font-display: swap; src: url('${(typeof location!=='undefined'&&location.origin&&location.origin!=='null')?location.origin:''}/assets/fonts/bebas-neue-400.woff2') format('woff2'); }
-    @font-face { font-family: 'Plus Jakarta Sans'; font-style: normal; font-weight: 400 800; font-display: swap; src: url('${(typeof location!=='undefined'&&location.origin&&location.origin!=='null')?location.origin:''}/assets/fonts/plus-jakarta-sans.woff2') format('woff2'); }
-    @font-face { font-family: 'Noto Sans Telugu'; font-style: normal; font-weight: 400; font-display: swap; src: url('${(typeof location!=='undefined'&&location.origin&&location.origin!=='null')?location.origin:''}/assets/fonts/noto-sans-telugu-400.woff2') format('woff2'); }
+    @font-face { font-family: 'Bebas Neue'; font-style: normal; font-weight: 400; font-display: swap; src: url('${(typeof location!=='undefined'&&location.origin&&location.origin!=='null')?location.origin:''}/assets/fonts/bebas-neue-400.woff2') format('woff2'); unicode-range: U+0020-007E; }
+    @font-face { font-family: 'Plus Jakarta Sans'; font-style: normal; font-weight: 400 800; font-display: swap; src: url('${(typeof location!=='undefined'&&location.origin&&location.origin!=='null')?location.origin:''}/assets/fonts/plus-jakarta-sans.woff2') format('woff2'); unicode-range: U+0020-007E; }
+    @font-face { font-family: 'Noto Sans Telugu'; font-style: normal; font-weight: 400; font-display: swap; src: url('${(typeof location!=='undefined'&&location.origin&&location.origin!=='null')?location.origin:''}/assets/fonts/noto-sans-telugu-400.woff2') format('woff2'); unicode-range: U+0951-0952, U+0964-0965, U+0B83, U+0C00-0C7F, U+1CD5-1CD6, U+1CD8, U+1CDA, U+1CF2, U+200C-200D, U+25CC; }
     :root { --line: #E2E8F0; --ok: #15803D; --warn: #B45309; --mute: #525252; }
     .chip { display: inline-block; padding: 2px 8px; border-radius: 3px; font-size: 11px; font-weight: 700; text-transform: uppercase; }
     .chip.ok { background: #DCFCE7; color: #15803D; border: 1px solid #86EFAC; }
@@ -9862,7 +9862,7 @@ function openClientCalculatorM(mid) {
   openM(`
     <span class="chip ok">${tr('TRUST-TIER LOAN CALCULATOR · BORROWER YIELD PROTECTION','ట్రస్ట్-ఆధారిత రుణ క్యాలిక్యులేటర్')}</span>
     <h3 style="margin:8px 0 4px">${tr('Plan Your Weekly Installments & Tier Rate','మీ వారపు వాయిదా మరియు ట్రస్ట్ వడ్డీ ప్లానర్')}</h3>
-    <p class="mute" style="font-size:12.5px;margin-bottom:10px">${tr('Your Trust Score determines your Dynamic Tier fee (16%-20%). Higher Trust = Lower borrower cost, while keeping borrower rates strictly higher than FD/RD returns (9.5%-12.5% p.a.).','మీ ట్రస్ట్ స్కోర్ ఆధారంగా తక్కువ రుసుము (16%-20%) పొందండి.')}</p>
+    <p class="mute" style="font-size:12.5px;margin-bottom:10px">${tr('Your Trust Score determines your Dynamic Tier fee (16%-20%). Higher Trust = Lower borrower cost, while keeping borrower rates strictly higher than FD/RD returns (7.0%-8.5% p.a.).','మీ ట్రస్ట్ స్కోర్ ఆధారంగా తక్కువ రుసుము (16%-20%) పొందండి.')}</p>
     <div style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
         <span><b>${tr('Your Tier','మీ స్థాయి')}:</b> <span class="chip ok">${esc(off.tierName)} (${off.score}/900)</span></span>
@@ -11005,7 +11005,7 @@ function vSt(){
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             ${gate.ip && !ipList.includes(gate.ip) ? `<button type="button" class="ghost" onclick="manageAdminIp('add_ip', '${esc(gate.ip)}')">+ ${tr('Allow This IP', 'ఈ IP అనుమతించు')}</button>` : ''}
-            <button type="button" class="ghost" onclick="checkAdminIpGate(true)">⟳ ${tr('Refresh IP Status', 'IP స్థితి రిఫ్రెష్')}</button>
+            <button type="button" class="ghost" onclick="checkAdminIpGate(true)">${tr('Refresh IP Status', 'IP స్థితి రిఫ్రెష్')}</button>
             <button type="button" class="ghost" onclick="manageAdminIp('toggle_lock', '', { enabled: ${gate.lockEnabled === false ? 'true' : 'false'} })">${gate.lockEnabled === false ? tr('Enable IP Lock', 'IP లాక్ ఆన్ చేయి') : tr('Disable IP Lock', 'IP లాక్ ఆఫ్ చేయి')}</button>
           </div>
         </div>
@@ -11522,7 +11522,7 @@ function vLk(){
         <p class="mute" style="margin:4px 0 0;font-size:13px">${tr('Devices lock after 3 consecutive wrong passkeys. Review who attempted access, then Unlock or permanently Block.','వరుసగా 3 సార్లు తప్పు పాస్‌కీ నమోదు చేసిన పరికరాలు ఇక్కడ కనిపిస్తాయి. ఎవరు ప్రయత్నించారో చూసి అన్‌లాక్ లేదా బ్లాక్ చేయండి.')}</p>
       </div>
       <div class="row">
-        <button class="ghost" onclick="refreshLocks(false)">⟳ ${tr('Refresh','రీఫ్రెష్')}</button>
+        <button class="ghost" onclick="refreshLocks(false)">${tr('Refresh','రీఫ్రెష్')}</button>
         ${L.length>1?`<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="unlockAllDevices()">${tr('Unlock all','అన్నీ అన్‌లాక్')}</button>`:''}
       </div>
     </div>
@@ -11821,7 +11821,7 @@ function client(){
             </div>
 
             <div class="row" style="margin-top:20px">
-              ${d > 0 ? `<button class="nf-play" onclick="document.getElementById('pay-section')?.scrollIntoView({behavior:'smooth'})">▶ ${tr('Pay Installment Now','వాయిదా చెల్లించండి')}</button>` : ''}
+              ${d > 0 ? `<button class="nf-play" onclick="document.getElementById('pay-section')?.scrollIntoView({behavior:'smooth'})"><svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg> ${tr('Pay Installment Now','వాయిదా చెల్లించండి')}</button>` : ''}
               <button onclick="openClientCalculatorM('${m.id}')">${tr('Loan Tier Calculator','రుణ క్యాలిక్యులేటర్')}</button>
               <button onclick="window.cTab='deposits';draw()">${tr('FD & RD (+1.5%)','FD & RD పొదుపు')}</button>
               <button onclick="printPassbookDoc(mem('${m.id}'))">${tr('Passbook (PDF)','పాస్‌బుక్ PDF')}</button>
@@ -13210,7 +13210,7 @@ async function openGatewayM(mid, amtVal) {
       <span class="chip bad">${tr('TIMED OUT · QR VANISHED','టైమ్ అవుట్ · QR తొలగించబడింది')}</span>
       <h3 style="margin:10px 0 6px;color:var(--bad)">${tr('Payment Session Timed Out','చెల్లింపు సెషన్ టైమ్ అవుట్ అయింది')}</h3>
       <p id="gw_timeout_msg" class="mute" style="font-size:13px;line-height:1.5;margin:0 0 14px">${tr('This 5-minute QR scanner has expired and vanished for payment safety. Please refresh to generate a new QR scanner and start a new payment.','ఈ 5 నిమిషాల QR స్కానర్ గడువు ముగిసి భద్రత కోసం తొలగించబడింది. దయచేసి కొత్త QR స్కానర్ మరియు కొత్త చెల్లింపును ప్రారంభించడానికి రిఫ్రెష్ చేయండి.')}</p>
-      <button type="button" id="gw_refresh_btn" class="gold" onclick="openGatewayM('${esc(m.id)}',${reqAmt})">⟳ ${tr('Refresh for New QR Scanner & New Payment','కొత్త QR స్కానర్ & కొత్త చెల్లింపు కోసం రిఫ్రెష్ చేయండి')}</button>
+      <button type="button" id="gw_refresh_btn" class="gold" onclick="openGatewayM('${esc(m.id)}',${reqAmt})">${tr('Refresh for New QR Scanner & New Payment','కొత్త QR స్కానర్ & కొత్త చెల్లింపు కోసం రిఫ్రెష్ చేయండి')}</button>
     </div>
 
     <div id="gw_app_section" style="margin-bottom:10px">
@@ -13245,7 +13245,7 @@ async function openGatewayM(mid, amtVal) {
           <button type="button" id="gw_copy_amt_btn" class="ghost" onclick="copyTextSafe('${esc(String(Math.round(Number(order.amt || 0))))}',tr('Exact Amount Copied!','సరియైన మొత్తం కాపీ అయింది!'))">${tr('Copy ₹','మొత్తం కాపీ')}</button>
         </div>
         <button type="button" id="gw_notify_paid_btn" class="gold" onclick="requestGatewayAdminConfirm('${esc(order.orderId)}')" style="font-size:12.5px;padding:9px 10px">✓ ${tr('I Completed Payment · Notify Admin to Confirm','నేను చెల్లించాను · అడ్మిన్ నిర్ధారణ కోరు')}</button>
-        <button type="button" id="gw_verify_btn" class="ghost" onclick="checkGatewayStatus('${esc(order.orderId)}',{manual:true})" style="font-size:12px;padding:7px 10px">⟳ ${tr('Check Live Payment Status','లైవ్ చెల్లింపు స్టేటస్ చూడు')}</button>
+        <button type="button" id="gw_verify_btn" class="ghost" onclick="checkGatewayStatus('${esc(order.orderId)}',{manual:true})" style="font-size:12px;padding:7px 10px">${tr('Check Live Payment Status','లైవ్ చెల్లింపు స్టేటస్ చూడు')}</button>
         <div id="gw_live_status" class="mute" style="font-size:11.5px;line-height:1.45">${tr('Scan this clean No-Limit VPA QR (zero bank intent cap) & enter exact amount, or tap "Exact Amt QR" / "Copy VPA", then tap "I Completed Payment".','బ్యాంక్ లిమిట్ లేకుండా ఈ QR స్కాన్ చేసి ఖచ్చితమైన మొత్తం వేయండి, లేదా "Copy VPA" తో చెల్లించి పైన ఉన్న బటన్ నొక్కండి.')}</div>
       </div>
     </div>
