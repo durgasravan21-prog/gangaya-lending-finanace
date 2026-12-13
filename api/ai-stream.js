@@ -44,9 +44,26 @@ function formatDepositsReply(whoLabel, depSummary, isStaffView) {
   return `FD/RD Summary for ${whoLabel}: ${depSummary.count} account(s) (${depSummary.activeCount} active, ${depSummary.closedCount} closed), Total Verified Deposited = ${inr(depSummary.totalDeposited)}.${pfNote} Details: ${depSummary.details.slice(0, 4).join(' | ')}`;
 }
 
+function formatLateReply(whoLabel, lfRaw, bal, lastPay, visitDay, isStaffView) {
+  const lf = lfRaw || { enabled: false, overdueDays: 0, overdueWeeks: 0, lateFeeRs: 0, dueWithLateFeeRs: bal.dueRs };
+  const dueRs = Number(bal && bal.dueRs || 0);
+  const statusStr = dueRs <= 0
+    ? 'Loan Cleared (No overdue payments)'
+    : lf.overdueDays > 0
+      ? `OVERDUE (${lf.overdueDays} day(s) past due / ${lf.overdueWeeks} missed wk)`
+      : 'On Schedule (No overdue installments right now)';
+  const lpNote = lastPay ? `Last paid ${inr(lastPay.amt)} on ${lastPay.d}.` : 'No payments recorded yet.';
+  const dayNote = visitDay ? ` Collection day: ${visitDay}.` : '';
+  return `${isStaffView ? `Late Payment & Overdue Check for ${whoLabel}` : 'Your Late Payment & Overdue Check'}: ${statusStr}. Late fee policy: ${lf.enabled ? 'ENABLED' : 'OFF'}, Assessed late fee: ${inr(lf.lateFeeRs)}, Net due with late fee: ${inr(lf.dueWithLateFeeRs)}. ${lpNote}${dayNote}`;
+}
+
 function buildVerifiedReplyText(prompt, ctx) {
   const q = String(prompt || '').toLowerCase().trim();
   const isStaff = ctx.role === 'staff';
+  const lateRe = /\blate\b|late\s*(?:fee|pay|payment|charge)|overdue|penalty|fine|grace|miss(?:ed)?\s*(?:pay|payment|installment|week)|delay(?:ed)?|arrear|behind/i;
+  const depRe = /\bfd\b|\brd\b|fixed\s*deposit|recurring\s*deposit|deposit|saving|certificate|cert\b|fd\/rd|foreclos|lock.?in|15\s*day|settle|settlement|payout|maturity|mature/i;
+  const nextVisitRe = /\bnext\s*(?:pay|payment|due|collect|visit|installment|date)|visit\s*day|collection\s*day|which\s*day\b/i;
+  const pendRe = /\b(?:anything\s*pending|any\s*pending|what(?:'s| is)\s*pending|pending)\b/i;
   const asksPortfolio = isStaff && (
     /\b(all|portfolio|overall|total collected|everyone|every borrower|all borrower|all member|which customer|who has|queue|queues|pending settlement)\b/i.test(q)
     || !ctx.focusMember
@@ -86,12 +103,19 @@ function buildVerifiedReplyText(prompt, ctx) {
     const kycTxt = fk.status === 'verified' ? 'Verified & Locked ✓' : fk.status === 'submitted' ? 'Submitted (Pending Admin Verify)' : (fk.redo ? 'Re-upload Requested' : 'Pending (Not Submitted)');
     const payNote = fLastPay ? `Last payment: ${inr(fLastPay.amt)} on ${fLastPay.d}${fLastPay.mode === 'upi' && fLastPay.utr ? ' (UTR ' + fLastPay.utr + ')' : ''}.` : 'No repayments recorded yet.';
 
-    if (/\bfd\b|\brd\b|fixed\s*deposit|recurring\s*deposit|deposit|saving|certificate|cert\b|fd\/rd|foreclos|lock.?in|15\s*day|settle|settlement|payout|maturity|mature/i.test(q)) {
+    if (depRe.test(q)) {
       return formatDepositsReply(fm.name, ctx.focusDepositSummary, true);
     }
-    if (/late\s*fee|overdue|penalty|fine|grace/i.test(q)) {
-      const lf = ctx.focusLateInfo || { enabled: false, overdueDays: 0, overdueWeeks: 0, lateFeeRs: 0, dueWithLateFeeRs: fb.dueRs };
-      return `Late Fee & Overdue Check for ${fm.name}: Late fee policy is ${lf.enabled ? 'ENABLED' : 'disabled'}, Overdue days = ${lf.overdueDays} (${lf.overdueWeeks} wk), Late fee = ${inr(lf.lateFeeRs)}, Net Due + Late Fee = ${inr(lf.dueWithLateFeeRs)}.`;
+    if (lateRe.test(q)) {
+      return formatLateReply(fm.name, ctx.focusLateInfo, fb, fLastPay, fv.day, true);
+    }
+    if (pendRe.test(q)) {
+      const fds = ctx.focusDepositSummary || { pendProofs: [], count: 0 };
+      const pendRestr = (ctx.focusRestructures || []).filter((r) => r && r.status === 'pending').length;
+      return `Pending Items for ${fm.name}: Loan UPI proofs = ${ctx.focusPendingProofs}, FD/RD deposit proofs = ${fds.pendProofs.length}, Loan requests = ${ctx.focusPendingLoanReqs}, Restructure requests = ${pendRestr}, KYC = ${kycTxt}.`;
+    }
+    if (nextVisitRe.test(q)) {
+      return `Next Collection Schedule for ${fm.name}: Village = ${fv.name || '-'}, Weekly Collection Day = ${fv.day || 'Not set'}, Weekly Installment = ${fb.activeInstRs ? inr(fb.activeInstRs) : 'Rs. 0'}, Balance Due = ${inr(fb.dueRs)}. ${payNote}`;
     }
     if (/restruct|exten|holiday|hardship|schedule\s*change/i.test(q)) {
       const rrs = ctx.focusRestructures || [];
@@ -154,12 +178,19 @@ function buildVerifiedReplyText(prompt, ctx) {
   if (/^(hi|hello|hey|namaste|namaskaram|help|menu)\b/i.test(q) || /\bwhat can you\b/.test(q)) {
     return `Namaskaram ${m.name}! Ask anything about your own Khata (#${String(m.id || '').toUpperCase()}): "What is my balance due?", "Any FD/RD deposits?", "What is my loan principal?", "When was my last payment?", "Check my KYC status", "Late fee?", "Restructure?", or "How to pay via UPI?".`;
   }
-  if (/\bfd\b|\brd\b|fixed\s*deposit|recurring\s*deposit|deposit|saving|certificate|cert\b|fd\/rd|foreclos|lock.?in|15\s*day|settle|settlement|payout|maturity|mature/i.test(q)) {
+  if (depRe.test(q)) {
     return formatDepositsReply(m.name, ctx.depositSummary, false);
   }
-  if (/late\s*fee|overdue|fine|grace/i.test(q)) {
-    const lf = ctx.lateInfo || { enabled: false, overdueDays: 0, overdueWeeks: 0, lateFeeRs: 0, dueWithLateFeeRs: b.dueRs };
-    return `Your Late Fee Status: Policy is ${lf.enabled ? 'ACTIVE' : 'off'}, Overdue days = ${lf.overdueDays}, Late fee = ${inr(lf.lateFeeRs)}, Total payable including late fee = ${inr(lf.dueWithLateFeeRs)}.`;
+  if (lateRe.test(q)) {
+    return formatLateReply(m.name, ctx.lateInfo, b, lastPay, v.day, false);
+  }
+  if (pendRe.test(q)) {
+    const ds = ctx.depositSummary || { pendProofs: [] };
+    const pendRestr = (ctx.restructures || []).filter((r) => r && r.status === 'pending').length;
+    return `Your Pending Items (${m.name}): Loan UPI proofs awaiting verify = ${pendingProofs}, FD/RD deposit proofs awaiting verify = ${ds.pendProofs.length}, Pending restructure requests = ${pendRestr}, KYC Status = ${kycStatus.toUpperCase()}.`;
+  }
+  if (nextVisitRe.test(q)) {
+    return `Your Next Collection Visit: Village = ${v.name || '-'}, Weekly Collection Day = ${v.day || 'Your scheduled visit day'}, Weekly Installment = ${b.activeInstRs ? inr(b.activeInstRs) : 'Rs. 0'}, Remaining Balance = ${inr(b.dueRs)}.`;
   }
   if (/restruct|exten|holiday|hardship/i.test(q)) {
     const rrs = ctx.restructures || [];

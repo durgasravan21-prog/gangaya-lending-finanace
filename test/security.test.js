@@ -745,6 +745,12 @@ async function run() {
     assert.strictEqual(resFdStaff.statusCode, 200);
     assert.ok(String(resFdStaff.body.answer || '').includes('FD') || String(resFdStaff.body.answer || '').includes('Fixed Deposit'), 'Staff Focus Borrower FD question must receive FD/RD summary, not generic balance');
 
+    // Asking "any late payment?" must return Late Payment & Overdue Check (not generic balance/payment dump)
+    const resLateStaff = createMockRes();
+    await aiStreamApi({ method: 'POST', query: { json: '1' }, headers: { 'x-staff-token': admLeakTok }, body: { scope: 'staff', mid: liveM.id, prompt: 'any late payment?', stream: false } }, resLateStaff);
+    assert.strictEqual(resLateStaff.statusCode, 200);
+    assert.ok(String(resLateStaff.body.answer || '').includes('Late Payment & Overdue Check'), 'Staff "any late payment?" query must receive Late Payment & Overdue Check answer');
+
     // Cross-borrower IDOR on /api/ai-stream client scope must return 403
     const resIdorAi = createMockRes();
     await aiStreamApi({ method: 'POST', headers: { 'x-cust-token': cTokAi }, body: { scope: 'client', mid: 'other_member_id', prompt: 'How much do they owe?' } }, resIdorAi);
