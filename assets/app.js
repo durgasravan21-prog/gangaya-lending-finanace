@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v37';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v39';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -129,21 +129,32 @@ const dow=()=>new Date().toLocaleDateString('en-US',{weekday:'long',timeZone:'As
 const DAYS={Sunday:'ఆదివారం',Monday:'సోమవారం',Tuesday:'మంగళవారం',Wednesday:'బుధవారం',Thursday:'గురువారం',Friday:'శుక్రవారం',Saturday:'శనివారం'};
 const day=d=>tr(d,DAYS[d]);
 const uid=()=>Math.random().toString(36).slice(2,10);
-const emptyDB=()=>({villages:[],members:[],txns:[],proofs:[],notifs:[],locks:{},blocked:{},blockedPhones:{},reqs:[],chats:{},bugs:[],rcpts:[],kyc:{},pnotes:[],applications:[],announcements:[],customFields:[],fieldRequests:[],adminNotices:[],pendingFieldRequests:[],pendingAdminNotices:[],mailLogs:[]});
+const emptyDB=()=>({villages:[],members:[],txns:[],proofs:[],notifs:[],locks:{},blocked:{},blockedPhones:{},reqs:[],chats:{},bugs:[],rcpts:[],kyc:{},kycHistory:{},pnotes:[],applications:[],announcements:[],customFields:[],fieldRequests:[],adminNotices:[],pendingFieldRequests:[],pendingAdminNotices:[],mailLogs:[],deposits:[],depositProofs:[],restructureReqs:[]});
+const isDemoLeakItem=x=>Boolean(x&&(x.isDemo||x.isDemoAccount||x.isReadOnlyDemo||String(x.id||'').startsWith('DEMO-')||String(x.id||'').startsWith('demo_')||String(x.mid||'').startsWith('demo_')||String(x.tid||'').startsWith('demo_')||String(x.vid||'').startsWith('demo_')));
+function scrubDemoLeakFromDb(db){
+  if(!db||typeof db!=='object'||db.isDemoAccount||db.isReadOnlyDemo)return db;
+  ['members','villages','txns','proofs','rcpts','notifs','reqs','applications','deposits','depositProofs','restructureReqs'].forEach(k=>{
+    if(Array.isArray(db[k]))db[k]=db[k].filter(x=>!isDemoLeakItem(x));
+  });
+  if(db.kyc&&typeof db.kyc==='object'){Object.keys(db.kyc).forEach(k=>{if(String(k).startsWith('demo_'))delete db.kyc[k];});}
+  if(db.kycHistory&&typeof db.kycHistory==='object'){Object.keys(db.kycHistory).forEach(k=>{if(String(k).startsWith('demo_'))delete db.kycHistory[k];});}
+  return db;
+}
 let S;try{S=JSON.parse(localStorage.getItem('g_db'))}catch(e){}if(!S)S=emptyDB();
-S.locks=S.locks||{};S.blocked=S.blocked||{};S.blockedPhones=S.blockedPhones||{};S.pnotes=S.pnotes||[];S.applications=S.applications||[];S.announcements=S.announcements||[];S.customFields=S.customFields||[];S.fieldRequests=S.fieldRequests||[];S.adminNotices=S.adminNotices||[];S.pendingFieldRequests=S.pendingFieldRequests||[];S.pendingAdminNotices=S.pendingAdminNotices||[];S.mailLogs=S.mailLogs||[];
+S.locks=S.locks||{};S.blocked=S.blocked||{};S.blockedPhones=S.blockedPhones||{};S.pnotes=S.pnotes||[];S.applications=S.applications||[];S.announcements=S.announcements||[];S.customFields=S.customFields||[];S.fieldRequests=S.fieldRequests||[];S.adminNotices=S.adminNotices||[];S.pendingFieldRequests=S.pendingFieldRequests||[];S.pendingAdminNotices=S.pendingAdminNotices||[];S.mailLogs=S.mailLogs||[];S.deposits=S.deposits||[];S.depositProofs=S.depositProofs||[];S.restructureReqs=S.restructureReqs||[];S.kycHistory=S.kycHistory||{};
 
-// Purge legacy mock data from browser cache
+// Purge legacy mock data and any leaked demo receipts/records from browser cache
 const fakeIds=['m101','m102','m103','m1','m2','m3','m4','v1','v2','v3'];
 const badTxnIds=['9vlspwej','6h4d74eh','1d0xyz4u'];
 if(S&&S.members){
-  S.members=S.members.filter(m=>!fakeIds.includes(m.id));
-  S.villages=(S.villages||[]).filter(v=>!fakeIds.includes(v.id));
-  S.txns=(S.txns||[]).filter(t=>!fakeIds.includes(t.mid)&&!badTxnIds.includes(t.id));
-  S.proofs=(S.proofs||[]).filter(p=>!fakeIds.includes(p.mid));
-  S.rcpts=(S.rcpts||[]).filter(r=>!fakeIds.includes(r.mid)&&!badTxnIds.includes(r.tid)&&r.amt!==1);
+  S.members=S.members.filter(m=>!fakeIds.includes(m.id)&&!isDemoLeakItem(m));
+  S.villages=(S.villages||[]).filter(v=>!fakeIds.includes(v.id)&&!isDemoLeakItem(v));
+  S.txns=(S.txns||[]).filter(t=>!fakeIds.includes(t.mid)&&!badTxnIds.includes(t.id)&&!isDemoLeakItem(t));
+  S.proofs=(S.proofs||[]).filter(p=>!fakeIds.includes(p.mid)&&!isDemoLeakItem(p));
+  S.rcpts=(S.rcpts||[]).filter(r=>!fakeIds.includes(r.mid)&&!badTxnIds.includes(r.tid)&&r.amt!==1&&!isDemoLeakItem(r));
   S.rcpts.forEach(r=>{if(r.amt===18001)r.amt=18000;});
-  S.notifs=(S.notifs||[]).filter(n=>!fakeIds.includes(n.mid));
+  S.notifs=(S.notifs||[]).filter(n=>!fakeIds.includes(n.mid)&&!isDemoLeakItem(n));
+  scrubDemoLeakFromDb(S);
 }
 
 // Cloud / Server DB Synchronization
@@ -432,6 +443,8 @@ function getApiAuthPayload(opts){
   return {};
 }
 
+const isDemoPreviewSession = () => Boolean((S && (S.isDemoAccount || S.isReadOnlyDemo)) || (typeof U !== 'undefined' && U.role === 'c' && (S.members || []).some(x => x && (x.isDemoAccount || x.isReadOnlyDemo))));
+
 const save=(opts)=>{
   const nowTs=Date.now();
   if(typeof window!=='undefined'){
@@ -682,6 +695,20 @@ function syncGateFromServerResponse(data) {
   if (Object.prototype.hasOwnProperty.call(data, 'customerOtpEnabled')) {
     g.customerOtpEnabled = data.customerOtpEnabled !== false;
   }
+  if (Object.prototype.hasOwnProperty.call(data, 'demoPortalEnabled')) {
+    _serverGate.demoPortalEnabled = Boolean(data.demoPortalEnabled);
+    g.demoPortalEnabled = Boolean(data.demoPortalEnabled);
+    if (typeof S === 'object' && S && S.settings) S.settings.demoPortalEnabled = Boolean(data.demoPortalEnabled);
+  }
+  if (Object.prototype.hasOwnProperty.call(data, 'demoOpenedAt')) {
+    _serverGate.demoOpenedAt = Number(data.demoOpenedAt || 0);
+    g.demoOpenedAt = Number(data.demoOpenedAt || 0);
+    if (typeof S === 'object' && S && S.settings) S.settings.demoOpenedAt = Number(data.demoOpenedAt || 0);
+  }
+  if (data.demoPhone) {
+    _serverGate.demoPhone = data.demoPhone;
+    g.demoPhone = data.demoPhone;
+  }
   if (Array.isArray(data.allowedIps)) {
     _serverGate.allowedIps = data.allowedIps.slice();
     g.allowedIps = data.allowedIps.slice();
@@ -798,6 +825,62 @@ async function removeSelectedAdminIps() {
     return;
   }
   await manageAdminIp('remove_ips', '', { ips });
+}
+
+function isDemoPortalEnabledClient() {
+  if (typeof window !== 'undefined' && window.adminIpGate && typeof window.adminIpGate.demoPortalEnabled === 'boolean') {
+    return window.adminIpGate.demoPortalEnabled;
+  }
+  return Boolean(typeof S !== 'undefined' && S && S.settings && S.settings.demoPortalEnabled);
+}
+
+async function toggleAdminDemoPortal(enable) {
+  if (typeof safeFetch !== 'function') return;
+  try {
+    const res = await safeFetch('/api/admin-gate', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: enable ? 'open_demo' : 'close_demo' }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (res && res.ok && out && out.ok) {
+      syncGateFromServerResponse(out);
+      if (!enable) {
+        try { localStorage.removeItem('g_cust_db'); } catch (e) {}
+        toast(tr('Demo Account CLOSED & all temporary demo actions cleared ✓', 'డెమో ఖాతా మూసివేయబడింది & అన్ని డెమో వివరాలు క్లియర్ అయ్యాయి ✓'));
+      } else {
+        toast(tr('Demo Account OPENED ✓ (Mobile: 9000000001). Isolated sandbox active.', 'డెమో ఖాతా తెరవబడింది ✓ (మొబైల్: 9000000001)'));
+      }
+      draw();
+    } else {
+      toast((out && out.error) || tr('Could not update Demo portal status', 'డెమో స్థితి మార్చలేకపోయాము'));
+    }
+  } catch (e) {
+    toast(tr('Network error updating Demo portal', 'నెట్‌వర్క్ లోపం'));
+  }
+}
+
+function renderAdminDemoControlCard() {
+  if (typeof U === 'undefined' || U.role !== 'a') return '';
+  const open = isDemoPortalEnabledClient();
+  const dPhone = (typeof window !== 'undefined' && window.adminIpGate && window.adminIpGate.demoPhone) || '9000000001';
+  return `<div class="card" style="padding:12px 16px;border:1px solid ${open ? 'var(--ok-border)' : 'var(--line)'};border-left:4px solid ${open ? 'var(--ok)' : 'var(--brass)'};display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+    <div style="flex:1;min-width:220px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="chip ${open ? 'ok' : 'warn'}">${open ? tr('DEMO ACCOUNT OPEN ✓','డెమో ఖాతా ఓపెన్ ✓') : tr('NO DEMO · CLOSED & CLEARED','డెమో క్లోజ్ · క్లియర్')}</span>
+        <b>${tr('Client Portal Demo Account','క్లయింట్ పోర్టల్ డెమో ఖాతా')}</b> <code style="font-size:12px">${esc(dPhone)}</code>
+      </div>
+      <div class="mute" style="font-size:12px;margin-top:4px">${open
+        ? tr('All Client Portal actions (Proofs, Loans, KYC, Chat, Profile) work visibly in isolated Demo Mode only — ZERO data is ever added to Admin records.', 'అన్ని క్లయింట్ ఆప్షన్లు కేవలం డెమోలో మాత్రమే పనిచేస్తాయి — అసలు రికార్డులలో ఏవీ చేర్చబడవు.')
+        : tr('Demo login is currently closed & wiped clean. Click Open Demo when you want to inspect or test the Client Portal.', 'డెమో ఖాతా ప్రస్తుతం క్లోజ్ చేయబడింది & క్లియర్ ఉంది. పరిశీలించడానికి Open Demo నొక్కండి.')}</div>
+    </div>
+    <div class="row" style="gap:8px">
+      ${open
+        ? `<button type="button" class="bad" onclick="toggleAdminDemoPortal(false)">✕ ${tr('Close Demo & Clear All','డెమో క్లోజ్ & క్లియర్')}</button>`
+        : `<button type="button" class="gold" onclick="toggleAdminDemoPortal(true)">▶ ${tr('Open Demo Account','డెమో ఖాతా తెరువు')}</button>`}
+    </div>
+  </div>`;
 }
 if (isAppInstalled()) {
   window.pwaInstalled = true;
@@ -1098,6 +1181,7 @@ async function loadServerDB(manual){
         setCustomerToken('');
         setU({ role: null, phone: null });
         try { sessionStorage.removeItem('g_u'); } catch (e) {}
+        try { localStorage.removeItem('g_cust_db'); } catch (e) {}
         S = emptyDB();
       }
       if (typeof fetch === 'function' && typeof U !== 'undefined' && isStaff()) {
@@ -1110,6 +1194,8 @@ async function loadServerDB(manual){
       if (Array.isArray(data.announcements)) S.announcements = data.announcements;
       if (Array.isArray(data.customFields)) S.customFields = data.customFields;
       if (data.settings) S.settings = Object.assign({}, S.settings || {}, data.settings);
+      S.isDemoAccount = false;
+      S.isReadOnlyDemo = false;
       window.__firstSyncDone = true;
       if (typeof draw === 'function' && typeof U !== 'undefined' && !_ptConsumeInFlight) draw();
       return;
@@ -1150,6 +1236,8 @@ async function loadServerDB(manual){
       if (data.scope === 'customer') {
         const selfM = data.members[0];
         if (selfM && selfM.id) {
+          S.isDemoAccount = Boolean(data.isDemoAccount || data.isReadOnlyDemo || selfM.isDemoAccount || selfM.isReadOnlyDemo);
+          S.isReadOnlyDemo = Boolean(data.isReadOnlyDemo || selfM.isReadOnlyDemo);
           S.villages = mergeUnique(S.villages || [], data.villages || []);
           S.members = [selfM];
           S.txns = data.txns || [];
@@ -1187,27 +1275,38 @@ async function loadServerDB(manual){
           S.chats = data.chats || {};
           S.bugs = data.bugs || [];
           S.pnotes = data.pnotes || [];
+          if (Array.isArray(data.applications)) S.applications = data.applications;
+          if (Array.isArray(data.deposits)) S.deposits = data.deposits;
+          if (Array.isArray(data.depositProofs)) S.depositProofs = data.depositProofs;
+          if (Array.isArray(data.restructureReqs)) S.restructureReqs = data.restructureReqs;
+          if (data.kycHistory && typeof data.kycHistory === 'object') S.kycHistory = data.kycHistory;
           if (Array.isArray(data.announcements)) S.announcements = data.announcements;
           if (Array.isArray(data.customFields)) S.customFields = data.customFields;
           S.pendingFieldRequests = Array.isArray(data.pendingFieldRequests) ? data.pendingFieldRequests : [];
           S.pendingAdminNotices = Array.isArray(data.pendingAdminNotices) ? data.pendingAdminNotices : [];
           if (data.settings) S.settings = Object.assign({}, S.settings || {}, data.settings);
           if (typeof window !== 'undefined') window.__localMutSeq = (window.__localMutSeq || 0) + 1;
-          try{ localStorage.setItem('g_cust_db', JSON.stringify(S)); }catch(e){}
+          if (!S.isDemoAccount && !S.isReadOnlyDemo) {
+            try{ localStorage.setItem('g_cust_db', JSON.stringify(S)); }catch(e){}
+          }
         }
       } else if (remoteCount > 0 || (data.villages && data.villages.length > 0) || hasRemoteSec) {
+        if (S.isDemoAccount || S.isReadOnlyDemo) S = emptyDB();
+        S.isDemoAccount = false;
+        S.isReadOnlyDemo = false;
+        scrubDemoLeakFromDb(S);
         if (typeof window !== 'undefined' && (data.scope === 'staff' || data.scope === 'collector')) {
           window.__staffSyncedOnce = true;
           window.__localMutSeq = (window.__localMutSeq || 0) + 1;
         }
         const badTxnIds = ['9vlspwej', '6h4d74eh', '1d0xyz4u'];
-        S.villages = mergeUnique(S.villages || [], data.villages || []);
-        S.members = mergeUnique(S.members || [], data.members || []);
-        S.txns = mergeUnique(S.txns || [], data.txns || []).filter(t => !badTxnIds.includes(t.id));
-        S.rcpts = mergeUnique(S.rcpts || [], data.rcpts || []).filter(r => !badTxnIds.includes(r.tid) && r.amt !== 1);
+        S.villages = mergeUnique(S.villages || [], (data.villages || []).filter(x => !isDemoLeakItem(x)));
+        S.members = mergeUnique(S.members || [], (data.members || []).filter(x => !isDemoLeakItem(x)));
+        S.txns = mergeUnique(S.txns || [], (data.txns || []).filter(x => !isDemoLeakItem(x))).filter(t => !badTxnIds.includes(t.id));
+        S.rcpts = mergeUnique(S.rcpts || [], (data.rcpts || []).filter(x => !isDemoLeakItem(x))).filter(r => !badTxnIds.includes(r.tid) && r.amt !== 1 && !isDemoLeakItem(r));
         S.rcpts.forEach(r => { if (r.amt === 18001) r.amt = 18000; });
         const prevReqMapStaff = new Map((S.reqs || []).filter(Boolean).map(r => [r.id, r]));
-        S.reqs = mergeUnique(S.reqs || [], data.reqs || []).map(r => {
+        S.reqs = mergeUnique(S.reqs || [], (data.reqs || []).filter(x => !isDemoLeakItem(x))).map(r => {
           const old = r && prevReqMapStaff.get(r.id);
           if (!old) return r;
           const mR = Object.assign({}, r);
@@ -1216,16 +1315,26 @@ async function loadServerDB(manual){
           return mR;
         });
         const prevProofMap = new Map((S.proofs || []).filter(Boolean).map(p => [p.id, p]));
-        S.proofs = mergeUnique(S.proofs || [], data.proofs || []).map(p => {
+        S.proofs = mergeUnique(S.proofs || [], (data.proofs || []).filter(x => !isDemoLeakItem(x))).map(p => {
           const old = p && prevProofMap.get(p.id);
           return (old && !p.img && old.img) ? Object.assign({}, p, { img: old.img }) : p;
         });
-        S.notifs = mergeUnique(S.notifs || [], data.notifs || []);
+        S.notifs = mergeUnique(S.notifs || [], (data.notifs || []).filter(x => !isDemoLeakItem(x)));
+        S.deposits = mergeUnique(S.deposits || [], (data.deposits || []).filter(x => !isDemoLeakItem(x)));
+        const prevDepProofMap = new Map((S.depositProofs || []).filter(Boolean).map(p => [p.id, p]));
+        S.depositProofs = mergeUnique(S.depositProofs || [], (data.depositProofs || []).filter(x => !isDemoLeakItem(x))).map(p => {
+          const old = p && prevDepProofMap.get(p.id);
+          return (old && !p.img && old.img) ? Object.assign({}, p, { img: old.img }) : p;
+        });
+        S.restructureReqs = mergeUnique(S.restructureReqs || [], (data.restructureReqs || []).filter(x => !isDemoLeakItem(x)));
+        if (data.kycHistory && typeof data.kycHistory === 'object') {
+          S.kycHistory = Object.assign({}, S.kycHistory || {}, data.kycHistory);
+        }
         S.settings = Object.assign({}, S.settings || {}, data.settings || {});
         const nextKyc = Object.assign({}, S.kyc || {});
         if (data.kyc && typeof data.kyc === 'object') {
           for (const [mid, rk] of Object.entries(data.kyc)) {
-            if (!rk || typeof rk !== 'object') continue;
+            if (!rk || typeof rk !== 'object' || String(mid).startsWith('demo_')) continue;
             const ok = nextKyc[mid] || {};
             const merged = Object.assign({}, ok, rk);
             if (!rk.photo && ok.photo) merged.photo = ok.photo;
@@ -1239,7 +1348,8 @@ async function loadServerDB(manual){
         S.chats = Object.assign({}, S.chats || {}, data.chats || {});
         S.bugs = mergeUnique(S.bugs || [], data.bugs || []);
         S.pnotes = mergeUnique(S.pnotes || [], data.pnotes || []);
-        if (Array.isArray(data.applications)) S.applications = dedupeApplicationsClient(mergeUnique(S.applications || [], data.applications));
+        if (Array.isArray(data.applications)) S.applications = dedupeApplicationsClient(mergeUnique(S.applications || [], data.applications.filter(x => !isDemoLeakItem(x))));
+        scrubDemoLeakFromDb(S);
         if (Array.isArray(data.announcements)) S.announcements = data.announcements;
         if (Array.isArray(data.customFields)) S.customFields = data.customFields;
         if (Array.isArray(data.fieldRequests)) S.fieldRequests = data.fieldRequests;
@@ -1592,6 +1702,231 @@ function borrowerTrustScore(m) {
   return out;
 }
 
+/* ---------- Dynamic Tiers (#5/#19), Late Fees (#2), FD/RD Savings (#12), Chart (#3), Offline Sync (#15) ---------- */
+const FD_PLANS_CLIENT = [
+  { id: 'FD-6M', kind: 'fd', label: '6 Months Fixed Deposit', te: '6 నెలల ఫిక్స్‌డ్ డిపాజిట్', months: 6, tenureDays: 180, annualRatePct: 10.0, bankRatePct: 6.5, minAmount: 5000, prematurePenaltyPct: 2.0 },
+  { id: 'FD-12M', kind: 'fd', label: '12 Months Fixed Deposit', te: '12 నెలల ఫిక్స్‌డ్ డిపాజిట్', months: 12, tenureDays: 365, annualRatePct: 11.5, bankRatePct: 7.0, minAmount: 5000, prematurePenaltyPct: 2.0 },
+  { id: 'FD-24M', kind: 'fd', label: '24 Months Fixed Deposit', te: '24 నెలల ఫిక్స్‌డ్ డిపాజిట్', months: 24, tenureDays: 730, annualRatePct: 12.5, bankRatePct: 7.0, minAmount: 10000, prematurePenaltyPct: 2.0 }
+];
+const RD_PLANS_CLIENT = [
+  { id: 'RD-20W', kind: 'rd', label: '20 Weeks Weekly RD', te: '20 వారాల రికరింగ్ డిపాజిట్', weeks: 20, tenureDays: 140, annualRatePct: 9.5, bankRatePct: 6.0, minWeekly: 250, prematurePenaltyPct: 2.0 },
+  { id: 'RD-40W', kind: 'rd', label: '40 Weeks Weekly RD', te: '40 వారాల రికరింగ్ డిపాజిట్', weeks: 40, tenureDays: 280, annualRatePct: 10.5, bankRatePct: 6.5, minWeekly: 250, prematurePenaltyPct: 2.0 },
+  { id: 'RD-52W', kind: 'rd', label: '52 Weeks Annual RD', te: '52 వారాల వార్షిక RD', weeks: 52, tenureDays: 364, annualRatePct: 11.0, bankRatePct: 6.5, minWeekly: 500, prematurePenaltyPct: 2.0 }
+];
+function getDepositPlanClient(planId) {
+  const id = String(planId || '').toUpperCase();
+  return FD_PLANS_CLIENT.concat(RD_PLANS_CLIENT).find(p => p.id === id) || null;
+}
+function addDaysIsoClient(iso, days) {
+  const b = new Date(String(iso || ist()).slice(0, 10) + 'T00:00:00Z');
+  if (isNaN(b.getTime())) return ist();
+  b.setUTCDate(b.getUTCDate() + Number(days || 0));
+  return b.toISOString().slice(0, 10);
+}
+function calcDynamicLoanOfferClient(m, amount, weeks) {
+  const ts = m ? borrowerTrustScore(m) : { score: 550, tier: 'Starter', limit: 10000 };
+  const score = Number(ts.score || 550);
+  const amt = Math.max(0, Math.round(Number(amount || 0)));
+  const wks = Math.max(4, Math.min(52, Math.round(Number(weeks || 20) || 20)));
+  let tierName = 'Standard';
+  let flatFeePct = 20;
+  if (score >= 800) { tierName = 'Platinum'; flatFeePct = 16; }
+  else if (score >= 700) { tierName = 'Gold'; flatFeePct = 18; }
+  else if (score >= 620) { tierName = 'Silver'; flatFeePct = 19; }
+  const repay = amt > 0 ? Math.round(amt * (1 + (flatFeePct / 100) * (wks / 20))) : 0;
+  const interestAmt = Math.max(0, repay - amt);
+  const weekly = repay > 0 ? Math.max(1, Math.round(repay / wks)) : 0;
+  const annualizedYieldPct = Math.round(((flatFeePct * (52 / 20)) * 10)) / 10;
+  return { score, tierName, creditLimit: ts.limit, flatFeePct, annualizedYieldPct, amount: amt, weeks: wks, repay, interestAmt, weekly };
+}
+function computeLateFeeClient(m) {
+  const cfg = (S.settings && S.settings.lateFeeConfig) || {};
+  const enabled = cfg.enabled !== false;
+  const graceDays = Math.max(0, Math.min(30, Number(cfg.graceDays ?? 3)));
+  const weeklyFee = Math.max(0, Math.min(2000, Number(cfg.feePerWeekRs ?? cfg.weeklyFee ?? 50)));
+  const maxPct = Math.max(0, Math.min(30, Number(cfg.maxCapPct ?? cfg.maxPct ?? 10)));
+  const d = m ? due(m) : 0;
+  const c = m ? loanCycle(m) : { isClosed: true, amt: 0, inst: 0 };
+  if (!enabled || !m || d <= 0 || c.isClosed) {
+    return { enabled, overdueDays: 0, overdueWeeks: 0, lateFee: 0, netWithLateFee: d, graceDays, weeklyFee, maxPct };
+  }
+  const pays = (S.txns || []).filter(t => t.mid === m.id && t.type === 'pay').sort((a, b) => (a.ts || 0) - (b.ts || 0));
+  const loans = (S.txns || []).filter(t => t.mid === m.id && t.type === 'loan').sort((a, b) => (a.ts || 0) - (b.ts || 0));
+  const lastPayTs = pays.length ? (pays[pays.length - 1].ts || Date.now()) : (loans.length ? (loans[loans.length - 1].ts || Date.now()) : Date.now());
+  const daysSince = Math.max(0, Math.floor((Date.now() - lastPayTs) / 86400000));
+  const dueCycleDays = 7 + graceDays;
+  const overdueDays = Math.max(0, daysSince - dueCycleDays);
+  const overdueWeeks = overdueDays > 0 ? Math.ceil(overdueDays / 7) : 0;
+  const capRs = Math.round(((c.amt || 0) * maxPct) / 100);
+  const lateFee = Math.min(capRs || (weeklyFee * 4), overdueWeeks * weeklyFee);
+  return { enabled, overdueDays, overdueWeeks, lateFee, netWithLateFee: d + lateFee, graceDays, weeklyFee, maxPct };
+}
+function computeDepositMetricsClient(dep) {
+  if (!dep) return null;
+  const pCode = dep.planCode || dep.planId;
+  const plan = getDepositPlanClient(pCode) || {};
+  const kind = String(dep.type || dep.kind || plan.kind || 'fd').toLowerCase();
+  const ratePct = Number(dep.ratePa || dep.ratePct || plan.annualRatePct || (kind === 'fd' ? 11.5 : 10.5));
+  const bankRatePct = Number(dep.bankCompareRatePa || dep.bankRatePct || plan.bankRatePct || (kind === 'fd' ? 7.0 : 6.5));
+  const penaltyPct = Number(dep.earlyClosePenaltyPct ?? dep.prematurePenaltyPct ?? plan.earlyClosePenaltyPct ?? plan.prematurePenaltyPct ?? 2.0);
+  const todayIso = ist();
+  const startIso = String(dep.startDate || dep.d || todayIso).slice(0, 10);
+  const tenureDays = Math.max(30, Number(dep.tenureDays || plan.tenureDays || 365));
+  const maturityDate = String(dep.maturityDate || addDaysIsoClient(startIso, tenureDays)).slice(0, 10);
+  const elapsedDays = Math.max(0, Math.round((new Date(todayIso + 'T00:00:00Z') - new Date(startIso + 'T00:00:00Z')) / 86400000));
+  const progressPct = Math.max(0, Math.min(100, Math.round((elapsedDays / Math.max(1, tenureDays)) * 100)));
+  const isMatured = todayIso >= maturityDate;
+  if (kind === 'rd') {
+    const weekly = Math.max(0, Math.round(Number(dep.installmentAmt || dep.weeklyAmt || dep.amt || 0)));
+    const totalWeeks = Math.max(4, Math.round(Number(dep.tenureWeeks || plan.weeks || 20)));
+    const totalDeposited = Math.max(0, Math.round(Number(dep.totalDeposited ?? dep.depositedAmt ?? 0)));
+    const projectedPrincipal = weekly * totalWeeks;
+    const avgYears = ((totalWeeks + 1) / 2) / 52;
+    const interest = Math.round(projectedPrincipal * (ratePct / 100) * avgYears);
+    const bankInterest = Math.round(projectedPrincipal * (bankRatePct / 100) * avgYears);
+    const maturityValue = Number(dep.expectedMaturityAmt || (projectedPrincipal + interest));
+    const bankMaturityValue = projectedPrincipal + bankInterest;
+    const accruedInterest = Math.round(totalDeposited * (ratePct / 100) * (Math.min(elapsedDays, tenureDays) / 365) * 0.6);
+    const penaltyRs = isMatured ? 0 : Math.round((totalDeposited * penaltyPct) / 100);
+    const earlyInterest = isMatured ? accruedInterest : Math.round(accruedInterest * 0.45);
+    const payoutIfClosedToday = Math.max(0, totalDeposited + earlyInterest - penaltyRs);
+    return { kind: 'rd', planCode: pCode, ratePct, bankRatePct, penaltyPct, startDate: startIso, maturityDate, tenureDays, elapsedDays, progressPct, isMatured, weeklyAmt: weekly, totalWeeks, projectedPrincipal, totalDeposited, interest, maturityValue, bankMaturityValue, bankExtraRs: Math.max(0, maturityValue - bankMaturityValue), penaltyRs, earlyInterest, payoutIfClosedToday };
+  }
+  const principal = Math.max(0, Math.round(Number(dep.principal || dep.amt || 0)));
+  const verifiedDeposit = Number(dep.totalDeposited ?? dep.depositedAmt ?? 0);
+  const years = tenureDays / 365;
+  const maturityValue = Number(dep.expectedMaturityAmt || Math.round(principal * Math.pow(1 + (ratePct / 100) / 4, 4 * years)));
+  const bankMaturityValue = Math.round(principal * Math.pow(1 + (bankRatePct / 100) / 4, 4 * years));
+  const interest = Math.max(0, maturityValue - principal);
+  const accruedInterest = Math.round(verifiedDeposit * (ratePct / 100) * (Math.min(elapsedDays, tenureDays) / 365));
+  const penaltyRs = isMatured ? 0 : Math.round((verifiedDeposit * penaltyPct) / 100);
+  const earlyInterest = isMatured ? accruedInterest : Math.round(accruedInterest * 0.45);
+  const payoutIfClosedToday = Math.max(0, verifiedDeposit + earlyInterest - penaltyRs);
+  return { kind: 'fd', planCode: pCode, ratePct, bankRatePct, penaltyPct, startDate: startIso, maturityDate, tenureDays, elapsedDays, progressPct, isMatured, principal, projectedPrincipal: principal, totalDeposited: verifiedDeposit, interest, maturityValue, bankMaturityValue, bankExtraRs: Math.max(0, maturityValue - bankMaturityValue), penaltyRs, earlyInterest, payoutIfClosedToday };
+}
+function renderPaymentTrendChartSvg(m) {
+  if (!m) return '';
+  const pays = (S.txns || []).filter(t => t.mid === m.id && t.type === 'pay').sort((a, b) => (a.ts || 0) - (b.ts || 0)).slice(-12);
+  if (!pays.length) return '';
+  const W = 540, H = 156, padL = 38, padR = 16, padT = 18, padB = 28;
+  const maxVal = Math.max(100, ...pays.map(p => Number(p.amt || 0)));
+  const chartW = W - padL - padR, chartH = H - padT - padB;
+  const barGap = 8;
+  const barW = Math.max(14, Math.min(34, Math.floor((chartW - barGap * (pays.length - 1)) / pays.length)));
+  const stepX = pays.length > 1 ? (chartW - barW) / (pays.length - 1) : 0;
+  let pts = [];
+  const bars = pays.map((p, idx) => {
+    const x = padL + (pays.length === 1 ? chartW / 2 - barW / 2 : idx * stepX);
+    const val = Number(p.amt || 0);
+    const h = Math.max(4, Math.round((val / maxVal) * chartH));
+    const y = padT + (chartH - h);
+    pts.push(`${Math.round(x + barW / 2)},${Math.round(y)}`);
+    const dShort = String(p.d || '').slice(5);
+    return `<g><rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW}" height="${h}" rx="3" fill="#E50914" opacity="0.86"></rect><text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(11, y - 4).toFixed(1)}" text-anchor="middle" font-size="9" fill="currentColor" font-weight="700">${Math.round(val)}</text><text x="${(x + barW / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="9" fill="#999">${esc(dShort)}</text></g>`;
+  }).join('');
+  return `<div style="margin:14px 0;padding:12px;border-radius:8px;background:var(--well);border:1px solid var(--line)">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px">
+      <b style="font-size:13px">${tr('Partial Payment History & Repayment Trend Chart','చెల్లింపు చరిత్ర గ్రాఫ్')} (${pays.length})</b>
+      <span class="chip ok" style="font-size:10.5px">${tr('Cumulative Paid: ','మొత్తం చెల్లింపు: ')}${inr(pays.reduce((a, x) => a + Number(x.amt || 0), 0))}</span>
+    </div>
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;max-height:170px;display:block;color:var(--ink)" role="img" aria-label="Repayment trend chart">
+      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + chartH}" stroke="currentColor" stroke-opacity="0.25"/>
+      <line x1="${padL}" y1="${padT + chartH}" x2="${W - padR}" y2="${padT + chartH}" stroke="currentColor" stroke-opacity="0.25"/>
+      <text x="${padL - 4}" y="${padT + 8}" text-anchor="end" font-size="9" fill="#999">${maxVal}</text>
+      <text x="${padL - 4}" y="${padT + chartH}" text-anchor="end" font-size="9" fill="#999">0</text>
+      ${bars}
+      ${pts.length > 1 ? `<polyline fill="none" stroke="#46d369" stroke-width="2" points="${pts.join(' ')}"/>` : ''}
+    </svg>
+  </div>`;
+}
+function getOfflineQueue() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('g_offline_queue') || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch (e) { return []; }
+}
+function saveOfflineQueue(list) {
+  try { localStorage.setItem('g_offline_queue', JSON.stringify(Array.isArray(list) ? list : [])); } catch (e) {}
+}
+function queueOfflinePayment(mid, amt, mode, utr) {
+  const m = mem(mid);
+  const qList = getOfflineQueue();
+  const key = 'off_' + Date.now().toString(36) + '_' + uid();
+  qList.push({
+    id: key,
+    idempotencyKey: key,
+    mid,
+    memberName: m ? nm(m) : mid,
+    amt: Number(amt),
+    mode: mode || 'cash',
+    utr: utr || '',
+    receiptId: 'RCPT' + String(Date.now()).slice(-6),
+    queuedAt: Date.now(),
+    d: ist()
+  });
+  saveOfflineQueue(qList);
+  return qList;
+}
+async function syncOfflinePaymentQueue(silent) {
+  if (!isStaff()) return { synced: 0, remaining: getOfflineQueue().length };
+  const list = getOfflineQueue();
+  if (!list.length) {
+    if (!silent) toast(tr('Offline queue is empty', 'ఆఫ్‌లైన్ క్యూ ఖాళీగా ఉంది'));
+    return { synced: 0, remaining: 0 };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (!silent) toast(tr('Still offline — reconnect internet to sync queued payments', 'ఇంటర్నెట్ లేదు — ఆన్‌లైన్ వచ్చిన తర్వాత సింక్ చేయండి'));
+    return { synced: 0, remaining: list.length };
+  }
+  const rem = [];
+  let synced = 0;
+  for (const item of list) {
+    try {
+      const res = await safeFetch('/api/db', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(Object.assign({
+          action: 'record_payment',
+          mid: item.mid,
+          amt: Number(item.amt),
+          mode: item.mode || 'cash',
+          utr: item.utr || '',
+          receiptId: item.receiptId || ('RCPT' + String(Date.now()).slice(-6)),
+          idempotencyKey: item.idempotencyKey || item.id,
+          sendEmail: true
+        }, getApiAuthPayload()))
+      });
+      const out = res ? await res.json().catch(() => null) : null;
+      if (res && res.ok && out && out.ok) {
+        synced++;
+        if (out.txn && !S.txns.some(x => x && x.id === out.txn.id)) S.txns.push(out.txn);
+        if (out.rcpt && !S.rcpts.some(x => x && x.id === out.rcpt.id)) S.rcpts.push(out.rcpt);
+      } else {
+        rem.push(item);
+      }
+    } catch (e) {
+      rem.push(item);
+    }
+  }
+  saveOfflineQueue(rem);
+  if (synced > 0) {
+    try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
+    toast(tr(`Synced ${synced} offline payment(s) & emailed receipts ✓`, `${synced} ఆఫ్‌లైన్ చెల్లింపులు సర్వర్‌కు సింక్ అయ్యాయి ✓`));
+    draw();
+  } else if (!silent && rem.length) {
+    toast(tr(`${rem.length} offline item(s) still pending sync`, `${rem.length} ఆఫ్‌లైన్ చెల్లింపులు ఇంకా పెండింగ్‌లో ఉన్నాయి`));
+  }
+  return { synced, remaining: rem.length };
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('online', () => {
+    if (isStaff() && getOfflineQueue().length > 0) {
+      syncOfflinePaymentQueue(true);
+    }
+  });
+}
+
 function nextCollectionInfo(m) {
   const v = m ? vil(m.vid) : null;
   const targetDay = v && v.day ? v.day.trim() : '';
@@ -1830,7 +2165,7 @@ const MGMT=['fa','lg','nl','rm','nt','mb','ac','rc','pn','nf','su','bg','st','lk
 const STAFF_TAB_ALIASES={vr:'ac',co:'fa',notices:'nf'};
 const COLLECTOR_TABS=['fa','lg','nl','rm','rc','pn'];
 const ADMIN_ONLY_TABS=['nt','mb','ac','nf','su','bg','st','lk'];
-const CLIENT_TABS=['loan','passbook','agreement','notices','helpdesk','profile'];
+const CLIENT_TABS=['loan','passbook','deposits','agreement','notices','helpdesk','profile'];
 let _custSessionVerified = (typeof fetch !== 'function');
 let tab=location.hash.slice(1)||'',cflt='all',pay=null,remV='all',memV='all',q='';
 const isStaff=()=>U.role==='a'||U.role==='f';
@@ -1843,7 +2178,7 @@ function normalizeTabRoute(t) {
 
 function isTabAllowed(t) {
   t = normalizeTabRoute(t);
-  if (!t || t === 'privacy' || t === 'apply' || t.startsWith('vr-') || t === 'offline' || t === 'ac=adm') return true;
+  if (!t || t === 'privacy' || t === 'apply' || t.startsWith('vr-') || t.startsWith('vc-') || t === 'offline' || t === 'ac=adm') return true;
   if (t === 'error') return Boolean(_debugAllowed && isStaff());
   if (MGMT.includes(t)) {
     if (!isStaff()) return false;
@@ -2292,6 +2627,10 @@ function draw(){
       commitAppHtml(a, verifyView(tab.slice(3)));
       return;
     }
+    if (tab.startsWith('vc-')) {
+      commitAppHtml(a, verifyDepositCertView(tab.slice(3)));
+      return;
+    }
     if (tab === 'privacy') {
       commitAppHtml(a, privacyView());
       return;
@@ -2384,7 +2723,7 @@ function draw(){
         toast(tr('Session signed out for your security. Please log in again.', 'భద్రత కోసం సెషన్ ముగిసింది. మళ్లీ లాగిన్ చేయండి.'));
         return;
       }
-      if (['loan','passbook','agreement','notices','helpdesk','profile'].includes(tab)) {
+      if (['loan','passbook','deposits','agreement','notices','helpdesk','profile'].includes(tab)) {
         window.cTab = tab;
       } else if (tab && tab !== '') {
         commitAppHtml(a, head(tr('Page Not Found','పేజీ కనబడలేదు'), `<button class="ghost" onclick="out()">${tr('Sign out','సైన్ అవుట్')}</button>`) + `<div class="nf-state-shell">${notFoundView('#' + tab, 'client')}</div>`);
@@ -2524,7 +2863,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v37')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v39')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -4024,13 +4363,17 @@ async function cLogin(){
       const lData = await safeJson(lRes);
       if (lRes && lRes.ok && lData && lData.ok) {
         _loginCaptcha = null;
+        if ((lData.isDemoAccount || lData.isReadOnlyDemo) && m) m.isDemoAccount = true;
         if (lData.requiresOtp && lData.challengeId) {
           if ($('#e')) $('#e').textContent = '';
-          _pendingCustOtp = { challengeId: lData.challengeId, phone: p, m, v, maskedEmail: lData.maskedEmail || 'Email', emailSent: lData.emailSent };
+          _pendingCustOtp = { challengeId: lData.challengeId, phone: p, m, v, maskedEmail: lData.maskedEmail || 'Email', emailSent: lData.emailSent, isDemoAccount: Boolean(lData.isDemoAccount || lData.isReadOnlyDemo) };
+          const isDemoOtpChallenge = lData.mailCode === 'DEMO_OTP';
           openM(`<h3>${tr('Borrower Login OTP Verification','రుణగ్రహీత లాగిన్ OTP ధృవీకరణ')}</h3>
-            <p id="cust_otp_status" class="mute" style="line-height:1.5">${lData.emailSent === false
+            <p id="cust_otp_status" class="mute" style="line-height:1.5">${isDemoOtpChallenge
+              ? `<span class="chip ok" style="margin-right:6px">${tr('DEMO PORTAL OPEN','డెమో పోర్టల్')}</span> ${tr('Enter the fixed inspection OTP assigned to this Demo Client account. Actions work inside Demo Mode only and are never added to real records.','ఈ డెమో ఖాతా కోసం కేటాయించిన స్థిర OTP నమోదు చేయండి. చర్యలు కేవలం డెమోలో మాత్రమే పనిచేస్తాయి, అసలు రికార్డులలో చేర్చబడవు.')}`
+              : (lData.emailSent === false
               ? `<span style="color:var(--bad);font-weight:700">${tr('Email OTP could not be delivered right now.', 'ప్రస్తుతం ఈమెయిల్ OTP పంపలేకపోయాము.')}</span> ${tr('Please wait a moment and tap Resend OTP below, or ask Admin to check email settings.', 'దయచేసి కాసేపు ఆగి క్రింది Resend OTP నొక్కండి, లేదా అడ్మిన్‌ను సంప్రదించండి.')}`
-              : `${lData.alreadySent ? tr('Active 6-digit OTP was already emailed to','మీ క్రియాశీల 6-అంకెల OTP ఇప్పటికే ఈమెయిల్‌కు పంపబడింది') : tr('Enter the 6-digit login OTP sent to your registered email','మీ ఈమెయిల్‌కు పంపిన 6-అంకెల OTP నమోదు చేయండి')}: <b>${esc(lData.maskedEmail || 'Email')}</b> (${tr('check Inbox or Spam folder','ఇన్‌బాక్స్ లేదా స్పామ్ చూడండి')})`}</p>
+              : `${lData.alreadySent ? tr('Active 6-digit OTP was already emailed to','మీ క్రియాశీల 6-అంకెల OTP ఇప్పటికే ఈమెయిల్‌కు పంపబడింది') : tr('Enter the 6-digit login OTP sent to your registered email','మీ ఈమెయిల్‌కు పంపిన 6-అంకెల OTP నమోదు చేయండి')}: <b>${esc(lData.maskedEmail || 'Email')}</b> (${tr('check Inbox or Spam folder','ఇన్‌బాక్స్ లేదా స్పామ్ చూడండి')})`)}</p>
             <input id="cust_login_otp" type="text" inputmode="numeric" maxlength="6" placeholder="123456" autofocus onkeydown="if(event.key==='Enter')submitCustomerLoginOtp()">
             <div class="err" id="cust_otp_err"></div>
             <div class="row" style="margin-top:12px;flex-wrap:wrap">
@@ -4118,6 +4461,9 @@ async function resendCustomerLoginOtp() {
           cooldownSet = true;
           startOtpCooldown('#cust_otp_resend_btn', out.retryAfterSec, `⟳ ${tr('Resend OTP','మళ్లీ OTP పంపు')}`);
         }
+      } else if (out.mailCode === 'DEMO_OTP') {
+        if (statEl) statEl.innerHTML = `<span class="chip ok" style="margin-right:6px">${tr('DEMO PORTAL OPEN','డెమో పోర్టల్')}</span> ${tr('Fixed inspection OTP remains active for this Demo account (no email sent).','ఈ డెమో ఖాతా కోసం స్థిర OTP యాక్టివ్‌గా ఉంది (ఈమెయిల్ పంపబడదు).')}`;
+        toast(tr('Demo OTP active ✓', 'డెమో OTP యాక్టివ్ ✓'));
       } else if (out.emailSent) {
         if (statEl) statEl.innerHTML = `${tr('Fresh 6-digit login OTP sent to','కొత్త 6-అంకెల OTP పంపబడింది')}: <b>${esc(out.maskedEmail || pend.maskedEmail || 'Email')}</b> (${tr('check Inbox or Spam folder','ఇన్‌బాక్స్ లేదా స్పామ్ చూడండి')})`;
         toast(tr('Fresh login OTP emailed ✓', 'కొత్త లాగిన్ OTP పంపబడింది ✓'));
@@ -4167,6 +4513,10 @@ async function submitCustomerLoginOtp() {
       if (data.name) pend.m.name = data.name;
       if (data.te) pend.m.te = data.te;
       if (data.secVer) pend.m.secVer = data.secVer;
+      if (data.isDemoAccount || data.isReadOnlyDemo || pend.isDemoAccount || pend.isReadOnlyDemo) {
+        pend.m.isDemoAccount = true;
+        S.isDemoAccount = true;
+      }
       await finishCustomerLogin(pend.m, pend.v, pend.phone);
     } catch (e) {
       if (errEl) errEl.textContent = tr('Network error verifying OTP', 'నెట్‌వర్క్ లోపం');
@@ -4184,7 +4534,9 @@ function saveBorrowerSession(m, v, p) {
   m.trustedDevices = td.slice(-5);
   m.lastLogin = { ts: Date.now(), dev, ua: deviceSummary() };
   _custAuthHash = m.pass || '';
-  recordKnownUser({ role: 'Borrower', name: m.name, te: m.te, phone: p, mid: m.id, village: v ? v.name : '' });
+  if (!m.isDemoAccount && !m.isReadOnlyDemo) {
+    recordKnownUser({ role: 'Borrower', name: m.name, te: m.te, phone: p, mid: m.id, village: v ? v.name : '' });
+  }
   setU({ role: 'c', phone: p, secVer: m.secVer });
 }
 
@@ -4195,7 +4547,12 @@ async function finishCustomerLogin(m, v, p) {
   m.hasPass = true;
   if (!m.consent) m.consent = { ts: Date.now(), by: 'self' };
   saveBorrowerSession(m, v, p);
-  writeBootLoginCache({ phone: p, name: m.name, village: v ? v.name : '' });
+  if (m.isDemoAccount || m.isReadOnlyDemo) {
+    S.isDemoAccount = true;
+    S.members = [m];
+  } else {
+    writeBootLoginCache({ phone: p, name: m.name, village: v ? v.name : '' });
+  }
   if (typeof loadServerDB === 'function') await loadServerDB(true);
   draw();
 }
@@ -5293,6 +5650,7 @@ function staff(){
         </div>
         ${lockBanner}
         ${adm ? renderPendingIpRequestsBanner() : ''}
+        ${adm && tab === 'fa' ? renderAdminDemoControlCard() : ''}
         ${mainContent}
         <p class="ver" style="margin-top:8px">${VER} · <a class="lk" href="#privacy">${tr('Privacy Policy','గోప్యతా విధానం')}</a></p>
       </div>
@@ -5513,10 +5871,12 @@ const faPaged=renderListSliceWithPager('fa_members',ms,m=>{const d=due(m),ts=bor
     </div>
     <div class="row" style="justify-content:space-between;padding-top:8px;border-top:1px solid var(--line)">
       <span class="mute" style="font-size:11.5px">${pr}% ${tr('recovered','వసూలైంది')}</span>
-      <div class="row">${d<=0?`<span class="chip ok">${!loanOf(m).repay?tr('No loan','రుణం లేదు'):tr('Cleared','పూర్తయింది')}</span>`:`<button onclick="payM('${m.id}','cash')">${tr('Cash','నగదు')}</button><button class="gold" onclick="payM('${m.id}','upi')">UPI</button>`}</div>
+      <div class="row">${d<=0?`<span class="chip ok">${!loanOf(m).repay?tr('No loan','రుణం లేదు'):tr('Cleared','పూర్తయింది')}</span>`:`<button onclick="payM('${m.id}','cash')">${tr('Cash','నగదు')}</button><button class="gold" onclick="payM('${m.id}','upi')">UPI</button><button class="ghost" onclick="openOnSiteQrCollectM('${m.id}')" title="${tr('Generate On-Site Collection QR','QR కోడ్ చూపి వసూలు చేయండి')}">${tr('QR Collect','QR వసూలు')}</button>`}</div>
     </div>
   </div>`;},{limit:10});
-return `${renderMemberAutocompleteDatalist()}<div class="kpis"><div class="kpi"><span>${tr('Collected today','ఈ రోజు వసూలు')}</span><b class="amt">${inr(cash+upi)}</b><span style="font-size:12px;margin-top:4px">${tr('Cash','నగదు')} ${inr(cash)} · UPI ${inr(upi)}</span></div>
+const _offQ=getOfflineQueue();
+const _offBanner=(_offQ.length||(typeof navigator!=='undefined'&&navigator.onLine===false))?`<div class="card" style="border-left:4px solid ${navigator.onLine===false?'var(--bad)':'var(--warn)'};padding:12px 16px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px"><div><span class="chip ${navigator.onLine===false?'bad-t':'warn'}">${navigator.onLine===false?tr('OFFLINE MODE ACTIVE','ఆఫ్‌లైన్ మోడ్'):tr('OFFLINE QUEUE READY','ఆఫ్‌లైన్ క్యూ సిద్ధం')}</span> <b style="margin-left:6px">${_offQ.length} ${tr('queued field collection(s) waiting to sync','ఆఫ్‌లైన్ వసూళ్లు సర్వర్ సింక్ కోసం ఉన్నాయి')}</b><div class="mute" style="font-size:12px;margin-top:3px">${_offQ.slice(-3).map(x=>esc(x.memberName)+' '+inr(x.amt)+' ('+esc(x.mode)+')').join(' · ')}</div></div><div class="row"><button class="gold" onclick="syncOfflinePaymentQueue(false)" ${_offQ.length?'':'disabled'}>${tr('Sync Offline Queue Now →','ఆఫ్‌లైన్ క్యూ సింక్ చేయండి →')}</button></div></div>`:'';
+return `${_offBanner}${renderMemberAutocompleteDatalist()}<div class="kpis"><div class="kpi"><span>${tr('Collected today','ఈ రోజు వసూలు')}</span><b class="amt">${inr(cash+upi)}</b><span style="font-size:12px;margin-top:4px">${tr('Cash','నగదు')} ${inr(cash)} · UPI ${inr(upi)}</span></div>
 <div class="kpi"><span>${tr("Today's Route Target",'ఈ రోజు రూట్ లక్ష్యం')}</span><b class="amt" style="color:${routePct>=80?'var(--ok)':'var(--brass)'} !important">${routePct}%</b><div class="bar"><i style="width:${routePct}%"></i></div><span style="font-size:11.5px;margin-top:3px">${inr(todayCollRs)} / ${inr(todayExpectedRs)} (${dueTodayN} ${tr('due today','ఈ రోజు గడువు')})</span></div>
 <div class="kpi"><span>${tr('Paid today','ఈ రోజు చెల్లించినవారు')}</span><b class="amt">${paidN} / ${allBase.length}</b><div class="bar"><i style="width:${allBase.length?paidN/allBase.length*100:0}%"></i></div></div>
 <div class="kpi"><span>${tr('Village total due','గ్రామ మొత్తం బకాయి')}</span><b class="amt">${inr(tot)}</b></div>
@@ -5540,14 +5900,25 @@ return `${renderMemberAutocompleteDatalist()}<div class="kpis"><div class="kpi">
 })}</div>${faPaged.pagerHtml}`}
 function payM(id,mode){const m=mem(id),d=due(m);if(d<=0)return toast(tr('Loan already fully cleared','రుణం ఇప్పటికే పూర్తిగా చెల్లించబడింది'));
 const wkAmt=Math.min(loanOf(m).inst,d),wk2Amt=Math.min(loanOf(m).inst*2,d);
-openM(`<h3>${esc(nm(m))}</h3><p class="mute">${tr('Remaining due','మిగిలిన బకాయి')} ${inr(d)}</p><label for="amt">${tr('Amount','మొత్తం')}</label><input id="amt" type="number" min="1" max="${d}" value="${wkAmt}"><div class="pills" style="margin:8px 0 4px"><button type="button" class="pill" onclick="document.getElementById('amt').value='${wkAmt}'">${tr('1x Week','1 వారం')} (${inr(wkAmt)})</button>${wk2Amt>wkAmt?`<button type="button" class="pill" onclick="document.getElementById('amt').value='${wk2Amt}'">${tr('2x Weeks','2 వారాలు')} (${inr(wk2Amt)})</button>`:''}${d>wkAmt?`<button type="button" class="pill" onclick="document.getElementById('amt').value='${d}'">${tr('Full Close','పూర్తి క్లోజ్')} (${inr(d)})</button>`:''}</div>
-${mode==='upi'?`<label for="utr">${tr('UTR (optional, 12 digits)','UTR (ఐచ్ఛికం, 12 అంకెలు)')}</label><input id="utr" maxlength="12" inputmode="numeric">`:''}<div class="err" id="pe"></div>
-<div class="row" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button><button type="button" id="save_pay_btn" class="gold grow" onclick="savePay('${id}','${mode}')">${tr('Record payment','చెల్లింపు నమోదు')}</button></div>`)}
+const lfInfo=computeLateFeeClient(m);
+const isNetOff=(typeof navigator!=='undefined'&&navigator.onLine===false);
+openM(`<h3>${esc(nm(m))}</h3><p class="mute">${tr('Remaining due','మిగిలిన బకాయి')} ${inr(d)}${lfInfo.lateFee>0?` · <span style="color:var(--warn)">${tr('Overdue','ఆలస్యం')} ${lfInfo.overdueWeeks}w (${tr('Suggested Late Fee','ఆలస్యపు రుసుము')}: ${inr(lfInfo.lateFee)})</span>`:''}</p><label for="amt">${tr('Amount','మొత్తం')}</label><input id="amt" type="number" min="1" max="${d}" value="${wkAmt}"><div class="pills" style="margin:8px 0 4px"><button type="button" class="pill" onclick="document.getElementById('amt').value='${wkAmt}'">${tr('1x Week','1 వారం')} (${inr(wkAmt)})</button>${wk2Amt>wkAmt?`<button type="button" class="pill" onclick="document.getElementById('amt').value='${wk2Amt}'">${tr('2x Weeks','2 వారాలు')} (${inr(wk2Amt)})</button>`:''}${d>wkAmt?`<button type="button" class="pill" onclick="document.getElementById('amt').value='${d}'">${tr('Full Close','పూర్తి క్లోజ్')} (${inr(d)})</button>`:''}</div>
+${mode==='upi'?`<label for="utr">${tr('UTR (optional, 12 digits)','UTR (ఐచ్ఛికం, 12 అంకెలు)')}</label><input id="utr" maxlength="12" inputmode="numeric">`:''}
+<label class="chk" style="margin-top:8px"><input type="checkbox" id="pay_offline_chk" ${isNetOff?'checked':''}><span>${tr('Save to Offline Queue if signal is weak (auto-syncs when online)','ఇంటర్నెట్ లేకపోతే ఆఫ్‌లైన్ క్యూలో సేవ్ చేయి (ఆన్‌లైన్ రాగానే సింక్ అవుతుంది)')}</span></label>
+<div class="err" id="pe"></div>
+<div class="row" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button><button type="button" id="save_pay_btn" class="gold grow" onclick="savePay('${id}','${mode}')">${isNetOff?tr('Save Offline Receipt','ఆఫ్‌లైన్‌లో సేవ్ చేయి'):tr('Record payment','చెల్లింపు నమోదు')}</button></div>`)}
 async function savePay(id,mode){
   const m=mem(id),amtVal=$('#amt')?.value,utrVal=($('#utr')?.value||'').trim();
+  const forceOffline=Boolean($('#pay_offline_chk')?.checked)||(typeof navigator!=='undefined'&&navigator.onLine===false);
   const e=m?chk(m,amtVal,utrVal):'Unknown member';
   if(e)return $('#pe').textContent=e;
   if(!['cash','upi'].includes(mode))return $('#pe').textContent='Invalid mode';
+  if(forceOffline){
+    queueOfflinePayment(id,amtVal,mode,utrVal);
+    closeM();chime();
+    toast(tr('Saved to Offline Collection Queue — will sync automatically when online ✓','ఆఫ్‌లైన్ క్యూలో సేవ్ అయింది — ఇంటర్నెట్ రాగానే సర్వర్‌కు చేరుతుంది ✓'));
+    draw();return;
+  }
   const btn=$('#save_pay_btn');
   if(_nativeFetch||typeof fetch==='function'){
     if(btn){btn.disabled=true;btn.textContent=tr('Recording payment & issuing receipt...','చెల్లింపు నమోదు & రసీదు జారీ చేస్తోంది...');}
@@ -5587,13 +5958,41 @@ async function savePay(id,mode){
       draw();
       return;
     }catch(netErr){
-      if(btn){btn.disabled=false;btn.textContent=tr('Record payment','చెల్లింపు నమోదు');}
-      return $('#pe').textContent=tr('Network error — payment NOT saved. Check internet and retry.','నెట్‌వర్క్ లోపం — చెల్లింపు సేవ్ కాలేదు. మళ్లీ ప్రయత్నించండి.');
+      queueOfflinePayment(id,amtVal,mode,utrVal);
+      closeM();chime();
+      toast(tr('Network unreachable — payment queued offline & will auto-sync ✓','ఇంటర్నెట్ లేదు — ఆఫ్‌లైన్ క్యూలో సేవ్ అయింది ✓'));
+      draw();
+      return;
     }
   }
   const err=rec(id,amtVal,mode,utrVal,U.role==='a'?'Admin':'Collector');
   if(err)return $('#pe').textContent=err;
   closeM();chime();setTimeout(()=>showR(S.rcpts[S.rcpts.length-1].id),0);toast(tr('Payment recorded','చెల్లింపు నమోదైంది'));draw();
+}
+function openOnSiteQrCollectM(id){
+  const m=mem(id);if(!m)return;
+  const d=due(m);if(d<=0)return toast(tr('Loan already fully cleared','రుణం ఇప్పటికే పూర్తిగా చెల్లించబడింది'));
+  const l=loanOf(m);const wk=Math.min(l.inst||d,d);
+  const upi=getUpiId();const firm=(S.settings&&S.settings.firm)||'Gangaya Finance';
+  const upiStr=`upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(firm)}&am=${wk}&cu=INR&tn=${encodeURIComponent('Khata '+nm(m))}`;
+  openM(`
+    <span class="chip ok">${tr('ON-SITE QR COLLECTION · INSTANT RECEIPT','నేరుగా QR వసూలు · తక్షణ రసీదు')}</span>
+    <h3 style="margin:8px 0 4px">${esc(nm(m))} · ${inr(d)} ${tr('due','బకాయి')}</h3>
+    <p class="mute" style="font-size:12.5px;margin-bottom:10px">${tr('Have borrower scan this dynamic QR code on-site, then verify SMS alert & tap Record Paid below.','సభ్యుడికి ఈ QR చూపించి స్కాన్ చేయమని చెప్పండి, తర్వాత కింద చెల్లింపు నమోదు చేయండి.')}</p>
+    <div style="text-align:center;background:var(--well);border:1px solid var(--line);border-radius:8px;padding:14px">
+      <div id="qr_col_box" class="nf-qr-wrap">${buildQrSvg(upiStr,170)}</div>
+      <div style="margin-top:8px;font-weight:800;color:var(--brass)" id="qr_col_txt">${inr(wk)} → ${esc(upi)}</div>
+    </div>
+    <label for="amt" style="margin-top:10px">${tr('Collection Amount (₹)','వసూలు మొత్తం (₹)')}</label>
+    <input id="amt" type="number" min="1" max="${d}" value="${wk}" oninput="(function(v){var val=Math.max(1,Number(v||0));var u='upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(firm)}&am='+val+'&cu=INR&tn=${encodeURIComponent('Khata '+nm(m))}';var b=document.getElementById('qr_col_box');if(b)b.innerHTML=buildQrSvg(u,170);var t=document.getElementById('qr_col_txt');if(t)t.textContent=inr(val)+' → '+${JSON.stringify(upi)};})(this.value)">
+    <label for="utr">${tr('UPI Ref / UTR (optional 12 digits)','UPI Ref / UTR (ఐచ్ఛికం 12 అంకెలు)')}</label>
+    <input id="utr" maxlength="12" inputmode="numeric" placeholder="Optional 12-digit UTR">
+    <div class="err" id="pe"></div>
+    <div class="row" style="margin-top:12px">
+      <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button type="button" id="save_pay_btn" class="gold grow" onclick="savePay('${m.id}','upi')">${tr('Mark Paid via On-Site QR & Issue Receipt ✓','QR చెల్లింపు నమోదు & రసీదు జారీ ✓')}</button>
+    </div>
+  `);
 }
 
 
@@ -6865,6 +7264,54 @@ function vAc(){
       </div>
     </div>
 
+    <!-- Fixed Deposit (FD) & Recurring Deposit (RD) Proofs & Certificate Desk -->
+    ${(() => {
+      const deps = (S.deposits || []).slice().reverse();
+      const dProofs = (S.depositProofs || []).slice().reverse();
+      const pendDepProofs = dProofs.filter(x => x && x.status === 'pending');
+      return `<div class="card" style="margin-top:14px;border-top:3px solid var(--ok)">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <div>
+            <div style="font-size:11px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;color:var(--ok)">${tr('FIXED DEPOSIT (FD) & RECURRING DEPOSIT (RD) DESK','ఫిక్స్‌డ్ (FD) & రికరింగ్ డిపాజిట్ (RD) డెస్క్')}</div>
+            <h3 style="margin:2px 0 0">${tr('Verify FD/RD Deposit Proofs & Manage Certificates','FD/RD చెల్లింపు రుజువులు & సర్టిఫికెట్లు')}</h3>
+          </div>
+          <span class="chip ${pendDepProofs.length ? 'warn' : 'ok'}">${pendDepProofs.length} ${tr('Pending FD/RD Proofs','పెండింగ్ రుజువులు')} · ${deps.length} ${tr('Total Deposits','మొత్తం డిపాజిట్లు')}</span>
+        </div>
+        ${pendDepProofs.length ? `<div style="margin-bottom:12px">
+          <b style="font-size:12.5px;color:var(--warn)">${tr('Pending FD / RD UPI Proofs Awaiting Verification','ధృవీకరణ కోసం వేచి ఉన్న FD / RD రుజువులు')}</b>
+          ${pendDepProofs.map(dp => {
+            const m = mem(dp.mid);
+            const dep = deps.find(x => x.id === (dp.depositId || dp.depId));
+            return `<div class="item" style="margin-top:6px;background:rgba(229,9,20,0.06);border:1px solid var(--brass);border-radius:6px;padding:10px 12px;flex-wrap:wrap;gap:8px">
+              <div>
+                <b>${esc(m ? nm(m) : dp.mid)}</b> · <b>${inr(dp.amt)}</b> · <code>${esc(dep ? dep.certNo : (dp.certNo || dp.depositId || dp.depId))}</code> (${esc(dep ? String(dep.type || dep.kind || '').toUpperCase() : 'FD/RD')})
+                <div class="mute" style="font-size:12px">${esc(dp.d || '')} · UTR: <b>${esc(dp.utr || '-')}</b></div>
+              </div>
+              <div class="row">
+                <button class="gold" onclick="verifyDepositProofAdmin('${esc(dp.depositId || dp.depId)}','${esc(dp.id)}','verified')">${tr('Verify & Credit Deposit ✓','ధృవీకరించి జమ చేయి ✓')}</button>
+                <button class="bad" onclick="verifyDepositProofAdmin('${esc(dp.depositId || dp.depId)}','${esc(dp.id)}','rejected')">${tr('Reject','తిరస్కరించు')}</button>
+              </div>
+            </div>`;
+          }).join('')}
+        </div>` : ''}
+        ${deps.length ? deps.slice(0, 12).map(dep => {
+          const m = mem(dep.mid);
+          const met = computeDepositMetricsClient(dep);
+          const isClosed = ['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes(dep.status);
+          return `<div class="item" style="flex-wrap:wrap;gap:8px">
+            <div>
+              <b>${esc(m ? nm(m) : dep.mid)}</b> · <code>${esc(dep.certNo || dep.id)}</code> <span class="chip ${isClosed ? '' : dep.status === 'active' ? 'ok' : 'warn'}" style="font-size:10px">${esc((dep.status || 'pending_proof').toUpperCase())}</span>
+              <div class="mute" style="font-size:12px">${esc(String(dep.type || dep.kind || 'fd').toUpperCase())} (${esc(dep.planCode || dep.planId || '')}) · <b>${met.ratePct}% p.a.</b> (Bank ${met.bankRatePct}%) · ${tr('Deposited','జమ')}: <b>${inr(met.totalDeposited)}</b> · ${tr('Maturity','మెచ్యూరిటీ')}: <b>${inr(met.maturityValue)}</b> on ${esc(met.maturityDate)}</div>
+            </div>
+            <div class="row">
+              <button class="ghost" onclick="printDepositCertificate('${esc(dep.id)}')">${tr('Certificate PDF','సర్టిఫికెట్ PDF')}</button>
+              ${!isClosed && met.totalDeposited > 0 ? `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${met.isMatured ? tr('Close Matured','మెచ్యూర్ క్లోజ్') : tr('Close (-2% Fee)','ముందస్తు క్లోజ్')}</button>` : ''}
+            </div>
+          </div>`;
+        }).join('') : `<p class="mute" style="font-size:12.5px">${tr('No customer FD or RD deposits opened yet.','ఇంకా కస్టమర్ FD లేదా RD డిపాజిట్లు లేవు.')}</p>`}
+      </div>`;
+    })()}
+
     <!-- Full Customer KYC & Identity Directory -->
     <div class="card" style="margin-top:14px">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
@@ -6929,8 +7376,10 @@ const P = S.reqs.slice().sort((a, b) => {
   if (aPend && aUrg !== bUrg) return bUrg - aUrg;
   return (b.ts || 0) - (a.ts || 0);
 });
-const appsCard = adm ? `<div class="card" style="margin-bottom:14px;border-top:3px solid var(--ok)"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px"><h3 style="margin:0">${tr('Customer Applications & Email Onboarding','కస్టమర్ దరఖాస్తులు & ఈమెయిల్ నమోదు')}</h3><span class="chip ${APPS.some(a=>a.status==='pending')?'warn':'ok'}">${APPS.filter(a=>a.status==='pending').length} ${tr('Pending','పెండింగ్')}</span></div>${APPS.length ? APPS.map(app => `<div class="item" style="flex-wrap:wrap;gap:10px"><div><b>${esc(app.name)}</b> · ${esc(app.phone)} · <span class="chip" style="font-size:11px">${esc(app.email||'-')}</span> <span class="chip ${app.status==='approved'||app.status==='completed'?'ok':app.status==='rejected'?'bad-t':'warn'}" style="font-size:11px">${esc((app.status||'pending').toUpperCase())}</span><div class="mute" style="margin-top:3px">${esc(vl(vil(app.vid)))} · ${esc(app.occupation||'-')} ${app.amt?`· <b>${inr(app.amt)}</b> (${app.weeks||20} wks)`:''}</div><div class="mute" style="font-size:11.5px">${esc(app.address||'')} ${app.aadhaar?`· Aadhaar: XXXX-${esc(app.aadhaar)}`:''}</div></div>${app.status==='pending'?`<div class="row"><button class="gold" onclick="approveApplicationLocal('${app.id}')">${tr('Approve ✓','ఆమోదించు ✓')}</button><button class="bad" onclick="rejectApplicationLocal('${app.id}')">${tr('Decline','తిరస్కరించు')}</button></div>`:''}</div>`).join('') : `<p class="mute">${tr('No new customer applications submitted yet.','ఇంకా కొత్త దరఖాస్తులు రాలేదు.')}</p>`}</div>` : '';
-return appsCard + `<div class="card"><h3>${adm?tr('Disburse a loan','రుణం మంజూరు చేయండి'):tr('Request a loan','రుణం అభ్యర్థించండి')}</h3><div class="row"><div class="grow"><label for="lm">${tr('Member','సభ్యుడు')}</label><select id="lm">${active().slice().sort((a,b)=>nm(a).localeCompare(nm(b))).map(m=>{const k=S.kyc&&S.kyc[m.id];const kTag=k&&k.status==='verified'?' [Docs Locked ✓]':k&&k.status==='submitted'?' [Verify Pending]':'';return `<option value="${m.id}">${esc(nm(m))} · ${esc(vl(vil(m.vid)))} (${esc(m.phone||'')})${kTag}</option>`;}).join('')}</select></div><div class="grow"><label for="la">${tr('Principal','అసలు')}</label><input id="la" type="number" data-live="1" oninput="calcNewLoanPreview(this.value)"></div><div class="grow"><label for="lr">${tr('Repayable','చెల్లించాల్సినది')}</label><input id="lr" type="number" data-live="1" oninput="this.dataset.auto='0'"></div><div class="grow"><label for="li">${tr('Installment','వాయిదా')}</label><input id="li" type="number" data-live="1" oninput="this.dataset.auto='0'"></div></div><div class="err" id="le"></div><div class="row"><button class="gold" onclick="${adm?'disb()':'reqL()'}">${adm?tr('Disburse','మంజూరు'):tr('Submit request','అభ్యర్థన పంపు')}</button>${adm?'':`<button class="ghost" onclick="openUrgencyLoanM($('#lm')?.value||'')">${tr('Quarterly Urgency Loan (With Proofs)','త్రైమాసిక అత్యవసర రుణం')}</button>`}</div></div>
+const appsCard = adm ? `<div class="card" style="margin-bottom:14px;border-top:3px solid var(--ok)"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px"><h3 style="margin:0">${tr('Customer Applications & Status Tracking','కస్టమర్ దరఖాస్తులు & స్టేటస్ ట్రాకింగ్')}</h3><span class="chip ${APPS.some(a=>a.status==='pending'||a.status==='under_review')?'warn':'ok'}">${APPS.filter(a=>a.status==='pending'||a.status==='under_review').length} ${tr('Pending / Review','పెండింగ్ / సమీక్ష')}</span></div>${APPS.length ? APPS.map(app => `<div class="item" style="flex-wrap:wrap;gap:10px"><div><b>${esc(app.name)}</b> · ${esc(app.phone)} · <span class="chip" style="font-size:11px">${esc(app.email||'-')}</span> <span class="chip ${app.status==='approved'||app.status==='completed'?'ok':app.status==='rejected'?'bad-t':'warn'}" style="font-size:11px">${esc((app.status||'pending').replace('_',' ').toUpperCase())}</span><div class="mute" style="margin-top:3px">${esc(vl(vil(app.vid)))} · ${esc(app.occupation||'-')} ${app.amt?`· <b>${inr(app.amt)}</b> (${app.weeks||20} wks)`:''}</div><div class="mute" style="font-size:11.5px">${esc(app.address||'')} ${app.aadhaar?`· Aadhaar: XXXX-${esc(app.aadhaar)}`:''}</div></div>${(app.status==='pending'||app.status==='under_review')?`<div class="row">${app.status==='pending'?`<button class="ghost" onclick="setAppStatusAdmin('${app.id}','under_review')">${tr('Under Review','సమీక్షలో పెట్టు')}</button>`:''}<button class="gold" onclick="approveApplicationLocal('${app.id}')">${tr('Approve ✓','ఆమోదించు ✓')}</button><button class="bad" onclick="rejectApplicationLocal('${app.id}')">${tr('Decline','తిరస్కరించు')}</button></div>`:''}</div>`).join('') : `<p class="mute">${tr('No new customer applications submitted yet.','ఇంకా కొత్త దరఖాస్తులు రాలేదు.')}</p>`}</div>` : '';
+const restReqs = (S.restructureReqs || []).filter(r => r && mem(r.mid)).slice().reverse();
+const restCard = adm ? `<div class="card" style="margin-bottom:14px;border-top:3px solid var(--warn)"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">${tr('Loan Restructuring & Hardship Extension Queue','రుణ పొడిగింపు & రీస్ట్రక్చర్ అభ్యర్థనలు')}</h3><span class="chip ${restReqs.some(r=>r.status==='pending')?'warn':'ok'}">${restReqs.filter(r=>r.status==='pending').length} ${tr('Pending','పెండింగ్')}</span></div>${restReqs.length ? restReqs.map(r => { const rm = mem(r.mid); return `<div class="item" style="flex-wrap:wrap;gap:8px"><div><b>${esc(nm(rm))}</b> · <span class="chip ${r.status==='approved'?'ok':r.status==='rejected'?'bad-t':'warn'}" style="font-size:10.5px">${esc(String(r.status||'pending').toUpperCase())}</span><div class="mute" style="font-size:12px;margin-top:2px">${tr('Extend','పొడిగింపు')}: <b>+${Number(r.extraWeeks||4)} wks</b> · ${tr('New Inst','కొత్త వాయిదా')}: <b>${inr(r.requestedInst||0)}/wk</b>${r.holidayWeeks?` · ${Number(r.holidayWeeks)}w payment holiday`:''} · ${esc(r.reason||'Hardship')}</div></div>${r.status==='pending'?`<div class="row"><button class="gold" onclick="resolveRestructureAdmin('${r.id}','approved')">${tr('Approve Restructure ✓','ఆమోదించు ✓')}</button><button class="bad" onclick="resolveRestructureAdmin('${r.id}','rejected')">${tr('Reject','తిరస్కరించు')}</button></div>`:''}</div>`; }).join('') : `<p class="mute" style="font-size:12.5px">${tr('No borrower restructuring requests submitted.','ఇంకా రీస్ట్రక్చర్ అభ్యర్థనలు లేవు.')}</p>`}</div>` : '';
+return appsCard + restCard + `<div class="card"><h3>${adm?tr('Disburse a loan','రుణం మంజూరు చేయండి'):tr('Request a loan','రుణం అభ్యర్థించండి')}</h3><div class="row"><div class="grow"><label for="lm">${tr('Member','సభ్యుడు')}</label><select id="lm">${active().slice().sort((a,b)=>nm(a).localeCompare(nm(b))).map(m=>{const k=S.kyc&&S.kyc[m.id];const kTag=k&&k.status==='verified'?' [Docs Locked ✓]':k&&k.status==='submitted'?' [Verify Pending]':'';return `<option value="${m.id}">${esc(nm(m))} · ${esc(vl(vil(m.vid)))} (${esc(m.phone||'')})${kTag}</option>`;}).join('')}</select></div><div class="grow"><label for="la">${tr('Principal','అసలు')}</label><input id="la" type="number" data-live="1" oninput="calcNewLoanPreview(this.value)"></div><div class="grow"><label for="lr">${tr('Repayable','చెల్లించాల్సినది')}</label><input id="lr" type="number" data-live="1" oninput="this.dataset.auto='0'"></div><div class="grow"><label for="li">${tr('Installment','వాయిదా')}</label><input id="li" type="number" data-live="1" oninput="this.dataset.auto='0'"></div></div><div class="err" id="le"></div><div class="row"><button class="gold" onclick="${adm?'disb()':'reqL()'}">${adm?tr('Disburse','మంజూరు'):tr('Submit request','అభ్యర్థన పంపు')}</button>${adm?'':`<button class="ghost" onclick="openUrgencyLoanM($('#lm')?.value||'')">${tr('Quarterly Urgency Loan (With Proofs)','త్రైమాసిక అత్యవసర రుణం')}</button>`}</div></div>
 <div class="card"><h3>${tr('Approval queue','ఆమోద క్యూ')} (${P.filter(p=>mem(p.mid)).length})</h3>${(()=>{const nlPaged=renderListSliceWithPager('nl_reqs',P.filter(p=>mem(p.mid)),p => {
   const m = mem(p.mid);
   if (!m) return '';
@@ -6974,10 +7423,12 @@ return appsCard + `<div class="card"><h3>${adm?tr('Disburse a loan','రుణ�
         <div class="mute" style="font-size:11px;margin-top:4px">
           ${p.by ? tr('Requested by: ','కోరినవారు: ') + esc(p.by) : ''}
           ${timeLabel ? ` · ${esc(timeLabel)}` : ''}
+          ${(p.guarantor && p.guarantor.name) || (m.guarantor && m.guarantor.name) ? ` · <b style="color:var(--ok)">Guarantor: ${esc((p.guarantor && p.guarantor.name) || (m.guarantor && m.guarantor.name))} (${esc((p.guarantor && p.guarantor.phone) || (m.guarantor && m.guarantor.phone) || '-')})</b>` : ''}
           ${p.reason ? ` · <span style="color:var(--bad)">${esc(p.reason)}</span>` : ''}
         </div>
       </div>
       <div class="row">
+        <button class="ghost" style="font-size:11.5px" onclick="openGuarantorM('${m.id}')">${tr('Guarantor','హామీదారు')}</button>
         ${isUrg ? `<button class="ghost" onclick="viewUrgencyProof('${p.id}')">${tr('Inspect Proofs','రుజువులు చూడు')}</button>` : ''}
         ${isActionable && adm ? `
           <button class="gold" onclick="apvM('${p.id}')">${isWaiting ? tr('Disburse Now','ఇప్పుడే మంజూరు') : tr('Approve & Disburse','ఆమోదించు & మంజూరు')}</button>
@@ -7818,7 +8269,7 @@ function loadAiAssistantModule(){
   if(_aiScriptLoading)return _aiScriptLoading;
   _aiScriptLoading=new Promise((resolve)=>{
     const sc=document.createElement('script');
-    sc.src='/assets/ai-assistant.js?v=37';
+    sc.src='/assets/ai-assistant.js?v=39';
     sc.defer=true;
     sc.onload=()=>resolve((typeof window!=='undefined'&&window.__GF_AI_ASSISTANT)||null);
     sc.onerror=()=>resolve(null);
@@ -7963,6 +8414,11 @@ function buildPerPageSignHtml(sp) {
 function printIsolatedDoc(title, bodyHtml, opts) {
   const neutral = Boolean(opts && opts.neutral);
   const singlePage = Boolean(opts && opts.singlePage);
+  const paperColor = (opts && opts.paperColor === 'green') ? 'green' : 'white';
+  const isGreenPaper = paperColor === 'green';
+  const pageBg = isGreenPaper ? '#d7eedb' : '#ffffff';
+  const inkColor = isGreenPaper ? '#0f2b14' : '#141414';
+  const borderCol = isGreenPaper ? '#1b5e20' : '#141414';
   const signPerPage = (!singlePage && opts && opts.signPerPage) ? opts.signPerPage : null;
   const pageSignHtml = signPerPage ? buildPerPageSignHtml(signPerPage) : '';
   const w = window.open('', '_blank', 'width=860,height=920,menubar=no,toolbar=no,location=no,status=no');
@@ -7989,19 +8445,23 @@ function printIsolatedDoc(title, bodyHtml, opts) {
     @page {
       size: A4 portrait;
       margin: ${singlePage ? '8mm 10mm 8mm 10mm' : '12mm 14mm 15mm 14mm'};
+      ${isGreenPaper ? 'background: #d7eedb;' : ''}
       ${singlePage ? '' : `@bottom-center {
         content: "Page " counter(page) " of " counter(pages);
         font-family: "Plus Jakarta Sans", system-ui, sans-serif;
         font-size: 9px;
-        color: #555555;
+        color: ${isGreenPaper ? '#1b5e20' : '#555555'};
       }`}
     }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    html {
+      ${isGreenPaper ? 'background: #d7eedb !important;' : ''}
+    }
     body {
       margin: 0;
       padding: 24px;
-      background: ${neutral ? '#ECECEC' : '#141414'};
-      color: #141414;
+      background: ${isGreenPaper ? '#b8d9be' : (neutral ? '#ECECEC' : '#141414')};
+      color: ${inkColor};
       font-family: "Plus Jakarta Sans", "Noto Sans Telugu", system-ui, -apple-system, sans-serif;
       font-size: 13px;
       line-height: 1.5;
@@ -8009,13 +8469,20 @@ function printIsolatedDoc(title, bodyHtml, opts) {
     .print-doc-container {
       max-width: 780px;
       margin: 0 auto;
-      background: #ffffff;
-      border: ${neutral ? '2px solid #141414' : '1px solid #2b2b2b'};
-      border-top: ${neutral ? '4px solid #141414' : '5px solid #E50914'};
+      background: ${pageBg} !important;
+      border: ${neutral ? `2px solid ${borderCol}` : '1px solid #2b2b2b'};
+      border-top: ${neutral ? `4px solid ${borderCol}` : '5px solid #E50914'};
       border-radius: ${neutral ? '2px' : '6px'};
       padding: 32px;
       box-shadow: ${neutral ? '0 8px 28px rgba(0,0,0,0.12)' : '0 18px 48px rgba(0,0,0,0.55)'};
       position: relative;
+    }
+    .nf-pn-sheet-break {
+      page-break-before: always;
+      break-before: page;
+      margin-top: 24px;
+      padding-top: 20px;
+      border-top: 2px dashed ${isGreenPaper ? '#2e7d32' : '#999999'};
     }
     .print-toolbar {
       max-width: 780px;
@@ -8074,8 +8541,8 @@ function printIsolatedDoc(title, bodyHtml, opts) {
     .nf-page-sign-bar {
       margin-top: 14px;
       padding: 8px 10px 4px;
-      border-top: 1.5px solid #222222;
-      background: #ffffff;
+      border-top: 1.5px solid ${isGreenPaper ? '#1b5e20' : '#222222'};
+      background: ${pageBg};
       display: flex;
       justify-content: space-between;
       align-items: flex-end;
@@ -8094,16 +8561,17 @@ function printIsolatedDoc(title, bodyHtml, opts) {
       min-width: 148px;
     }
     @media print {
-      ${singlePage ? 'html, body { height: 281mm !important; max-height: 281mm !important; overflow: hidden !important; background: #ffffff; padding: 0; }' : 'body { background: #ffffff; padding: 0; }'}
+      ${singlePage ? `html, body { height: 281mm !important; max-height: 281mm !important; overflow: hidden !important; background: ${pageBg} !important; padding: 0; }` : `html, body { background: ${pageBg} !important; padding: 0; }`}
       .print-toolbar { display: none !important; }
-      .print-doc-container { border: ${neutral ? '1.5px solid #141414' : 'none'}; border-top: ${neutral ? '3px solid #141414' : '4px solid #E50914'}; box-shadow: none; padding: ${singlePage ? '10px 14px' : (neutral ? '16px 20px' : '0')}; max-width: 100%; ${singlePage ? 'max-height: 278mm !important; overflow: hidden !important; break-inside: avoid !important; page-break-inside: avoid !important; page-break-after: avoid !important;' : ''} }
+      .print-doc-container { background: ${pageBg} !important; border: ${neutral ? `1.5px solid ${borderCol}` : 'none'}; border-top: ${neutral ? `3px solid ${borderCol}` : '4px solid #E50914'}; box-shadow: none; padding: ${singlePage ? '10px 14px' : (neutral ? '16px 20px' : '0')}; max-width: 100%; ${singlePage ? 'max-height: 278mm !important; overflow: hidden !important; break-inside: avoid !important; page-break-inside: avoid !important; page-break-after: avoid !important;' : ''} }
+      .nf-pn-sheet-break { margin-top: 0 !important; padding-top: 0 !important; border-top: none !important; page-break-before: always !important; break-before: page !important; }
     }
   </style>
 </head>
-<body>
+<body${isGreenPaper ? ' data-paper-color="green"' : ' data-paper-color="white"'}>
   <div class="print-toolbar">
     ${neutral
-      ? `<div style="font-weight:700;display:flex;align-items:center;gap:10px"><span style="font-size:15px;letter-spacing:0.6px;text-transform:uppercase">${singlePage ? 'Manual Noticery Note · 1 Page' : signPerPage ? 'Legal Document · Sign Per Page' : 'Promissory Note'}</span><span style="color:#B3B3B3;font-size:12px">${singlePage ? 'Single A4 Page Document' : 'Neutral A4 Legal Document'}</span></div>`
+      ? `<div style="font-weight:700;display:flex;align-items:center;gap:10px"><span style="font-size:15px;letter-spacing:0.6px;text-transform:uppercase">${singlePage ? 'Manual Noticery Note · 1 Page' : signPerPage ? 'Legal Document · Sign Per Page' : 'Promissory Note'}</span><span style="color:${isGreenPaper ? '#86EFAC' : '#B3B3B3'};font-size:12px">${isGreenPaper ? 'Green Bond Paper (Both Sides Green)' : 'White Paper'}${singlePage ? ' · Single A4 Page' : ''}</span></div>`
       : `<div style="font-weight:700;display:flex;align-items:center;gap:10px"><span style="font-family:'Bebas Neue',sans-serif;font-size:20px;color:#E50914;letter-spacing:1.5px">GANGAYA</span><span style="color:#B3B3B3;font-size:12.5px">${signPerPage ? 'Official PDF · Sign Per Page Active' : 'Official PDF Statement'}</span></div>`}
     <div>
       <button onclick="window.print()">Print / Save PDF</button>
@@ -8605,32 +9073,46 @@ setTimeout(()=>renderQrBox('#rqr',location.origin+location.pathname+'#vr-'+id,11
 function shareR(id){const r=S.rcpts.find(x=>x.id===id),m=mem(r.mid);const u=location.origin+location.pathname+'#vr-'+id;
 const txt=`గంగయ్య ఫైనాన్స్ అధికారిక రసీదు: ${m.name} గారు చెల్లించిన మొత్తం ${inr(r.amt)}, తేదీ ${r.d}. రసీదు లింక్: ${u}`;
 window.open(`https://wa.me/?text=${encodeURIComponent(txt)}`,'_blank')}
-function vRc(){const R=S.rcpts.slice().reverse();
-const totalAmt=R.reduce((a,r)=>a+(r.amt||0),0);
+function vRc(){
+const rcQ=String(window.rcQ||'').trim().toLowerCase();
+const rcMode=window.rcMode||'all';
+const allReal=(S.rcpts||[]).filter(r=>r&&!isDemoLeakItem(r)&&(mem(r.mid)||isStaff()===false)).slice().reverse();
+const R=allReal.filter(r=>{
+  if(rcMode!=='all'&&(r.mode||'cash')!==rcMode)return false;
+  if(rcQ){const m=mem(r.mid);const hay=[r.id,m?nm(m):'',m?m.phone:'',r.utr||'',r.d||''].join(' ').toLowerCase();if(!hay.includes(rcQ))return false;}
+  return true;
+});
+const totalAmt=allReal.reduce((a,r)=>a+(Number(r.amt)||0),0);
 const rcPaged=renderListSliceWithPager('rc_list',R,r=>{const m=mem(r.mid),v=m?vil(m.vid):null;return `<div class="item gf-cv-row">
     <div>
       <b>${esc(nm(m))}</b> <span class="mute">· ${esc(vl(v))} · ${esc(m?m.phone:'')}</span>
-      <div class="mute" style="margin-top:2px">${r.d} · <code style="color:var(--brass);font-weight:700">#RCPT-${r.id}</code> · ${r.mode==='upi'?'UPI ('+esc(r.utr||'-')+')':tr('Cash','నగదు')}</div>
+      <div class="mute" style="margin-top:2px">${r.d} · <code style="color:var(--brass);font-weight:700">#RCPT-${esc(r.id)}</code> · ${r.mode==='upi'?'UPI ('+esc(r.utr||'-')+')':tr('Cash','నగదు')}</div>
     </div>
     <div class="row">
       <b class="amt" style="color:var(--ok);font-size:18px">+${inr(r.amt)}</b>
-      <button class="ghost" onclick="showR('${r.id}')">${tr('View Receipt','రసీదు చూడు')}</button>
+      <button class="ghost" onclick="showR('${esc(r.id)}')">${tr('View Receipt','రసీదు చూడు')}</button>
     </div>
   </div>`;},{limit:10});
 return `<div class="kpis" style="margin-bottom:14px">
-  <div class="kpi"><span>${tr('Total Receipts Issued','మొత్తం జారీ చేసిన రసీదులు')}</span><b class="amt">${R.length}</b></div>
+  <div class="kpi"><span>${tr('Total Receipts Issued','మొత్తం జారీ చేసిన రసీదులు')}</span><b class="amt">${allReal.length}</b></div>
   <div class="kpi"><span>${tr('Total Collections Verified','మొత్తం ధృవీకరించిన వసూళ్లు')}</span><b class="amt" style="color:var(--ok) !important">${inr(totalAmt)}</b></div>
 </div>
 <div class="card">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
-    <h3 style="margin:0">${tr('Official Issued Receipts','అధికారికంగా జారీ చేసిన రసీదులు')}</h3>
-    <span class="chip ok">✓ ${tr('Immutable Ledger','లెడ్జర్ రికార్డు')}</span>
+    <h3 style="margin:0">${tr('Official Issued Receipts','అధికారికంగా జారీ చేసిన రసీదులు')} (${R.length})</h3>
+    <span class="chip ok">✓ ${tr('Customer Accounts Only · Demo Isolated','కస్టమర్ రసీదులు మాత్రమే')}</span>
+  </div>
+  <div class="row" style="margin-bottom:10px;gap:8px">
+    <input class="grow" data-live="1" placeholder="${tr('Search name, phone, receipt # or UTR','పేరు, ఫోన్, రసీదు నం. లేదా UTR వెతకండి')}" value="${esc(window.rcQ||'')}" oninput="window.rcQ=this.value;draw()">
+    <button type="button" class="pill ${rcMode==='all'?'on':''}" onclick="window.rcMode='all';draw()">${tr('All','అన్నీ')}</button>
+    <button type="button" class="pill ${rcMode==='upi'?'on':''}" onclick="window.rcMode='upi';draw()">UPI</button>
+    <button type="button" class="pill ${rcMode==='cash'?'on':''}" onclick="window.rcMode='cash';draw()">${tr('Cash','నగదు')}</button>
   </div>
   ${rcPaged.html||emptyStateHtml({
     compact: true,
     tag: tr('NO RECEIPTS YET', 'రసీదులు లేవు'),
-    title: tr('No official receipts issued yet', 'ఇంకా రసీదులు జారీ కాలేదు'),
-    desc: tr('Official numbered QR receipts are created automatically whenever Cash or UPI payments are recorded.', 'నగదు లేదా UPI చెల్లింపులు నమోదు చేసినప్పుడు ఆటోమేటిక్‌గా QR రసీదులు జారీ అవుతాయి.'),
+    title: tr('No official receipts match', 'సరిపోయే రసీదులు లేవు'),
+    desc: tr('Official numbered QR receipts issued when Customer Cash or UPI payments are recorded appear here.', 'కస్టమర్ చెల్లింపులు నమోదైనప్పుడు జారీ చేసిన QR రసీదులు ఇక్కడ కనిపిస్తాయి.'),
     actionsHtml: `<button class="gold" onclick="go('fa')">${tr('Go to Collections','వసూళ్లకు వెళ్లు')}</button>`
   })}
   ${rcPaged.pagerHtml}
@@ -9030,8 +9512,9 @@ async function ensureKycMedia(id) {
         if (d && d.kyc) {
           S.kyc[id] = Object.assign({}, k, d.kyc);
           try {
-            if (typeof U !== 'undefined' && U.role === 'c') localStorage.setItem('g_cust_db', JSON.stringify(S));
-            else localStorage.setItem('g_db', JSON.stringify(S));
+            if (typeof U !== 'undefined' && U.role === 'c') {
+              if (!isDemoPreviewSession()) localStorage.setItem('g_cust_db', JSON.stringify(S));
+            } else localStorage.setItem('g_db', JSON.stringify(S));
           } catch (e) {}
         }
       }
@@ -9129,7 +9612,10 @@ async function viewCustomerDetailsM(id) {
   const k = (U.role === 'a') ? await ensureKycMedia(id) : (S.kyc && S.kyc[id]);
   const v = vil(m.vid);
   const d = due(m), p = paidOf(m), l = loanOf(m), ts = borrowerTrustScore(m);
+  const lf = computeLateFeeClient(m);
   const uSt = getMemberQuarterlyUrgencyStatus(id);
+  const gInfo = m.guarantor && m.guarantor.name ? `${m.guarantor.name} (${m.guarantor.relation || 'Co-Borrower'}) · ${m.guarantor.phone || '-'}` : tr('Not linked yet','ఇంకా జతచేయలేదు');
+  const kHist = Array.isArray((S.kycHistory || {})[id]) ? (S.kycHistory || {})[id] : [];
   const aImg = k ? safeMediaUrl(k.aadharPhoto || k.photo || '') : '';
   const xImg = k ? safeMediaUrl(k.xeroxPhoto || '') : '';
   const sImg = k ? safeMediaUrl(k.digSign || '') : '';
@@ -9148,6 +9634,8 @@ async function viewCustomerDetailsM(id) {
     ['Aadhaar Last 4', 'XXXX-XXXX-' + (m.aadhaarLast4 || (k && k.aadhaar) || 'XXXX')],
     [tr('Trust Score & Limit','ట్రస్ట్ స్కోర్ & పరిమితి'), `${ts.score}/900 (${ts.tier}) · ${inr(ts.limit)}`],
     [tr('Active Loan Balance','ప్రస్తుత రుణ బకాయి'), `${inr(d)} left (${inr(p)} paid / ${inr(l.repay)} repayable)`],
+    [tr('Late Fee Status','ఆలస్యపు రుసుము'), lf.lateFee > 0 ? `${inr(lf.lateFee)} (${lf.overdueWeeks}w overdue)` : tr('None / On Schedule ✓','సమయానికి చెల్లింపు ✓')],
+    [tr('Guarantor / Co-Borrower','హామీదారు / సహ-రుణగ్రహీత'), gInfo],
     [tr('Quarterly Urgency Slot','త్రైమాసిక అత్యవసర అవకాశం'), `${uSt.qInfo.key}: ${uSt.eligible ? tr('Available (1/1)','అందుబాటులో ఉంది') : tr('Used on ','వాడబడింది: ') + (uSt.usedReq ? uSt.usedReq.d : '-')}`],
     [tr('Security & Activation','భద్రత & యాక్టివేషన్'), `${m.activated ? 'Activated ✓' : 'Not Activated'} · ${m.deviceLock ? 'Device Locked' : 'Unlocked'} · PIN ${(m.pass || m.hasPass) ? 'Set ✓' : 'Not Set'}`],
     ...cfRows
@@ -9179,9 +9667,11 @@ async function viewCustomerDetailsM(id) {
           </div>
         </div>
       ` : `<p class="mute" style="margin:6px 0 0;font-size:12.5px">${tr('No Aadhaar or Xerox KYC photos uploaded by this customer yet.','ఈ కస్టమర్ ఇంకా KYC ఫోటోలు అప్‌లోడ్ చేయలేదు.')}</p>`}
+      ${kHist.length ? `<div style="margin-top:10px;background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px 10px"><b style="font-size:11.5px;color:var(--brass)">${tr('Document Version History (Audit Trail)','డాక్యుమెంట్ వెర్షన్ చరిత్ర')} (${kHist.length})</b>${kHist.slice(-5).reverse().map(hv => `<div class="mute" style="font-size:11px;margin-top:3px"><b>v${hv.version}</b> · ${esc(String(hv.status||'').toUpperCase())} · ${esc(hv.d||'-')} · Aadhaar XXXX-${esc(hv.aadhaar||'XXXX')} ${hv.reason?'('+esc(hv.reason)+')':''}</div>`).join('')}</div>` : ''}
     </div>
     <div class="row" style="margin-top:14px">
       <button class="ghost" onclick="closeM();editMM('${m.id}')">${tr('Edit Profile & DOB','ప్రొఫైల్ & DOB సవరించు')}</button>
+      <button class="ghost" onclick="closeM();openGuarantorM('${m.id}')">${tr('Guarantor / Co-Signer','హామీదారు వివరాలు')}</button>
       ${U.role === 'a' ? `<button class="gold" onclick="closeM();kycM('${m.id}')">${tr('Manage KYC Lock','KYC లాక్ నిర్వహించు')}</button>` : ''}
       <button class="ghost grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
     </div>
@@ -9204,6 +9694,9 @@ function kycR(id, act, reason) {
     k.verifiedAt = now;
     k.updatedAt = now;
     if (m) { m.agreement = Object.assign({}, m.agreement || {}, { signed: true, locked: true, verifiedAt: now }); m.updatedAt = now; }
+    S.kycHistory = S.kycHistory || {};
+    S.kycHistory[id] = Array.isArray(S.kycHistory[id]) ? S.kycHistory[id] : [];
+    S.kycHistory[id].push({ id: uid(), version: S.kycHistory[id].length + 1, status: 'verified', aadhaar: k.aadhaar || '', addr: k.addr || '', hasAadhar: Boolean(k.aadharPhoto || k.hasAadhar), hasXerox: Boolean(k.xeroxPhoto || k.hasXerox), hasSign: Boolean(k.digSign || k.hasSign), d: ist(), ts: now });
     note(id, 'Your Aadhaar, Signed Thumb Xerox & KYC are verified and permanently locked.', 'మీ ఆధార్, సంతకం మరియు బొటనవేలి ముద్ర జిరాక్స్ ధృవీకరించబడి లాక్ చేయబడ్డాయి.');
     toast(tr('Verified and permanently locked!', 'ధృవీకరించబడింది & శాశ్వతంగా లాక్ చేయబడింది!'));
   } else {
@@ -9213,11 +9706,488 @@ function kycR(id, act, reason) {
     k.redoReason = reason || '';
     k.status = 'submitted';
     k.updatedAt = now;
+    S.kycHistory = S.kycHistory || {};
+    S.kycHistory[id] = Array.isArray(S.kycHistory[id]) ? S.kycHistory[id] : [];
+    S.kycHistory[id].push({ id: uid(), version: S.kycHistory[id].length + 1, status: 'reupload_requested', aadhaar: k.aadhaar || '', reason: reason || '', d: ist(), ts: now });
     note(id, 'Please update & re-upload your Aadhaar / Signed Thumb Xerox' + (reason ? ': ' + reason : '.'), 'దయచేసి మీ ఆధార్ / సంతకం జిరాక్స్ మళ్లీ అప్‌లోడ్ చేయండి' + (reason ? ': ' + reason : '.'));
     toast(tr('Re-upload requested from borrower', 'మళ్లీ అప్‌లోడ్ కోరబడింది'));
   }
   save({ immediate: true });
   closeM();
+  draw();
+}
+
+/* ---------- Guarantor (#6), Loan Calculator (#5/#19), Restructuring (#7), FD/RD Deposits & Certificates (#12) ---------- */
+function openGuarantorM(mid) {
+  const m = mem(mid);
+  if (!m) return;
+  const g = m.guarantor || {};
+  openM(`
+    <span class="chip ok">${tr('GUARANTOR / CO-BORROWER RECORD','హామీదారు / సహ-రుణగ్రహీత వివరాలు')}</span>
+    <h3 style="margin:8px 0 4px">${esc(nm(m))}</h3>
+    <p class="mute" style="font-size:12.5px;margin-bottom:10px">${tr('Record co-signer / family guarantor contact details for risk protection and Promissory Note sync.','భద్రత కోసం హామీదారు పేరు, ఫోన్ నంబర్ మరియు సంబంధాన్ని నమోదు చేయండి.')}</p>
+    <label for="gr_name">${tr('Guarantor Full Name *','హామీదారు పూర్తి పేరు *')}</label>
+    <input id="gr_name" value="${esc(g.name || '')}" placeholder="e.g. Srinivas Rao">
+    <label for="gr_phone">${tr('Guarantor 10-Digit Mobile *','హామీదారు మొబైల్ నంబర్ *')}</label>
+    <input id="gr_phone" maxlength="10" inputmode="numeric" value="${esc(g.phone || '')}" placeholder="10-digit mobile">
+    <label for="gr_rel">${tr('Relationship','సంబంధం')}</label>
+    <input id="gr_rel" value="${esc(g.relation || '')}" placeholder="Spouse / Brother / Business Partner">
+    <label for="gr_addr">${tr('Guarantor Village / Address','హామీదారు చిరునామా')}</label>
+    <input id="gr_addr" value="${esc(g.address || '')}" placeholder="Village & house address">
+    <div class="err" id="gr_err"></div>
+    <div class="row" style="margin-top:12px">
+      <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button type="button" id="gr_save_btn" class="gold grow" onclick="saveGuarantor('${esc(m.id)}')">${tr('Save Guarantor Details ✓','హామీదారు వివరాలు సేవ్ చేయండి ✓')}</button>
+    </div>
+  `);
+}
+async function saveGuarantor(mid) {
+  const name = ($('#gr_name')?.value || '').trim();
+  const phone = ($('#gr_phone')?.value || '').trim().replace(/\D/g, '').slice(-10);
+  const relation = ($('#gr_rel')?.value || '').trim();
+  const address = ($('#gr_addr')?.value || '').trim();
+  const errEl = $('#gr_err');
+  if (name.length < 2) { if (errEl) errEl.textContent = tr('Enter guarantor name', 'హామీదారు పేరు నమోదు చేయండి'); return; }
+  if (!/^[6-9]\d{9}$/.test(phone)) { if (errEl) errEl.textContent = tr('Enter valid 10-digit mobile number', 'సరైన 10 అంకెల మొబైల్ నమోదు చేయండి'); return; }
+  const guarantor = { name, phone, relation: relation || 'Co-Borrower', address, updatedAt: Date.now() };
+  const m = mem(mid);
+  if (m) { m.guarantor = guarantor; m.updatedAt = Date.now(); }
+  if (!isDemoPreviewSession() && typeof fetch === 'function') {
+    try {
+      const btn = $('#gr_save_btn'); if (btn) { btn.disabled = true; }
+      const auth = getApiAuthPayload();
+      const body = isStaff()
+        ? Object.assign({ action: 'sync', db: S }, auth)
+        : Object.assign({ action: 'customer_update', guarantor }, auth);
+      const res = await safeFetch('/api/db', { method: 'POST', credentials: 'same-origin', headers: getStaffHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) });
+      const out = res ? await res.json().catch(() => null) : null;
+      if (!res || !res.ok || !out || !out.ok) {
+        if (errEl) errEl.textContent = (out && out.error) || tr('Could not save guarantor', 'సేవ్ కాలేదు');
+        if (btn) btn.disabled = false;
+        return;
+      }
+      if (out._rev) S._rev = Number(out._rev);
+    } catch (e) {}
+  } else if (!isDemoPreviewSession()) {
+    save({ immediate: true });
+  }
+  closeM();
+  toast(tr('Guarantor details saved ✓', 'హామీదారు వివరాలు సేవ్ అయ్యాయి ✓'));
+  draw();
+}
+
+function openClientCalculatorM(mid) {
+  const m = mem(mid) || (U.role === 'c' ? S.members[0] : null);
+  const ts = m ? borrowerTrustScore(m) : { score: 650, tier: 'Silver', limit: 15000 };
+  const initAmt = Math.min(ts.limit || 20000, 10000);
+  const initWks = 20;
+  const off = calcDynamicLoanOfferClient(m, initAmt, initWks);
+  openM(`
+    <span class="chip ok">${tr('TRUST-TIER LOAN CALCULATOR · BORROWER YIELD PROTECTION','ట్రస్ట్-ఆధారిత రుణ క్యాలిక్యులేటర్')}</span>
+    <h3 style="margin:8px 0 4px">${tr('Plan Your Weekly Installments & Tier Rate','మీ వారపు వాయిదా మరియు ట్రస్ట్ వడ్డీ ప్లానర్')}</h3>
+    <p class="mute" style="font-size:12.5px;margin-bottom:10px">${tr('Your Trust Score determines your Dynamic Tier fee (16%-20%). Higher Trust = Lower borrower cost, while keeping borrower rates strictly higher than FD/RD returns (9.5%-12.5% p.a.).','మీ ట్రస్ట్ స్కోర్ ఆధారంగా తక్కువ రుసుము (16%-20%) పొందండి.')}</p>
+    <div style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+        <span><b>${tr('Your Tier','మీ స్థాయి')}:</b> <span class="chip ok">${esc(off.tierName)} (${off.score}/900)</span></span>
+        <span><b>${tr('Tier Fee','ఫీజు')}:</b> ${off.flatFeePct}% (${off.annualizedYieldPct}% p.a. yield)</span>
+      </div>
+      <div class="mute" style="font-size:11.5px;margin-top:6px">Platinum (&ge;800): 16% · Gold (&ge;700): 18% · Silver (&ge;620): 19% · Standard: 20%</div>
+    </div>
+    <label for="cc_amt">${tr('Loan Principal (₹)','రుణ అసలు మొత్తం (₹)')}</label>
+    <input id="cc_amt" type="number" min="1000" max="100000" step="500" value="${initAmt}" oninput="(function(){var a=Number($('#cc_amt').value||0),w=Number($('#cc_wks').value||20),o=calcDynamicLoanOfferClient(mem('${esc(m?m.id:'')}'),a,w);$('#cc_rep').textContent=inr(o.repay);$('#cc_wk').textContent=inr(o.weekly)+' / wk';$('#cc_int').textContent=inr(o.interestAmt)+' ('+o.flatFeePct+'%)';})()">
+    <label for="cc_wks">${tr('Tenure (Weeks)','కాలపరిమితి (వారాలు)')}</label>
+    <input id="cc_wks" type="number" min="4" max="52" value="${initWks}" oninput="(function(){var a=Number($('#cc_amt').value||0),w=Number($('#cc_wks').value||20),o=calcDynamicLoanOfferClient(mem('${esc(m?m.id:'')}'),a,w);$('#cc_rep').textContent=inr(o.repay);$('#cc_wk').textContent=inr(o.weekly)+' / wk';$('#cc_int').textContent=inr(o.interestAmt)+' ('+o.flatFeePct+'%)';})()">
+    <div class="kpis" style="margin-top:12px">
+      <div class="kpi"><span>${tr('Weekly Installment','వారపు వాయిదా')}</span><b class="amt" id="cc_wk" style="color:var(--brass)">${inr(off.weekly)} / wk</b></div>
+      <div class="kpi"><span>${tr('Total Repayable','చెల్లించాల్సిన మొత్తం')}</span><b class="amt" id="cc_rep">${inr(off.repay)}</b></div>
+      <div class="kpi"><span>${tr('Total Interest','మొత్తం వడ్డీ')}</span><b class="amt" id="cc_int">${inr(off.interestAmt)} (${off.flatFeePct}%)</b></div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button type="button" class="ghost grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
+    </div>
+  `);
+}
+
+function openRestructureM(mid) {
+  const m = mem(mid);
+  if (!m) return;
+  const d = due(m);
+  if (d <= 0) return toast(tr('No active loan balance to restructure', 'రీస్ట్రక్చర్ చేయడానికి బకాయి లేదు'));
+  const l = loanOf(m);
+  const remW = Math.max(1, Math.ceil(d / Math.max(1, l.inst || 1)));
+  openM(`
+    <span class="chip warn">${tr('HARDSHIP LOAN RESTRUCTURING','కష్టకాల రుణ పొడిగింపు')}</span>
+    <h3 style="margin:8px 0 4px">${tr('Request Tenure Extension / Payment Holiday','కాలపరిమితి పొడిగింపు అభ్యర్థన')}</h3>
+    <p class="mute" style="font-size:12.5px;margin-bottom:10px">${tr('Facing medical, crop, or family hardship? Request additional weeks to lower your weekly installment. Requires Admin approval.','వైద్య లేదా కుటుంబ కష్ట సమయాల్లో మీ వారపు వాయిదాను తగ్గించుకోవడానికి అదనపు వారాలు అడగండి.')}</p>
+    <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin-bottom:10px;font-size:12.5px">
+      ${tr('Current Due','ప్రస్తుత బకాయి')}: <b>${inr(d)}</b> · ${tr('Current Inst','ప్రస్తుత వాయిదా')}: <b>${inr(l.inst)}/wk</b> (${remW} wks)
+    </div>
+    <label for="rs_ext">${tr('Extra Weeks Needed (2 to 24 weeks)','అదనపు వారాలు (2 - 24 వారాలు)')}</label>
+    <input id="rs_ext" type="number" min="2" max="24" value="6" oninput="(function(ex){var nw=Math.max(1,${remW}+Number(ex||0));var ni=Math.max(50,Math.ceil(${d}/nw));$('#rs_prev').textContent=nw+' wks · '+inr(ni)+'/wk';})(this.value)">
+    <div class="mute" style="font-size:12px;margin:4px 0 8px">${tr('Estimated New Schedule','కొత్త అంచనా వాయిదా')}: <b id="rs_prev" style="color:var(--ok)">${remW + 6} wks · ${inr(Math.max(50, Math.ceil(d / (remW + 6))))}/wk</b></div>
+    <label for="rs_hol">${tr('Payment Holiday Weeks (0 to 4 weeks pause)','వాయిదా విరామం (0 - 4 వారాలు)')}</label>
+    <input id="rs_hol" type="number" min="0" max="4" value="1">
+    <label for="rs_reason">${tr('Hardship Reason (min 8 chars) *','కారణం (కనీసం 8 అక్షరాలు) *')}</label>
+    <textarea id="rs_reason" rows="2" placeholder="Explain temporary hardship or crop/medical delay"></textarea>
+    <div class="err" id="rs_err"></div>
+    <div class="row" style="margin-top:12px">
+      <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button type="button" id="rs_btn" class="gold grow" onclick="submitClientRestructure('${esc(m.id)}')">${tr('Submit Restructure Request →','అభ్యర్థన పంపండి →')}</button>
+    </div>
+  `);
+}
+async function submitClientRestructure(mid) {
+  const m = mem(mid); if (!m) return;
+  const extraWeeks = Math.max(2, Math.min(24, Number($('#rs_ext')?.value || 4)));
+  const holidayWeeks = Math.max(0, Math.min(4, Number($('#rs_hol')?.value || 0)));
+  const reason = ($('#rs_reason')?.value || '').trim();
+  const errEl = $('#rs_err');
+  if (reason.length < 8) { if (errEl) errEl.textContent = tr('Please enter at least 8 characters describing the reason', 'కనీసం 8 అక్షరాలతో కారణం రాయండి'); return; }
+  const d = due(m), l = loanOf(m), remW = Math.max(1, Math.ceil(d / Math.max(1, l.inst || 1)));
+  const newInst = Math.max(50, Math.ceil(d / Math.max(1, remW + extraWeeks)));
+  if (typeof fetch === 'function') {
+    const btn = $('#rs_btn'); if (btn) btn.disabled = true;
+    try {
+      const res = await safeFetch('/api/db', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({ action: 'request_restructure', mid, restructureType: holidayWeeks > 0 ? 'payment_holiday' : 'tenure_extension', extraWeeks, holidayWeeks, requestedInst: newInst, reason }, getApiAuthPayload()))
+      });
+      const out = res ? await res.json().catch(() => null) : null;
+      if (!res || !res.ok || !out || !out.ok) {
+        if (errEl) errEl.textContent = (out && out.error) || tr('Could not submit request', 'అభ్యర్థన పంపడంలో లోపం');
+        if (btn) btn.disabled = false;
+        return;
+      }
+      const addedR = out.restructureReq || out.restructure;
+      if (addedR) {
+        S.restructureReqs = S.restructureReqs || [];
+        if (!S.restructureReqs.some(x => x && x.id === addedR.id)) S.restructureReqs.push(addedR);
+      }
+      if (out._rev) S._rev = Number(out._rev);
+    } catch (e) {
+      if (errEl) errEl.textContent = tr('Network error — please retry', 'నెట్‌వర్క్ లోపం — మళ్లీ ప్రయత్నించండి');
+      if (btn) btn.disabled = false;
+      return;
+    }
+  } else {
+    S.restructureReqs = S.restructureReqs || [];
+    S.restructureReqs.push({ id: uid(), mid, extraWeeks, holidayWeeks, currentDue: d, currentInst: l.inst, requestedInst: newInst, reason, status: 'pending', d: ist(), ts: Date.now() });
+  }
+  closeM();
+  toast(tr('Restructuring request sent to Admin ✓', 'రీస్ట్రక్చర్ అభ్యర్థన అడ్మిన్‌కు పంపబడింది ✓'));
+  draw();
+}
+async function resolveRestructureAdmin(reqId, act) {
+  if (!isStaff() || U.role !== 'a') return;
+  if (!takeActionLock('rst_' + reqId)) return;
+  const r = (S.restructureReqs || []).find(x => x && x.id === reqId);
+  if (!r || r.status !== 'pending') return;
+  if (typeof fetch === 'function') {
+    const res = await safeFetch('/api/db', {
+      method: 'POST', credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'resolve_restructure', requestId: reqId, decision: act === 'approved' ? 'approve' : 'reject' }, getApiAuthPayload()))
+    });
+    const out = res ? await res.json().catch(() => null) : null;
+    if (!res || !res.ok || !out || !out.ok) return toast((out && out.error) || tr('Could not update restructure request', 'అప్‌డేట్ విఫలమైంది'));
+    const updR = out.restructureReq || out.restructure;
+    if (updR) Object.assign(r, updR);
+    if (out.txns) S.txns = mergeUnique(S.txns || [], out.txns);
+    if (out._rev) S._rev = Number(out._rev);
+  } else {
+    r.status = act;
+    r.resolvedAt = Date.now();
+  }
+  toast(act === 'approved' ? tr('Restructure approved & weekly schedule updated ✓', 'రీస్ట్రక్చర్ ఆమోదించబడింది ✓') : tr('Restructure request declined', 'అభ్యర్థన తిరస్కరించబడింది'));
+  draw();
+}
+
+function openDepositM(mid, kind) {
+  const m = mem(mid) || (U.role === 'c' ? S.members[0] : null);
+  if (!m) return;
+  const k = kind === 'rd' ? 'rd' : 'fd';
+  const plans = k === 'rd' ? RD_PLANS_CLIENT : FD_PLANS_CLIENT;
+  const defPlan = plans[k === 'rd' ? 0 : 1] || plans[0];
+  const defAmt = k === 'rd' ? 500 : 10000;
+  openM(`
+    <span class="chip ok">${k === 'rd' ? tr('OPEN WEEKLY RECURRING DEPOSIT (RD)','రికరింగ్ డిపాజిట్ (RD) ప్రారంభించండి') : tr('OPEN FIXED DEPOSIT (FD)','ఫిక్స్‌డ్ డిపాజిట్ (FD) ప్రారంభించండి')}</span>
+    <h3 style="margin:8px 0 4px">${k === 'rd' ? tr('High-Yield RD (9.5%-11.0% p.a. vs Bank 6%-6.5%)','అధిక వడ్డీ RD (బ్యాంకు 6% కంటే ఎక్కువ 9.5%-11%)') : tr('High-Yield FD (10.0%-12.5% p.a. vs Bank 6.5%-7%)','అధిక వడ్డీ FD (బ్యాంకు 7% కంటే ఎక్కువ 10%-12.5%)')}</h3>
+    <p class="mute" style="font-size:12px;margin-bottom:10px">${tr('Includes an official printable Certificate with QR check. Premature closure before maturity incurs a 2.0% charge; full maturity carries 0% fee.','QR ధృవీకరణ సర్టిఫికెట్ ఇవ్వబడుతుంది. మెచ్యూరిటీకి ముందే క్లోజ్ చేస్తే 2.0% ఛార్జీ వర్తిస్తుంది.')}</p>
+    <label for="dp_plan">${tr('Select Fixed Tenure Plan *','కాలపరిమితి ప్లాన్ ఎంచుకోండి *')}</label>
+    <select id="dp_plan" onchange="window._updateDepPreview()">
+      ${plans.map(p => `<option value="${p.id}" ${p.id === defPlan.id ? 'selected' : ''}>${esc(tr(p.label, p.te))} · ${p.annualRatePct}% p.a. (Bank ${p.bankRatePct}%)</option>`).join('')}
+    </select>
+    <label for="dp_amt">${k === 'rd' ? tr('Weekly Deposit Amount (₹, min ₹250)','వారపు పొదుపు మొత్తం (₹)') : tr('One-Time Deposit Amount (₹, min ₹5,000)','డిపాజిట్ అసలు (₹, కనీసం ₹5,000)')}</label>
+    <input id="dp_amt" type="number" min="${k === 'rd' ? 250 : 5000}" max="500000" step="100" value="${defAmt}" oninput="window._updateDepPreview()">
+    <label for="dp_utr">${tr('Direct UPI Payment Proof Ref / 12-Digit UTR (Optional — or Submit Proof After Opening)','UPI Ref / UTR నం. (ఐచ్ఛికం — ఇప్పుడే లేదా తర్వాత రుజువు పంపవచ్చు)')}</label>
+    <input id="dp_utr" maxlength="12" inputmode="numeric" placeholder="Optional 12-digit UTR">
+    <label for="dp_img">${tr('UPI Payment Screenshot (Required only if entering UTR now)','స్క్రీన్‌షాట్ (UTR నమోదు చేస్తే తప్పనిసరి)')}</label>
+    <input id="dp_img" type="file" accept="image/*" onchange="window._dpOpenImg='';if(this.files&&this.files[0])compressProofImage(this.files[0]).then(d=>{window._dpOpenImg=d;}).catch(()=>{})">
+    <div id="dp_prev" style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-top:10px;font-size:12.5px"></div>
+    <div class="err" id="dp_err"></div>
+    <div class="row" style="margin-top:12px">
+      <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button type="button" id="dp_open_btn" class="gold grow" onclick="submitClientDeposit('${esc(m.id)}','${k}')">${tr('Create Deposit & Issue Certificate →','డిపాజిట్ ప్రారంభించి సర్టిఫికెట్ పొందండి →')}</button>
+    </div>
+  `);
+  window._dpOpenImg = '';
+  window._updateDepPreview = function () {
+    const pId = $('#dp_plan')?.value;
+    const amt = Math.max(0, Number($('#dp_amt')?.value || 0));
+    const plan = getDepositPlanClient(pId) || defPlan;
+    const fakeDep = { type: k, planCode: plan.id, ratePa: plan.annualRatePct, bankCompareRatePa: plan.bankRatePct, tenureDays: plan.tenureDays, tenureWeeks: plan.weeks, principal: k === 'fd' ? amt : 0, installmentAmt: k === 'rd' ? amt : 0, totalDeposited: k === 'rd' ? amt * (plan.weeks || 20) : amt, startDate: ist() };
+    const met = computeDepositMetricsClient(fakeDep);
+    const prevEl = $('#dp_prev');
+    if (prevEl && met) {
+      prevEl.innerHTML = `<div><b>${tr('Rate','వడ్డీ రేటు')}:</b> <span style="color:var(--ok)">${met.ratePct}% p.a.</span> (vs Bank ${met.bankRatePct}%)</div><div><b>${tr('Maturity Value','మెచ్యూరిటీ మొత్తం')}:</b> <b style="color:var(--brass)">${inr(met.maturityValue)}</b> on <b>${esc(met.maturityDate)}</b> (<span style="color:var(--ok)">+${inr(met.bankExtraRs)} ${tr('extra vs Bank','బ్యాంకు కంటే అదనంగా')}</span>)</div><div class="mute" style="font-size:11px;margin-top:3px">${tr('Early Closure Penalty before','ముందస్తు క్లోజ్ ఛార్జీ')} ${esc(met.maturityDate)}: ${met.penaltyPct}%</div>`;
+    }
+  };
+  window._updateDepPreview();
+}
+async function submitClientDeposit(mid, kind) {
+  const m = mem(mid); if (!m) return;
+  const planId = $('#dp_plan')?.value;
+  const amt = Math.round(Number($('#dp_amt')?.value || 0));
+  const utr = ($('#dp_utr')?.value || '').trim();
+  const img = window._dpOpenImg || '';
+  const plan = getDepositPlanClient(planId);
+  const errEl = $('#dp_err');
+  if (!plan) { if (errEl) errEl.textContent = tr('Select a valid plan', 'సరైన ప్లాన్ ఎంచుకోండి'); return; }
+  const minA = kind === 'rd' ? (plan.minWeekly || 250) : (plan.minAmount || 5000);
+  if (amt < minA) { if (errEl) errEl.textContent = tr(`Minimum amount is ${inr(minA)}`, `కనీస మొత్తం ${inr(minA)}`); return; }
+  if (utr && !/^\d{12}$/.test(utr)) { if (errEl) errEl.textContent = tr('Enter valid 12-digit UTR or leave blank', 'సరైన 12 అంకెల UTR నంబర్ నమోదు చేయండి లేదా ఖాళీగా ఉంచండి'); return; }
+  const btn = $('#dp_open_btn'); if (btn) btn.disabled = true;
+  let newDep = null;
+  if (typeof fetch === 'function') {
+    try {
+      const res = await safeFetch('/api/db', {
+        method: 'POST', credentials: 'same-origin',
+        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(Object.assign({ action: 'create_deposit', mid, type: kind, planCode: planId, amount: amt, principal: amt, utr, img }, getApiAuthPayload()))
+      });
+      const out = res ? await res.json().catch(() => null) : null;
+      if (!res || !res.ok || !out || !out.ok) {
+        if (errEl) errEl.textContent = (out && out.error) || tr('Could not create deposit', 'డిపాజిట్ ప్రారంభం విఫలమైంది');
+        if (btn) btn.disabled = false;
+        return;
+      }
+      newDep = out.deposit;
+      if (newDep) { S.deposits = S.deposits || []; S.deposits.push(newDep); }
+      if (out.depositProof) { S.depositProofs = S.depositProofs || []; S.depositProofs.push(out.depositProof); }
+      if (out._rev) S._rev = Number(out._rev);
+    } catch (e) {
+      if (errEl) errEl.textContent = tr('Network error — please retry', 'నెట్‌వర్క్ లోపం');
+      if (btn) btn.disabled = false;
+      return;
+    }
+  } else {
+    const certNo = (kind === 'rd' ? 'GFRD' : 'GFFD') + String(Date.now()).slice(-6);
+    newDep = { id: 'dep_' + uid(), certNo, mid, type: kind, planCode: planId, principal: kind === 'fd' ? amt : 0, installmentAmt: kind === 'rd' ? amt : 0, totalDeposited: 0, ratePa: plan.annualRatePct, bankCompareRatePa: plan.bankRatePct, tenureDays: plan.tenureDays, tenureWeeks: plan.weeks || 0, earlyClosePenaltyPct: plan.prematurePenaltyPct, startDate: ist(), maturityDate: addDaysIsoClient(ist(), plan.tenureDays), status: (utr && img) ? 'pending_verify' : 'pending_proof', d: ist(), ts: Date.now() };
+    S.deposits = S.deposits || []; S.deposits.push(newDep);
+    if (utr && img) { S.depositProofs = S.depositProofs || []; S.depositProofs.push({ id: uid(), depositId: newDep.id, certNo, mid, type: kind, amt, utr, img, status: 'pending', d: ist(), ts: Date.now() }); }
+  }
+  window._dpOpenImg = '';
+  closeM();
+  toast(tr(`Deposit opened (${newDep ? newDep.certNo : ''}) ✓ Submit UPI proof to activate!`, `డిపాజిట్ ప్రారంభించబడింది ✓`));
+  draw();
+}
+
+function openDepositProofM(depId) {
+  const dep = (S.deposits || []).find(x => x && x.id === depId);
+  if (!dep) return;
+  const k = dep.type || dep.kind || 'fd';
+  const defAmt = k === 'rd' ? (dep.installmentAmt || dep.weeklyAmt || 500) : Math.max(5000, dep.principal || dep.amt || 5000);
+  const upi = getUpiId();
+  const firm = (S.settings && S.settings.firm) || 'Gangaya Finance';
+  const upiUrl = `upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(firm)}&am=${defAmt}&cu=INR&tn=${encodeURIComponent('DEP ' + (dep.certNo || dep.id))}`;
+  openM(`
+    <span class="chip ok">${tr('DIRECT DEPOSIT PROOF UPLOAD','నేరుగా FD/RD చెల్లింపు రుజువు')}</span>
+    <h3 style="margin:8px 0 4px">${esc(dep.certNo || dep.id)} · ${esc(String(k).toUpperCase())}</h3>
+    <p class="mute" style="font-size:12px;margin-bottom:10px">${tr('Scan UPI QR or pay to','UPI QR స్కాన్ చేసి చెల్లించండి')}: <b>${esc(upi)}</b>, ${tr('then enter 12-digit UTR & upload screenshot below.','తర్వాత 12 అంకెల UTR & స్క్రీన్‌షాట్ పంపండి.')}</p>
+    <div style="text-align:center;background:var(--well);padding:10px;border-radius:8px;margin-bottom:10px">
+      <div class="nf-qr-wrap">${buildQrSvg(upiUrl, 130)}</div>
+      <div style="font-weight:700;margin-top:4px;color:var(--brass)">${inr(defAmt)} → ${esc(upi)}</div>
+    </div>
+    <label for="dpf_amt">${tr('Paid Deposit Amount (₹)','చెల్లించిన మొత్తం (₹)')}</label>
+    <input id="dpf_amt" type="number" min="100" value="${defAmt}">
+    <label for="dpf_utr">${tr('12-Digit UPI UTR / Bank Ref *','12-అంకెల UTR నంబర్ *')}</label>
+    <input id="dpf_utr" maxlength="12" inputmode="numeric" placeholder="e.g. 428910345612">
+    <label for="dpf_img">${tr('Payment Screenshot *','స్క్రీన్‌షాట్ అప్‌లోడ్ *')}</label>
+    <input id="dpf_img" type="file" accept="image/*" onchange="window._dpProofImg='';if(this.files&&this.files[0])compressProofImage(this.files[0]).then(d=>{window._dpProofImg=d;}).catch(()=>{})">
+    <div class="err" id="dpf_err"></div>
+    <div class="row" style="margin-top:12px">
+      <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button type="button" id="dpf_btn" class="gold grow" onclick="submitDepositProofClient('${esc(dep.id)}')">${tr('Submit Deposit Proof ✓','రుజువు పంపండి ✓')}</button>
+    </div>
+  `);
+}
+async function submitDepositProofClient(depId) {
+  const dep = (S.deposits || []).find(x => x && x.id === depId);
+  if (!dep) return;
+  const amt = Math.round(Number($('#dpf_amt')?.value || 0));
+  const utr = ($('#dpf_utr')?.value || '').trim();
+  const img = window._dpProofImg || '';
+  const errEl = $('#dpf_err');
+  if (amt < 100) { if (errEl) errEl.textContent = tr('Enter valid amount (>= ₹100)', 'సరైన మొత్తం నమోదు చేయండి'); return; }
+  if (!/^\d{12}$/.test(utr)) { if (errEl) errEl.textContent = tr('Enter valid 12-digit UTR number', 'సరైన 12 అంకెల UTR నంబర్ నమోదు చేయండి'); return; }
+  if (!img && typeof fetch === 'function') { if (errEl) errEl.textContent = tr('Please upload payment screenshot photo', 'చెల్లింపు స్క్రీన్‌షాట్ ఫోటో అప్‌లోడ్ చేయండి'); return; }
+  const btn = $('#dpf_btn'); if (btn) btn.disabled = true;
+  if (typeof fetch === 'function') {
+    try {
+      const res = await safeFetch('/api/db', {
+        method: 'POST', credentials: 'same-origin',
+        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(Object.assign({ action: 'submit_deposit_proof', depositId: depId, amt, utr, img }, getApiAuthPayload()))
+      });
+      const out = res ? await res.json().catch(() => null) : null;
+      if (!res || !res.ok || !out || !out.ok) {
+        if (errEl) errEl.textContent = (out && out.error) || tr('Could not submit proof', 'రుజువు పంపడం విఫలమైంది');
+        if (btn) btn.disabled = false;
+        return;
+      }
+      if (out.depositProof) { S.depositProofs = S.depositProofs || []; S.depositProofs.push(out.depositProof); }
+      if (out.deposit) Object.assign(dep, out.deposit);
+      if (out._rev) S._rev = Number(out._rev);
+    } catch (e) {
+      if (errEl) errEl.textContent = tr('Network error — please retry', 'నెట్‌వర్క్ లోపం');
+      if (btn) btn.disabled = false;
+      return;
+    }
+  } else {
+    S.depositProofs = S.depositProofs || [];
+    S.depositProofs.push({ id: uid(), depositId: depId, certNo: dep.certNo, mid: dep.mid, type: dep.type || dep.kind || 'fd', amt, utr, img, status: 'pending', d: ist(), ts: Date.now() });
+    dep.status = 'pending_verify';
+  }
+  window._dpProofImg = '';
+  closeM();
+  toast(tr('Deposit proof submitted for Admin verification ✓', 'డిపాజిట్ రుజువు అడ్మిన్ ధృవీకరణకు పంపబడింది ✓'));
+  draw();
+}
+async function verifyDepositProofAdmin(depId, proofId, act) {
+  if (!isStaff() || U.role !== 'a') return;
+  if (!takeActionLock('dpf_' + proofId)) return;
+  const dp = (S.depositProofs || []).find(x => x && x.id === proofId);
+  const dep = (S.deposits || []).find(x => x && x.id === depId);
+  if (typeof fetch === 'function') {
+    const res = await safeFetch('/api/db', {
+      method: 'POST', credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'verify_deposit_proof', proofId, decision: act === 'verified' ? 'approve' : 'reject' }, getApiAuthPayload()))
+    });
+    const out = res ? await res.json().catch(() => null) : null;
+    if (!res || !res.ok || !out || !out.ok) return toast((out && out.error) || tr('Action failed', 'విఫలమైంది'));
+    if (dp && out.depositProof) Object.assign(dp, out.depositProof);
+    if (dep && out.deposit) Object.assign(dep, out.deposit);
+    if (out._rev) S._rev = Number(out._rev);
+  } else {
+    if (dp) dp.status = act;
+    if (dep && act === 'verified' && dp) { dep.totalDeposited = Number(dep.totalDeposited ?? dep.depositedAmt ?? 0) + Number(dp.amt || 0); dep.status = 'active'; }
+  }
+  toast(act === 'verified' ? tr('Deposit verified & certificate active ✓', 'డిపాజిట్ ధృవీకరించబడింది ✓') : tr('Deposit proof rejected', 'రుజువు తిరస్కరించబడింది'));
+  draw();
+}
+async function closeDepositClient(depId) {
+  const dep = (S.deposits || []).find(x => x && x.id === depId);
+  if (!dep) return;
+  const met = computeDepositMetricsClient(dep);
+  const confirmMsg = met.isMatured
+    ? tr(`Close Matured Deposit ${dep.certNo}? Final payout: ${inr(met.payoutIfClosedToday)} (0% penalty).`, `మెచ్యూర్ డిపాజిట్ ${dep.certNo} క్లోజ్ చేయాలా?`)
+    : tr(`Premature Closure Warning: Closing ${dep.certNo} before maturity (${met.maturityDate}) deducts a ${met.penaltyPct}% early closure fee (${inr(met.penaltyRs)}). Net payout: ${inr(met.payoutIfClosedToday)}. Continue?`, `ముందస్తు క్లోజ్ హెచ్చరిక: ${met.maturityDate} ముందు క్లోజ్ చేస్తే ${met.penaltyPct}% ఛార్జీ (${inr(met.penaltyRs)}) కట్ అవుతుంది. నికర మొత్తం: ${inr(met.payoutIfClosedToday)}. కొనసాగాలా?`);
+  if (typeof confirm === 'function' && !confirm(confirmMsg)) return;
+  if (typeof fetch === 'function') {
+    const res = await safeFetch('/api/db', {
+      method: 'POST', credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'close_deposit', depositId: depId }, getApiAuthPayload()))
+    });
+    const out = res ? await res.json().catch(() => null) : null;
+    if (!res || !res.ok || !out || !out.ok) return toast((out && out.error) || tr('Could not close deposit', 'క్లోజ్ విఫలమైంది'));
+    if (out.deposit) Object.assign(dep, out.deposit);
+    if (out._rev) S._rev = Number(out._rev);
+  } else {
+    dep.status = met.isMatured ? 'closed_matured' : 'closed_early';
+    dep.closedAt = Date.now();
+    dep.penaltyCharged = met.penaltyRs;
+    dep.finalPayout = met.payoutIfClosedToday;
+  }
+  toast(tr(`Deposit closed · Net payout ${inr(dep.finalPayout || dep.closurePayoutRs || met.payoutIfClosedToday)} ✓`, `డిపాజిట్ క్లోజ్ అయింది ✓`));
+  draw();
+}
+
+function printDepositCertificate(depId) {
+  const dep = (S.deposits || []).find(x => x && x.id === depId);
+  if (!dep) return toast(tr('Deposit record not found', 'డిపాజిట్ కనబడలేదు'));
+  const m = mem(dep.mid);
+  const met = computeDepositMetricsClient(dep);
+  const firm = (S.settings && S.settings.firm) || 'Gangaya Finance';
+  const v = m ? vil(m.vid) : null;
+  const verifyUrl = (typeof location !== 'undefined' ? (location.origin + location.pathname) : 'https://gangaya-money-lending.vercel.app/') + '#vc-' + encodeURIComponent(dep.certNo || dep.id);
+  const qrHtml = buildQrSvg(verifyUrl, 96);
+  const kindTitle = (dep.type || dep.kind) === 'rd' ? 'RECURRING DEPOSIT (RD) CERTIFICATE' : 'FIXED DEPOSIT (FD) CERTIFICATE';
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(dep.certNo || dep.id)} - ${kindTitle}</title><style>body{font-family:Georgia,serif;background:#fff;color:#111;margin:0;padding:24px} .cert{max-width:740px;margin:0 auto;border:6px double #B8860B;padding:28px;background:#FFFCF5;position:relative} .hdr{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #B8860B;padding-bottom:14px;margin-bottom:18px} h1{margin:4px 0;font-size:24px;color:#8B0000;letter-spacing:1px} .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0;font-size:14px} .box{background:#fff;border:1px solid #D8C79B;padding:10px 12px;border-radius:4px} .sig{display:flex;justify-content:space-between;align-items:flex-end;margin-top:34px;font-size:13px} @media print{body{padding:0}.no-p{display:none}}</style></head><body><div class="cert"><div class="hdr"><div><div style="font-size:11px;font-weight:bold;letter-spacing:1.5px;color:#666">${esc(firm.toUpperCase())} · EST. 1992 · ANDHRA PRADESH</div><h1>${kindTitle}</h1><div style="font-size:12px;color:#555">Certificate No: <b>${esc(dep.certNo || dep.id)}</b> · Issued: ${esc(met.startDate)}</div></div><div style="text-align:center">${qrHtml}<div style="font-size:9px;margin-top:2px">Scan to Verify</div></div></div><p style="font-size:15px;line-height:1.6">This certifies that <b>${esc(m ? m.name : dep.mid)}</b> (Mobile: <b>${esc(m ? m.phone : '-')}</b>, Village: <b>${esc(v ? vl(v) : '-')}</b>) holds an official <b>${esc(dep.planCode || dep.planId || '')}</b> deposit account bearing Certificate Number <b>${esc(dep.certNo || dep.id)}</b> with ${esc(firm)}.</p><div class="grid"><div class="box"><b>Deposited / Verified Amount:</b><br><span style="font-size:20px;color:#0A7E2E">${inr(met.totalDeposited)}</span></div><div class="box"><b>Guaranteed Interest Rate:</b><br><span style="font-size:20px;color:#8B0000">${met.ratePct}% p.a.</span> <small>(Outside Banks ~${met.bankRatePct}%)</small></div><div class="box"><b>Fixed Maturity Date:</b><br><b>${esc(met.maturityDate)}</b> (${met.tenureDays} days)</div><div class="box"><b>Projected Maturity Value:</b><br><span style="font-size:20px">${inr(met.maturityValue)}</span> <small>(+${inr(met.bankExtraRs)} over bank)</small></div></div><p style="font-size:12px;color:#444;border-top:1px dashed #ccc;padding-top:10px"><b>Terms &amp; Premature Closure Policy:</b> Deposit earns ${met.ratePct}% p.a. upon completing full fixed tenure through ${esc(met.maturityDate)}. Early withdrawal / premature closure prior to maturity carries a <b>${met.penaltyPct}% premature closure charge</b> and reduced interest payout. Full maturity payout carries 0% closure charge.</p><div class="sig"><div>Account Status: <b>${esc(String(dep.status || 'active').toUpperCase())}</b></div><div style="text-align:right"><b>Authorised Signatory</b><br>${esc(firm)}</div></div><div class="no-p" style="text-align:center;margin-top:20px"><button onclick="window.print()" style="padding:10px 20px;background:#8B0000;color:#fff;border:none;border-radius:4px;cursor:pointer;font-weight:bold">Print / Save Certificate PDF</button></div></div></body></html>`;
+  if (typeof window !== 'undefined' && typeof window.open === 'function') {
+    const w = window.open('', '_blank', 'width=820,height=720');
+    if (w) { w.document.open(); w.document.write(html); w.document.close(); setTimeout(() => { try { w.print(); } catch (e) {} }, 250); return; }
+  }
+  openM(html);
+}
+function verifyDepositCertView(certNo) {
+  const cClean = String(certNo || '').trim().toUpperCase();
+  const localDep = (S.deposits || []).find(d => d && String(d.certNo || '').toUpperCase() === cClean);
+  const vr = !localDep && typeof window !== 'undefined' && window.__verifiedCerts && window.__verifiedCerts[cClean];
+  if (!localDep && !vr && cClean && typeof safeFetch === 'function') {
+    window.__verifiedCerts = window.__verifiedCerts || {};
+    if (window.__verifyingCertNo !== cClean) {
+      window.__verifyingCertNo = cClean;
+      safeFetch('/api/db?verifyCert=' + encodeURIComponent(cClean), { cache: 'no-store', credentials: 'same-origin' })
+        .then(r => safeJson(r))
+        .then(out => { window.__verifyingCertNo = ''; window.__verifiedCerts[cClean] = (out && out.ok) ? out : { ok: false }; draw(); })
+        .catch(() => { window.__verifyingCertNo = ''; });
+    }
+  }
+  const dObj = localDep ? computeDepositMetricsClient(localDep) : null;
+  const okFound = Boolean(localDep || (vr && vr.ok));
+  return head(tr('FD / RD Certificate Verification','FD / RD సర్టిఫికెట్ ధృవీకరణ'), '') + `<main><div class="card" style="max-width:500px;margin:20px auto;border-top:4px solid ${okFound ? 'var(--ok)' : 'var(--bad)'}">
+    ${okFound ? `
+      <span class="chip ok">${tr('VERIFIED OFFICIAL DEPOSIT CERTIFICATE ✓','ధృవీకరించబడిన డిపాజిట్ సర్టిఫికెట్ ✓')}</span>
+      <h2 style="margin:10px 0 4px">${esc(localDep ? localDep.certNo : vr.certNo)}</h2>
+      <div class="item"><span>${tr('Deposit Type','రకం')}</span><b>${esc(String(localDep ? (localDep.type || localDep.kind) : (vr.type || vr.kind)).toUpperCase())} (${esc(localDep ? (localDep.planCode || localDep.planId) : (vr.planCode || vr.planId))})</b></div>
+      <div class="item"><span>${tr('Verified Deposited','జమ మొత్తం')}</span><b>${inr(localDep ? dObj.totalDeposited : (vr.totalDeposited ?? vr.depositedAmt ?? 0))}</b></div>
+      <div class="item"><span>${tr('Interest Rate','వడ్డీ రేటు')}</span><b>${localDep ? dObj.ratePct : (vr.ratePa ?? vr.ratePct)}% p.a.</b></div>
+      <div class="item"><span>${tr('Maturity Date','మెచ్యూరిటీ తేదీ')}</span><b>${esc(localDep ? dObj.maturityDate : vr.maturityDate)}</b></div>
+      <div class="item"><span>${tr('Status','స్థితి')}</span><b>${esc(String(localDep ? localDep.status : vr.status).toUpperCase())}</b></div>
+    ` : `<span class="chip bad-t">${tr('CERTIFICATE NOT FOUND OR VERIFYING...','సర్టిఫికెట్ కనుగొనబడలేదు')}</span><p class="mute" style="margin-top:8px">${tr('Checking certificate record against Gangaya Finance ledger...','సర్వర్‌లో సర్టిఫికెట్ వివరాలను తనిఖీ చేస్తోంది...')}</p>`}
+  </div></main>`;
+}
+
+async function setAppStatusAdmin(appId, status) {
+  if (!isStaff() || U.role !== 'a') return;
+  const app = (S.applications || []).find(a => a && a.id === appId);
+  if (app) { app.status = status; app.updatedAt = Date.now(); }
+  if (typeof fetch === 'function') {
+    await safeFetch('/api/db', { method: 'POST', credentials: 'same-origin', headers: getStaffHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(Object.assign({ action: 'update_application_status', applicationId: appId, status }, getApiAuthPayload())) }).catch(() => {});
+  } else {
+    save({ immediate: true });
+  }
+  toast(tr(`Application marked ${status.replace('_', ' ')} ✓`, `దరఖాస్తు స్టేటస్ మార్చబడింది ✓`));
+  draw();
+}
+async function saveLateFeeConfigAdmin() {
+  if (!isStaff() || U.role !== 'a') return;
+  const lateFeeConfig = {
+    enabled: Boolean($('#lf_enabled')?.checked),
+    graceDays: Math.max(0, Math.min(30, Number($('#lf_grace')?.value || 3))),
+    feePerWeekRs: Math.max(0, Math.min(2000, Number($('#lf_fee')?.value || 50))),
+    maxCapPct: Math.max(0, Math.min(30, Number($('#lf_cap')?.value || 10)))
+  };
+  S.settings = S.settings || {};
+  S.settings.lateFeeConfig = lateFeeConfig;
+  if (typeof fetch === 'function') {
+    await safeFetch('/api/db', { method: 'POST', credentials: 'same-origin', headers: getStaffHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(Object.assign({ action: 'save_late_fee_config', lateFeeConfig }, getApiAuthPayload())) }).catch(() => {});
+  }
+  save({ immediate: true });
+  toast(tr('Automated late-fee rules saved ✓', 'ఆలస్యపు రుసుము నియమాలు సేవ్ అయ్యాయి ✓'));
   draw();
 }
 
@@ -9439,6 +10409,54 @@ function vBg() {
       </div>
     </div>
 
+    <!-- Fixed Deposit (FD) & Recurring Deposit (RD) Proofs & Certificate Desk -->
+    ${(() => {
+      const deps = (S.deposits || []).slice().reverse();
+      const dProofs = (S.depositProofs || []).slice().reverse();
+      const pendDepProofs = dProofs.filter(x => x && x.status === 'pending');
+      return `<div class="card" style="margin-top:14px;border-top:3px solid var(--ok)">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <div>
+            <div style="font-size:11px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;color:var(--ok)">${tr('FIXED DEPOSIT (FD) & RECURRING DEPOSIT (RD) DESK','ఫిక్స్‌డ్ (FD) & రికరింగ్ డిపాజిట్ (RD) డెస్క్')}</div>
+            <h3 style="margin:2px 0 0">${tr('Verify FD/RD Deposit Proofs & Manage Certificates','FD/RD చెల్లింపు రుజువులు & సర్టిఫికెట్లు')}</h3>
+          </div>
+          <span class="chip ${pendDepProofs.length ? 'warn' : 'ok'}">${pendDepProofs.length} ${tr('Pending FD/RD Proofs','పెండింగ్ రుజువులు')} · ${deps.length} ${tr('Total Deposits','మొత్తం డిపాజిట్లు')}</span>
+        </div>
+        ${pendDepProofs.length ? `<div style="margin-bottom:12px">
+          <b style="font-size:12.5px;color:var(--warn)">${tr('Pending FD / RD UPI Proofs Awaiting Verification','ధృవీకరణ కోసం వేచి ఉన్న FD / RD రుజువులు')}</b>
+          ${pendDepProofs.map(dp => {
+            const m = mem(dp.mid);
+            const dep = deps.find(x => x.id === (dp.depositId || dp.depId));
+            return `<div class="item" style="margin-top:6px;background:rgba(229,9,20,0.06);border:1px solid var(--brass);border-radius:6px;padding:10px 12px;flex-wrap:wrap;gap:8px">
+              <div>
+                <b>${esc(m ? nm(m) : dp.mid)}</b> · <b>${inr(dp.amt)}</b> · <code>${esc(dep ? dep.certNo : (dp.certNo || dp.depositId || dp.depId))}</code> (${esc(dep ? String(dep.type || dep.kind || '').toUpperCase() : 'FD/RD')})
+                <div class="mute" style="font-size:12px">${esc(dp.d || '')} · UTR: <b>${esc(dp.utr || '-')}</b></div>
+              </div>
+              <div class="row">
+                <button class="gold" onclick="verifyDepositProofAdmin('${esc(dp.depositId || dp.depId)}','${esc(dp.id)}','verified')">${tr('Verify & Credit Deposit ✓','ధృవీకరించి జమ చేయి ✓')}</button>
+                <button class="bad" onclick="verifyDepositProofAdmin('${esc(dp.depositId || dp.depId)}','${esc(dp.id)}','rejected')">${tr('Reject','తిరస్కరించు')}</button>
+              </div>
+            </div>`;
+          }).join('')}
+        </div>` : ''}
+        ${deps.length ? deps.slice(0, 12).map(dep => {
+          const m = mem(dep.mid);
+          const met = computeDepositMetricsClient(dep);
+          const isClosed = ['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes(dep.status);
+          return `<div class="item" style="flex-wrap:wrap;gap:8px">
+            <div>
+              <b>${esc(m ? nm(m) : dep.mid)}</b> · <code>${esc(dep.certNo || dep.id)}</code> <span class="chip ${isClosed ? '' : dep.status === 'active' ? 'ok' : 'warn'}" style="font-size:10px">${esc((dep.status || 'pending_proof').toUpperCase())}</span>
+              <div class="mute" style="font-size:12px">${esc(String(dep.type || dep.kind || 'fd').toUpperCase())} (${esc(dep.planCode || dep.planId || '')}) · <b>${met.ratePct}% p.a.</b> (Bank ${met.bankRatePct}%) · ${tr('Deposited','జమ')}: <b>${inr(met.totalDeposited)}</b> · ${tr('Maturity','మెచ్యూరిటీ')}: <b>${inr(met.maturityValue)}</b> on ${esc(met.maturityDate)}</div>
+            </div>
+            <div class="row">
+              <button class="ghost" onclick="printDepositCertificate('${esc(dep.id)}')">${tr('Certificate PDF','సర్టిఫికెట్ PDF')}</button>
+              ${!isClosed && met.totalDeposited > 0 ? `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${met.isMatured ? tr('Close Matured','మెచ్యూర్ క్లోజ్') : tr('Close (-2% Fee)','ముందస్తు క్లోజ్')}</button>` : ''}
+            </div>
+          </div>`;
+        }).join('') : `<p class="mute" style="font-size:12.5px">${tr('No customer FD or RD deposits opened yet.','ఇంకా కస్టమర్ FD లేదా RD డిపాజిట్లు లేవు.')}</p>`}
+      </div>`;
+    })()}
+
     <!-- Full Customer KYC & Identity Directory -->
     <div class="card" style="margin-top:14px">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
@@ -9576,6 +10594,22 @@ function vSt(){
     </div>
 
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:16px">
+      <!-- Automated Late Fee (#2) & FD/RD Governance Card (#12/#19) -->
+      ${(() => {
+        const lfc = (S.settings && S.settings.lateFeeConfig) || { enabled: true, graceDays: 3, feePerWeekRs: 50, maxCapPct: 10 };
+        return `<div class="card" style="border-top:3px solid var(--warn)">
+          <h3>${tr('Automated Late Fees & Deposit Interest Governance','ఆటోమేటిక్ ఆలస్యపు రుసుము & FD/RD వడ్డీ నియమాలు')}</h3>
+          <p class="mute" style="font-size:12px">${tr('Configure overdue loan late-fee rules. Deposit yields (9.5%-12.5% p.a.) remain below borrower yields so lending unit economics stay intact while beating outside banks (6%-7%).','వాయిదా ఆలస్యమైతే విధించే జరిమానా నియమాలను సవరించండి. FD/RD వడ్డీ బ్యాంకుల కంటే ఎక్కువ మరియు రుణ వడ్డీ కంటే తక్కువగా ఉంటుంది.')}</p>
+          <label class="chk" style="margin:6px 0"><input type="checkbox" id="lf_enabled" ${lfc.enabled!==false?'checked':''}><span>${tr('Enable Automated Late Fee Assessment','ఆలస్యపు రుసుము లెక్కింపును ఆన్ చేయి')}</span></label>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <div class="grow"><label for="lf_grace">${tr('Grace Days','గ్రేస్ రోజులు')}</label><input id="lf_grace" type="number" min="0" max="30" value="${Number(lfc.graceDays??3)}"></div>
+            <div class="grow"><label for="lf_fee">${tr('Weekly Fee (₹)','వారపు ఫీజు (₹)')}</label><input id="lf_fee" type="number" min="0" max="2000" value="${Number(lfc.feePerWeekRs??lfc.weeklyFee??50)}"></div>
+            <div class="grow"><label for="lf_cap">${tr('Max Cap (%)','గరిష్ట (%)')}</label><input id="lf_cap" type="number" min="0" max="30" value="${Number(lfc.maxCapPct??lfc.maxPct??10)}"></div>
+          </div>
+          <div class="row" style="margin-top:10px"><button class="gold grow" onclick="saveLateFeeConfigAdmin()">${tr('Save Late Fee Rules ✓','నియమాలు సేవ్ చేయండి ✓')}</button></div>
+        </div>`;
+      })()}
+
       <!-- Village Centers & Collection Routing -->
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
@@ -9740,6 +10774,7 @@ function vSt(){
             <button type="button" class="ghost" onclick="manageAdminIp('toggle_lock', '', { enabled: ${gate.lockEnabled === false ? 'true' : 'false'} })">${gate.lockEnabled === false ? tr('Enable IP Lock', 'IP లాక్ ఆన్ చేయి') : tr('Disable IP Lock', 'IP లాక్ ఆఫ్ చేయి')}</button>
           </div>
         </div>
+        ${renderAdminDemoControlCard()}
         <div class="card" style="border-top:3px solid var(--ok)">
           <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--ok)">${tr('RBAC, 2FA, BACKUPS & DPDP','RBAC, 2FA, బ్యాకప్ & DPDP')}</div>
           <h3 style="margin:2px 0 10px">${tr('Staff Separation, Daily Snapshots & Privacy Queue','సిబ్బంది భద్రత, రోజువారీ బ్యాకప్ & DPDP')}</h3>
@@ -10460,6 +11495,7 @@ function client(){
   const topClientLinks = `
     <a class="${tab==='loan'?'on':''}" onclick="window.cTab='loan';draw()">${tr('My Khata','నా ఖాతా')}</a>
     <a class="${tab==='passbook'?'on':''}" onclick="window.cTab='passbook';draw()">${tr('Passbook & Receipts','పాస్‌బుక్')}</a>
+    <a class="${tab==='deposits'?'on':''}" onclick="window.cTab='deposits';draw()">${tr('FD & RD Savings','FD & RD పొదుపు')}</a>
     <a class="${tab==='agreement'?'on':''}" onclick="window.cTab='agreement';draw()">${tr('Agreement & KYC','ఒప్పందం & KYC')}</a>
     <a class="${tab==='notices'?'on':''}" onclick="openClientNotices('${m.id}')">${tr('Notifications','నోటీసులు')} ${unreadNf.length?`<span class="tab-badge">${unreadNf.length}</span>`:''}</a>
     <a class="${tab==='helpdesk'?'on':''}" onclick="openClientHelpdesk('${m.id}')">${tr('Support & AI','సపోర్ట్ & AI')}</a>
@@ -10470,6 +11506,7 @@ function client(){
     <nav class="nf-mobile-nav hide-desk">
       <a class="${tab==='loan'?'on':''}" onclick="window.cTab='loan';draw()">${tr('My Khata','నా ఖాతా')}</a>
       <a class="${tab==='passbook'?'on':''}" onclick="window.cTab='passbook';draw()">${tr('Passbook','పాస్‌బుక్')}</a>
+      <a class="${tab==='deposits'?'on':''}" onclick="window.cTab='deposits';draw()">${tr('FD/RD','పొదుపు')}</a>
       <a class="${tab==='agreement'?'on':''}" onclick="window.cTab='agreement';draw()">${tr('KYC','ఒప్పందం')}</a>
       <a class="${tab==='notices'?'on':''}" onclick="openClientNotices('${m.id}')">${tr('Notices','నోటీసులు')} ${unreadNf.length?`<span class="tab-badge">${unreadNf.length}</span>`:''}</a>
       <a class="${tab==='helpdesk'?'on':''}" onclick="openClientHelpdesk('${m.id}')">${tr('Support','సహాయం')}</a>
@@ -10478,6 +11515,19 @@ function client(){
   `;
 
   const profilePill = `<button class="nf-profile-pill ${tab==='profile'?'on':''}" onclick="window.cTab='profile';draw()" title="${tr('Open Borrower Profile & Settings','ప్రొఫైల్ & సెట్టింగ్స్')}"><div style="width:26px;height:26px;border-radius:3px;background:#E50914;color:#FFFFFF;display:flex;align-items:center;justify-content:center;font-family:'Bebas Neue',sans-serif;font-size:15px">${esc(initialsOf(nm(m)))}</div><span>${esc(nm(m))}</span></button>`;
+
+  const demoPreviewBanner = (isDemoPreviewSession() || m.isDemoAccount || m.isReadOnlyDemo) ? `
+    <div class="nf-band" style="padding-bottom:0;margin-top:8px">
+      <div class="card" style="padding:12px 16px;border:1px solid var(--ok-border);border-left:4px solid var(--ok);background:rgba(70,211,105,0.08);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div>
+          <span class="chip ok" style="margin-right:6px">${tr('DEMO ACCOUNT OPEN · SANDBOX MODE','డెమో ఖాతా · శాండ్‌బాక్స్ మోడ్')}</span>
+          <b>${tr('All Client Portal Actions Permitted Visually','అన్ని క్లయింట్ ఆప్షన్లు పనిచేస్తాయి')}</b>
+          <span class="mute" style="font-size:12px"> — ${tr('Zero data is added to real Admin records; closing Demo in Admin clears everything.','అసలు అడ్మిన్ రికార్డులలో ఏవీ సేవ్ కావు; అడ్మిన్ డెమో క్లోజ్ చేసినప్పుడు అన్నీ క్లియర్ అవుతాయి.')}</span>
+        </div>
+        <button type="button" class="ghost" onclick="out()">${tr('Exit Demo','డెమో ముగించు')}</button>
+      </div>
+    </div>
+  ` : '';
 
   let body = '';
 
@@ -10537,6 +11587,8 @@ function client(){
 
             <div class="row" style="margin-top:20px">
               ${d > 0 ? `<button class="nf-play" onclick="document.getElementById('pay-section')?.scrollIntoView({behavior:'smooth'})">▶ ${tr('Pay Installment Now','వాయిదా చెల్లించండి')}</button>` : ''}
+              <button onclick="openClientCalculatorM('${m.id}')">${tr('Loan Tier Calculator','రుణ క్యాలిక్యులేటర్')}</button>
+              <button onclick="window.cTab='deposits';draw()">${tr('FD & RD Savings (12.5%)','FD & RD పొదుపు')}</button>
               <button onclick="printPassbookDoc(mem('${m.id}'))">${tr('Passbook (PDF)','పాస్‌బుక్ PDF')}</button>
               <button onclick="exportPassbookCSV('${m.id}')">${tr('CSV Statement','CSV స్టేట్‌మెంట్')}</button>
               <button onclick="openChangePassM('${m.id}')">${tr('Change PIN','పిన్ మార్చండి')}</button>
@@ -10668,6 +11720,53 @@ function client(){
         })() : ''}
 
         ${d <= 0 ? applyUI(m) : ''}
+        ${(() => {
+          const lfInfo = computeLateFeeClient(m);
+          const myApps = (S.applications || []).filter(a => a && (a.mid === m.id || a.phone === m.phone));
+          const latApp = myApps.length ? myApps[myApps.length - 1] : null;
+          const myRest = (S.restructureReqs || []).filter(r => r && r.mid === m.id).slice(-1)[0] || null;
+          const g = m.guarantor && m.guarantor.name ? m.guarantor : null;
+          const dynOff = calcDynamicLoanOfferClient(m, 10000, 20);
+          return `
+            ${latApp ? (() => {
+              const st = String(latApp.status || 'pending');
+              const s1 = true, s2 = st !== 'pending', s3 = (st === 'approved' || st === 'completed' || st === 'rejected' || st === 'disbursed'), s4 = (st === 'completed' || st === 'disbursed' || d > 0 || p > 0);
+              return `<div class="card" style="border-top:3px solid var(--ok)">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+                  <h3 style="margin:0">${tr('Application Status Tracker','దరఖాస్తు స్టేటస్ ట్రాకర్')} #${esc(latApp.id)}</h3>
+                  <span class="chip ${st==='rejected'?'bad-t':(s3?'ok':'warn')}">${esc(st.replace('_',' ').toUpperCase())}</span>
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;font-size:11.5px;text-align:center">
+                  <div style="padding:8px;border-radius:6px;background:${s1?'rgba(70,211,105,0.12)':'var(--well)'};border:1px solid ${s1?'var(--ok)':'var(--line)'}"><b>1. ${tr('Submitted','సమర్పణ')}</b></div>
+                  <div style="padding:8px;border-radius:6px;background:${s2?'rgba(70,211,105,0.12)':'var(--well)'};border:1px solid ${s2?'var(--ok)':'var(--line)'}"><b>2. ${tr('Under Review','పరిశీలన')}</b></div>
+                  <div style="padding:8px;border-radius:6px;background:${s3?(st==='rejected'?'rgba(229,9,20,0.12)':'rgba(70,211,105,0.12)'):'var(--well)'};border:1px solid ${s3?(st==='rejected'?'var(--bad)':'var(--ok)'):'var(--line)'}"><b>3. ${st==='rejected'?tr('Declined','తిరస్కరణ'):tr('Approved','ఆమోదం')}</b></div>
+                  <div style="padding:8px;border-radius:6px;background:${s4?'rgba(70,211,105,0.12)':'var(--well)'};border:1px solid ${s4?'var(--ok)':'var(--line)'}"><b>4. ${tr('Disbursed','మంజూరు')}</b></div>
+                </div>
+              </div>`;
+            })() : ''}
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:14px">
+              <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                  <h3 style="margin:0;font-size:16px">${tr('Dynamic Rate & Late-Fee Shield','డైనమిక్ వడ్డీ & ఆలస్యపు రుసుము')}</h3>
+                  <span class="chip ${lfInfo.lateFee>0?'warn':'ok'}">${lfInfo.lateFee>0?`${tr('Late Fee','రుసుము')}: ${inr(lfInfo.lateFee)}`:tr('On Time · ₹0 Fee ✓','₹0 ఆలస్య రుసుము ✓')}</span>
+                </div>
+                <p class="mute" style="font-size:12px;margin:6px 0 8px">${tr('Trust Tier','ట్రస్ట్ స్థాయి')}: <b>${esc(dynOff.tierName)} (${dynOff.flatFeePct}%)</b> · ${tr('Borrowers pay higher than FD/RD yields (9.5%-12.5%). Grace period:','FD/RD వడ్డీ కంటే ఎక్కువ, బకాయి గ్రేస్ రోజులు:')} ${lfInfo.graceDays}d (${inr(lfInfo.weeklyFee)}/wk overdue fee).</p>
+                <button class="ghost" onclick="openClientCalculatorM('${m.id}')">${tr('Open Customer Loan Calculator →','రుణ క్యాలిక్యులేటర్ తెరువు →')}</button>
+              </div>
+              <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                  <h3 style="margin:0;font-size:16px">${tr('Guarantor & Hardship Support','హామీదారు & పొడిగింపు')}</h3>
+                  <span class="chip ${g?'ok':'warn'}">${g?tr('Guarantor Linked ✓','హామీదారు జత ✓'):tr('Optional / Pending','జతచేయలేదు')}</span>
+                </div>
+                <p class="mute" style="font-size:12px;margin:6px 0 8px">${g ? `<b>${esc(g.name)}</b> (${esc(g.relation||'Co-Borrower')}) · ${esc(g.phone)}` : tr('Link a family co-borrower / guarantor & request tenure extension during hardship.','హామీదారు వివరాలను జతచేయండి లేదా కష్టకాలంలో వాయిదా పొడిగింపు కోరండి.')}${myRest?` · <span style="color:var(--brass)">Restructure: ${esc(String(myRest.status||'pending').toUpperCase())}</span>`:''}</p>
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <button class="ghost" onclick="openGuarantorM('${m.id}')">${g?tr('Update Guarantor','హామీదారు మార్చు'):tr('+ Add Guarantor','+ హామీదారు')}</button>
+                  ${d>0?`<button class="ghost" onclick="openRestructureM('${m.id}')">${tr('Request Restructure','వాయిదా పొడిగింపు')}</button>`:''}
+                </div>
+              </div>
+            </div>
+          `;
+        })()}
         ${renderQuarterlyUrgencyCard(m)}
       </main>
     `;
@@ -10743,6 +11842,7 @@ function client(){
         </div>
 
         <div style="margin-top:18px">
+          ${renderPaymentTrendChartSvg(m)}
           <h4 style="margin-bottom:8px">${tr('Transaction Ledger Entries','లావాదేవీల జాబితా')}</h4>
           ${ledgerRows || emptyStateHtml({
             compact: true,
@@ -10762,6 +11862,75 @@ function client(){
           ${pfPaged.html}${pfPaged.pagerHtml}
         </div>
       ` : ''}
+    </main>`;
+  } else if (tab === 'deposits') {
+    const myDeps = (S.deposits || []).filter(x => x && x.mid === m.id).slice().reverse();
+    const myDepProofs = (S.depositProofs || []).filter(x => x && x.mid === m.id).slice().reverse();
+    const totalSaved = myDeps.reduce((s, d) => s + Number(d.totalDeposited ?? d.depositedAmt ?? 0), 0);
+    const totalMatVal = myDeps.filter(d => !['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes(d.status)).reduce((s, d) => { const mt = computeDepositMetricsClient(d); return s + (mt ? mt.maturityValue : 0); }, 0);
+    body = `<main>
+      <div class="card" style="border-top:4px solid var(--ok)">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px">
+          <div>
+            <span class="chip ok">${tr('HIGH-YIELD COMMUNITY SAVINGS · BEATS OUTSIDE BANKS','అధిక వడ్డీ పొదుపు · బ్యాంకుల కంటే ఎక్కువ రాబడి')}</span>
+            <h2 style="margin:6px 0 4px">${tr('Fixed Deposit (FD) & Recurring Deposit (RD)','ఫిక్స్‌డ్ డిపాజిట్ (FD) & రికరింగ్ డిపాజిట్ (RD)')}</h2>
+            <p class="mute" style="font-size:13px;margin:0">${tr('Earn 10.0%-12.5% p.a. on FD and 9.5%-11.0% p.a. on weekly RD (higher than outside banks ~6.0%-7.0%, lower than borrower yields so lending rates stay intact). Direct UPI proof upload, fixed tenure & official PDF Certificates included.','బయట బ్యాంకుల కంటే ఎక్కువ వడ్డీ (9.5%-12.5%) పొందండి. నేరుగా UPI రుజువు అప్‌లోడ్ చేయవచ్చు మరియు అధికారిక FD/RD సర్టిఫికెట్ పొందవచ్చు. మెచ్యూరిటీ ముందు క్లోజ్ చేస్తే 2% ఛార్జీ ఉంటుంది.')}</p>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <button class="gold" onclick="openDepositM('${m.id}','fd')">+ ${tr('Open Fixed Deposit (FD)','FD ప్రారంభించు')}</button>
+            <button class="ghost" onclick="openDepositM('${m.id}','rd')">+ ${tr('Open Weekly RD','RD ప్రారంభించు')}</button>
+          </div>
+        </div>
+        <div class="kpis" style="margin-top:14px">
+          <div class="kpi"><span>${tr('Verified Deposited','నికర జమ మొత్తం')}</span><b class="amt" style="color:var(--ok) !important">${inr(totalSaved)}</b></div>
+          <div class="kpi"><span>${tr('Projected Maturity Value','మెచ్యూరిటీ మొత్తం')}</span><b class="amt" style="color:var(--brass)">${inr(totalMatVal)}</b></div>
+          <div class="kpi"><span>${tr('Active / Total Deposits','డిపాజిట్ ఖాతాలు')}</span><b class="amt">${myDeps.length}</b></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>${tr('Rate Comparison: Gangaya vs Outside Banks','వడ్డీ రేట్ల పోలిక (గంగయ్య vs బ్యాంకులు)')}</h3>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px;margin-top:8px">
+          ${FD_PLANS_CLIENT.concat(RD_PLANS_CLIENT).map(pl => `<div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:10px 12px">
+            <div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(pl.id)}</b><span class="chip ok">${pl.annualRatePct}% p.a.</span></div>
+            <div class="mute" style="font-size:12px;margin-top:3px">${esc(tr(pl.label, pl.te))}</div>
+            <div style="font-size:11.5px;margin-top:4px;color:var(--ok)">${tr('Outside Bank','బయట బ్యాంకు')}: ${pl.bankRatePct}% · <b>+${(pl.annualRatePct - pl.bankRatePct).toFixed(1)}% ${tr('more','అధికం')}</b></div>
+          </div>`).join('')}
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>${tr('My FD & RD Accounts & Official Certificates','నా FD & RD ఖాతాలు & సర్టిఫికెట్లు')} (${myDeps.length})</h3>
+        ${myDeps.length ? myDeps.map(dep => {
+          const mt = computeDepositMetricsClient(dep);
+          const isClosed = ['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes(dep.status);
+          return `<div class="item" style="flex-wrap:wrap;gap:12px;padding:12px 14px;border-radius:8px;border:1px solid ${isClosed?'var(--line)':'var(--ok-border)'};margin-bottom:10px">
+            <div style="flex:1;min-width:240px">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <b>${esc(dep.certNo || dep.id)}</b>
+                <span class="chip">${esc(String(dep.type || dep.kind || 'fd').toUpperCase())} · ${esc(dep.planCode || dep.planId || '')}</span>
+                <span class="chip ${isClosed?'':'ok'}">${mt.ratePct}% p.a. (Bank ${mt.bankRatePct}%)</span>
+                <span class="chip ${isClosed?'bad-t':dep.status==='active'?'ok':'warn'}">${esc(String(dep.status || 'pending_proof').replace('_',' ').toUpperCase())}</span>
+              </div>
+              <div style="margin-top:6px;font-size:13px">${tr('Deposited','జమ')}: <b>${inr(mt.totalDeposited)}</b> · ${tr('Maturity','మెచ్యూరిటీ')}: <b style="color:var(--brass)">${inr(mt.maturityValue)}</b> on <b>${esc(mt.maturityDate)}</b> (<span style="color:var(--ok)">+${inr(mt.bankExtraRs)} vs Bank</span>)</div>
+              <div class="bar" style="margin:8px 0 4px"><i style="width:${mt.progressPct}%"></i></div>
+              <div class="mute" style="font-size:11.5px">${mt.elapsedDays}/${mt.tenureDays} ${tr('days elapsed','రోజులు గడిచాయి')} · ${mt.isMatured?tr('Matured (0% Closure Penalty) ✓','మెచ్యూరిటీ పూర్తయింది ✓'):`${tr('Early Close Fee before maturity','ముందస్తు క్లోజ్ ఛార్జీ')}: ${mt.penaltyPct}% (${inr(mt.penaltyRs)})`}</div>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              ${!isClosed ? `<button class="gold" onclick="openDepositProofM('${esc(dep.id)}')">${tr('Submit Proof','రుజువు అప్‌లోడ్')}</button>` : ''}
+              <button class="ghost" onclick="printDepositCertificate('${esc(dep.id)}')">${tr('Certificate PDF','సర్టిఫికెట్ PDF')}</button>
+              ${!isClosed && mt.totalDeposited > 0 ? `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${mt.isMatured?tr('Close Matured','మెచ్యూర్ క్లోజ్'):tr('Premature Close (-2%)','ముందస్తు క్లోజ్')}</button>` : ''}
+            </div>
+          </div>`;
+        }).join('') : emptyStateHtml({
+          compact: true,
+          tag: tr('NO DEPOSITS YET', 'డిపాజిట్లు లేవు'),
+          title: tr('Start earning up to 12.5% p.a. with Gangaya FD & RD', 'గంగయ్య FD & RD తో 12.5% వరకు వడ్డీ పొందండి'),
+          desc: tr('Open a Fixed Deposit or weekly Recurring Deposit and submit your UPI payment proof directly for an instant digital certificate.', 'బయట బ్యాంకుల కంటే అధిక వడ్డీతో FD లేదా RD ప్రారంభించి అధికారిక సర్టిఫికెట్ పొందండి.'),
+          actionsHtml: `<button class="gold" onclick="openDepositM('${m.id}','fd')">+ ${tr('Open Fixed Deposit (FD)','FD ప్రారంభించు')}</button>`
+        })}
+      </div>
+      ${myDepProofs.length ? `<div class="card"><h3>${tr('Deposit Proof Submissions','డిపాజిట్ చెల్లింపు రుజువులు')}</h3>${myDepProofs.map(dp => `<div class="item"><div><b>${inr(dp.amt)}</b> · UTR ${esc(dp.utr)}<div class="mute">${esc(dp.d||'')}</div></div><span class="chip ${dp.status==='verified'?'ok':dp.status==='rejected'?'bad-t':'warn'}">${esc(String(dp.status||'pending').toUpperCase())}</span></div>`).join('')}</div>` : ''}
     </main>`;
   } else if (tab === 'agreement') {
     const agr = m.agreement || (m.consent ? {signed:true,ts:m.consent.ts} : null);
@@ -10830,6 +11999,14 @@ function client(){
         </div>
       </div>
       ${kycUI(m)}
+      ${(() => {
+        const kHist = Array.isArray((S.kycHistory || {})[m.id]) ? (S.kycHistory || {})[m.id] : [];
+        if (!kHist.length) return '';
+        return `<div class="card">
+          <h3>${tr('KYC Document Version Control History','KYC డాక్యుమెంట్ వెర్షన్ చరిత్ర')} (${kHist.length})</h3>
+          ${kHist.slice().reverse().map(hv => `<div class="item"><div><b>Version v${hv.version}</b> · Aadhaar XXXX-${esc(hv.aadhaar || 'XXXX')}<div class="mute">${esc(hv.d || '')} ${hv.reason ? '· ' + esc(hv.reason) : ''}</div></div><span class="chip ${hv.status==='verified'?'ok':'warn'}">${esc(String(hv.status||'submitted').toUpperCase())}</span></div>`).join('')}
+        </div>`;
+      })()}
     </main>`;
   } else if (tab === 'notices') {
     const pubBanners = renderAnnouncementsBanner({ vid: m.vid, mid: m.id });
@@ -11006,7 +12183,7 @@ function client(){
     tr('Borrower Portal','రుణగ్రహీత పోర్టల్'),
     `${profilePill}<button class="ghost" onclick="out()">${tr('Sign out','సైన్ అవుట్')}</button>`,
     topClientLinks
-  ) + mobClientNav + body;
+  ) + mobClientNav + demoPreviewBanner + body;
 }
 
 /* Printable Passbook Statement Modal */
@@ -11980,7 +13157,7 @@ const _uiExports = {
   applyBroadcastTemplate, applyFromHomeCalc, applyL, approveApplicationLocal, approvePNote,
   apv, apvM, archM, askExistingApplicants, askKhataAiStream, autoCalcPNoteWeekly, blockPhonePrompt,
   bugR, bugReopen, bugS, bulkSendReminders, cLogin, calcAppPreview, calcNewLoanPreview,
-  calcRepayPreview, cancelReq, checkAdminIpGate, checkCustomerPhone, checkGatewayStatus, clearBootLoginCache,
+  calcRepayPreview, cancelReq, checkAdminIpGate, checkCustomerPhone, checkGatewayStatus, clearBootLoginCache, closeDepositClient,
   clearKycSigPad, closeAdminNoticeAdmin, closeFieldRequestAdmin, closeM, confirmBlockDevice, confirmGatewayOrderAdmin, confirmRequestSignDocs, consumeEmailPortalToken, copyRem, copyTextSafe,
   debounceInput, deleteAnnouncement, deleteCustomField, deleteSavedPNote, disb, dismissOfflineMode, dlP,
   downloadBackup, downloadQrCard, draw, duplicateSavedPNote, editLoanM, editMM,
@@ -11988,29 +13165,29 @@ const _uiExports = {
   go, goHomeClean, hardRefreshApp, histM, isStaff, jumpToNextDueEp, kycM, kycM_client, kycR,
   kycReuploadPrompt, lng, loadAiAssistantModule, loadSavedPNote, lodge, manageAdminIp, manualBlockSubmit,
   markAdminNotifsSeen, markNotifsRead, markPhoneAppInstalled, markSupportSeen, mem, onVListScroll, openAboutModal, openAgreementM,
-  openAmortModal, openApplicationForm, openBlockDeviceM, openChangePassM, openClientHelpdesk, openClientNotices,
-  openCookieModal, openCustomFieldsManager, openCustomNoticeryForm, openFairModal, openFeatureSpotlight,
-  openForgotPassModal, openGatewayM, openPNoteForMember, openPassbookM, openPhoneInstallM, openPrivacyModal,
-  openQuickJumpM, openRequiredFieldsPrompt, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, previewUrgencyImgFile,
-  printAgreementDoc, printGatewayReceipt, printMonthlyTable, printNocDoc, printPassbookDoc, printPromissoryNoteById,
+  openAmortModal, openApplicationForm, openBlockDeviceM, openChangePassM, openClientCalculatorM, openClientHelpdesk, openClientNotices,
+  openCookieModal, openCustomFieldsManager, openCustomNoticeryForm, openDepositM, openDepositProofM, openFairModal, openFeatureSpotlight,
+  openForgotPassModal, openGatewayM, openGuarantorM, openOnSiteQrCollectM, openPNoteForMember, openPassbookM, openPhoneInstallM, openPrivacyModal,
+  openQuickJumpM, openRequiredFieldsPrompt, openRestructureM, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, previewUrgencyImgFile,
+  printAgreementDoc, printDepositCertificate, printGatewayReceipt, printMonthlyTable, printNocDoc, printPassbookDoc, printPromissoryNoteById,
   printPromissoryNoteDoc, printReceiptDoc, printTrustCertificate,
   processDpdpRequest, publishAnnouncement, readPNoteFromDom, refreshLocks, refreshLoginCaptcha,
   rejL, rejLM, rejP, rejPM, rejectApplicationLocal, rejectGatewayOrderAdmin, rejectPNoteConfirm, rejectPNotePrompt, removeSelectedAdminIps, reqL,
   requestGatewayAdminConfirm, requestPhoneIpApproval, requestSignDocsM, resendAdmin2faCode, resendCustomerLoginOtp, resetFaFilters, resetMemFilters,
-  resetMemberDeviceLock, resetMemberPass, resetPNoteForm, resetRemFilters, retryCloudSync,
+  resetMemberDeviceLock, resetMemberPass, resetPNoteForm, resetRemFilters, resolveRestructureAdmin, retryCloudSync,
   revokeCustomerDevices, runAutoRemindersNow, runPaymentAgentNow, runServerBackupNow, saveEditLoan, saveEditM,
-  saveEmailSettings, saveKyc, saveNewM, saveNewPass, saveNewV, savePNoteRecord, savePay,
+  saveEmailSettings, saveGuarantor, saveKyc, saveLateFeeConfigAdmin, saveNewM, saveNewPass, saveNewV, savePNoteRecord, savePay,
   saveSettings, saveWaitDate, scrollEpStrip, selectAllAdminIps, selectAllBroadcast, selectCalcPlan, selectGatewayApp, send,
   sendBroadcastEmails, sendCustomerActivationEmail, sendEveningReportNow, sendMonthlyReportNow,
-  sendRem, sendTestAdminEmail, setA, setCollectorPasskey, setHomePlanCat, setListPage, setMemVillage,
+  sendRem, sendTestAdminEmail, setA, setAppStatusAdmin, setCollectorPasskey, setHomePlanCat, setListPage, setMemVillage,
   setPNoteActionPreset, setPayStep, setRemFilter, setRemVillage, setSearchQ, shareDueSummary,
-  shareR, showR, submitAdmin2faCode, submitAdminNoticeAck, submitApplicationForm, submitCreateFieldRequestAdmin, submitCustomerLoginOtp,
+  shareR, showR, submitAdmin2faCode, submitAdminNoticeAck, submitApplicationForm, submitClientDeposit, submitClientRestructure, submitCreateFieldRequestAdmin, submitCustomerLoginOtp, submitDepositProofClient,
   submitDirectAdminNoticeAdmin, submitDpdpRequest, submitForgotPass, submitPendingFieldRequest, submitReplacementLinkRequest, submitResetTokenPassword, submitUrgencyLoan, switchCollectorView,
-  switchGatewayQrMode, switchPNoteTermMode, thm, toast, toggleA11y, toggleAdmin2faSetting, toggleAnnouncement,
+  switchGatewayQrMode, switchPNoteTermMode, syncOfflinePaymentQueue, thm, toast, toggleA11y, toggleAdmin2faSetting, toggleAdminDemoPortal, toggleAnnouncement,
   toggleBroadcastField, toggleBroadcastMember, toggleCustomField, toggleCustomerDeviceLock, toggleCustomerOtpSetting,
   toggleEpView, toggleFaq, togglePNoteSelectAndRedraw, toggleShowAllList, unblockDevice, unblockPhone,
   unlockAllDevices, unlockDevice, updateCalcValues, updateClientLoanPreview, updatePNoteLive,
-  updatePayPreview, updateQrPreview, updateUrgencyPreview, verifyBackupRestoreNow, viewCustomerDetailsM, viewP, viewUrgencyProof, waitM, withBtnBusy
+  updatePayPreview, updateQrPreview, updateUrgencyPreview, verifyBackupRestoreNow, verifyDepositProofAdmin, viewCustomerDetailsM, viewP, viewUrgencyProof, waitM, withBtnBusy
 };
 for (const _k of Object.keys(_uiExports)) {
   if (_isTestMode) {

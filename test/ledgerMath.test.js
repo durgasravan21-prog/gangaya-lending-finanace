@@ -7,7 +7,12 @@ const {
   computeBorrowerBalancesPaise,
   computePreclosurePaise,
   isLeapYear,
-  isReasonableLedgerDate
+  isReasonableLedgerDate,
+  FD_PLANS,
+  RD_PLANS,
+  calcDynamicLoanOffer,
+  computeLateFeeInfo,
+  computeDepositMetrics
 } = require('../lib/ledgerMath');
 
 console.log('1. Testing integer paise conversions (zero float drift)...');
@@ -68,5 +73,35 @@ assert.strictEqual(isReasonableLedgerDate(todayStr), true);
 assert.strictEqual(isReasonableLedgerDate('1990-01-01'), false);
 assert.strictEqual(isReasonableLedgerDate('2099-01-01'), false);
 assert.strictEqual(isReasonableLedgerDate('not-a-date'), false);
+
+console.log('5. Testing Dynamic Loan Tiers (#5/#19), Late Fees (#2) & FD/RD Savings + Premature Penalty (#12)...');
+assert.ok(Array.isArray(FD_PLANS) && FD_PLANS.length >= 3 && Array.isArray(RD_PLANS) && RD_PLANS.length >= 3, 'FD_PLANS & RD_PLANS must be defined');
+const maxDepositRatePa = Math.max(...FD_PLANS.concat(RD_PLANS).map((p) => p.ratePa));
+const platOffer = calcDynamicLoanOffer(10000, 20, 820);
+const stdOffer = calcDynamicLoanOffer(10000, 20, 560);
+assert.strictEqual(platOffer.tierName, 'Platinum');
+assert.strictEqual(stdOffer.tierName, 'Standard');
+assert.ok(platOffer.repayRs < stdOffer.repayRs, 'Platinum trust tier must pay lower interest than Standard tier');
+assert.ok(platOffer.annualizedRatePct > maxDepositRatePa, `Borrower annualized yield (${platOffer.annualizedRatePct}%) must exceed highest FD rate (${maxDepositRatePa}%)`);
+
+const lateInfo = computeLateFeeInfo(
+  { d: '2026-10-01', amt: 10000, repay: 12000, inst: 600, tenure: 20 },
+  { dueRs: 9000, paid: 3000, activeInstRs: 600 },
+  { lateFeeConfig: { enabled: true, graceDays: 3, feePerWeekRs: 50, maxCapPct: 10 } },
+  '2026-12-01'
+);
+assert.strictEqual(lateInfo.enabled, true);
+assert.ok(lateInfo.overdueWeeks >= 2 && lateInfo.lateFeeRs > 0 && lateInfo.lateFeeRs <= 1000, 'Overdue loan must assess capped weekly late fee');
+
+const fdEarly = computeDepositMetrics({ planCode: 'FD-12M', type: 'fd', principal: 20000, startDate: '2026-10-01', maturityDate: '2027-10-01', totalDeposited: 20000 }, '2026-12-01');
+assert.ok(fdEarly.ratePa > fdEarly.bankCompareRatePa, 'FD rate must beat outside bank rate');
+assert.ok(fdEarly.extraOverBankRs > 0 && fdEarly.expectedMaturityAmt > fdEarly.bankMaturityAmt, 'FD maturity payout must exceed outside banks');
+assert.strictEqual(fdEarly.isPremature, true);
+assert.strictEqual(fdEarly.penaltyRs, 400, '2% premature closure charge on Rs.20,000 FD must equal Rs.400');
+
+const fdMatured = computeDepositMetrics({ planCode: 'FD-12M', type: 'fd', principal: 20000, startDate: '2025-10-01', maturityDate: '2026-10-01', totalDeposited: 20000 }, '2026-10-02');
+assert.strictEqual(fdMatured.isPremature, false);
+assert.strictEqual(fdMatured.penaltyRs, 0, 'Matured FD must carry 0% closure penalty');
+assert.strictEqual(fdMatured.netPayoutRs, fdMatured.expectedMaturityAmt);
 
 console.log('ALL LEDGER MATH & PAISE TESTS PASSED! ✓');

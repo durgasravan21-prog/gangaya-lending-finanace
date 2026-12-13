@@ -634,4 +634,104 @@ const noticePrintHtml = openedDocs[openedDocs.length - 1].written;
 assert.ok(noticePrintHtml.includes('data-single-page="1"') && noticePrintHtml.includes('max-height: 278mm') && noticePrintHtml.includes('CUSTOM NOTICERY DEMAND NOTICE') && noticePrintHtml.includes('Line one custom notice matter'), 'Manual Noticery Note PDF must render custom title & matter inside strictly single-page A4 print shell');
 
 console.log('[PASS] v37 Single-page Manual Noticery Note, Dashboard IP Request Approval & Strict No-Debug verified.');
+
+// Verify Green Bond Promissory Note (default Green + Both Sides Green Printing + Green/White option) & Demo Open/Close UI
+vm.runInContext(`
+  U = { role: 'a', owner: true, phone: '9000000000' };
+  window.adminIpGate = { ip: '117.251.86.156', lockEnabled: true, allowedIps: ['117.251.86.156'], demoPortalEnabled: false };
+  tab = 'fa';
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('toggleAdminDemoPortal(true)') && context.outHtml.includes('NO DEMO'), 'Admin Dashboard must show closed Demo control with Open Demo Account button');
+vm.runInContext(`
+  window.adminIpGate.demoPortalEnabled = true;
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('toggleAdminDemoPortal(false)') && context.outHtml.includes('DEMO ACCOUNT OPEN'), 'Admin Dashboard must show Close Demo & Clear All button when Demo is Open');
+
+vm.runInContext(`
+  resetPNoteForm();
+  tab = 'pn';
+  outHtml = staff();
+`, context);
+assert.ok(context.outHtml.includes('pn_paper_color') && context.outHtml.includes('pn_duplex') && context.outHtml.includes('data-paper-color="green"') && context.outHtml.includes('REVERSE SIDE'), 'Promissory Note form must default to Green Bond Paper with both sides (Front + Reverse Endorsement) and expose Green/White option');
+
+const prevPnCount = openedDocs.length;
+vm.runInContext(`
+  printPromissoryNoteDoc({ docType: 'pnote', bName: 'Green Note Signer', lName: 'Lender', amt: 10000, place: 'Guntur', date: '2026-12-09' });
+  printPromissoryNoteDoc({ docType: 'pnote', paperColor: 'white', bName: 'White Note Signer', lName: 'Lender', amt: 10000, place: 'Guntur', date: '2026-12-09' });
+`, context);
+assert.strictEqual(openedDocs.length, prevPnCount + 2);
+const greenNoteHtml = openedDocs[openedDocs.length - 2].written;
+const whiteNoteHtml = openedDocs[openedDocs.length - 1].written;
+assert.ok(greenNoteHtml.includes('data-paper-color="green"') && greenNoteHtml.includes('#d7eedb') && greenNoteHtml.includes('REVERSE SIDE'), 'Green Promissory Note print must render green background on both sides');
+assert.ok(whiteNoteHtml.includes('data-paper-color="white"') && whiteNoteHtml.includes('#ffffff'), 'White Paper option must print crisp white paper cleanly');
+
+// Verify Demo Client Portal (no hardcoded secrets in client JS, Demo Sandbox banner across tabs, zero g_cust_db persistence)
+const { DEMO_PASS_SHA256, buildDemoClientDbPayload } = require('../lib/demoAccount');
+assert.strictEqual(code.includes(DEMO_PASS_SHA256), false, 'Client bundle assets/app.js must NEVER include demo password hash');
+const demoPayload = buildDemoClientDbPayload('testver');
+context.__demoPayload = demoPayload;
+vm.runInContext(`
+  var __savedS_beforeDemo = S;
+  S = Object.assign({}, S, __demoPayload);
+  U = { role: 'c', phone: '9000000001', secVer: 1 };
+  window.cTab = 'loan';
+  outHtml = client();
+`, context);
+assert.ok(context.outHtml.includes('DEMO ACCOUNT OPEN · SANDBOX MODE') && context.outHtml.includes('All Client Portal Actions Permitted Visually'), 'Demo account must render DEMO ACCOUNT OPEN SANDBOX banner in client UI');
+for (const ctab of ['passbook', 'agreement', 'notices', 'helpdesk', 'profile']) {
+  vm.runInContext(`window.cTab = '${ctab}'; outHtml = client();`, context);
+  assert.ok(context.outHtml.includes('DEMO ACCOUNT OPEN · SANDBOX MODE'), `Demo client banner must appear cleanly on tab=${ctab}`);
+}
+const savedDemoLocal = vm.runInContext(`openClientNotices('demo_9000000001'); const hadCustDb = Boolean(localStorage.getItem('g_cust_db')); S = __savedS_beforeDemo; U = { role: 'a', owner: true }; hadCustDb;`, context);
+assert.strictEqual(savedDemoLocal, false, 'Demo inspection account must NOT persist data to localStorage g_cust_db');
+assert.ok(code.includes('!S.isDemoAccount && !S.isReadOnlyDemo'), 'loadServerDB must guard g_cust_db writes against demo accounts');
+
+// Verify all 11 banking features render across Client & Admin views + Demo Receipt isolation in Admin Receipts tab
+vm.runInContext(`
+  var __cm = S.members.find(x => x && x.phone === '9494201305') || S.members[0];
+  U = { role: 'a', owner: true, phone: '9000000000' };
+  S.rcpts.push({ id: 'DEMO-RCPT-LEAK', mid: 'demo_9000000001', amt: 777, mode: 'cash', d: '2026-12-10', isDemo: true });
+  S.deposits = [{ id: 'dep_v1', certNo: 'GFFD112233', mid: __cm.id, type: 'fd', planCode: 'FD-12M', principal: 10000, totalDeposited: 10000, ratePa: 11.5, bankCompareRatePa: 7.0, tenureDays: 365, startDate: '2026-12-01', maturityDate: '2027-12-01', expectedMaturityAmt: 11200, earlyClosePenaltyPct: 2.0, status: 'active' }];
+  S.depositProofs = [{ id: 'dpf_v1', depositId: 'dep_v1', certNo: 'GFFD112233', mid: __cm.id, type: 'fd', amt: 10000, utr: '123456789012', status: 'pending', d: '2026-12-10' }];
+  S.restructureReqs = [{ id: 'rst_v1', mid: __cm.id, restructureType: 'tenure_extension', extraWeeks: 6, reason: 'Medical hardship', status: 'pending', d: '2026-12-10' }];
+  S.kycHistory = { [__cm.id]: [{ version: 1, status: 'verified', aadhaar: '4327', d: '2026-12-10' }] };
+  tab = 'rc'; rcHtml = staff();
+  tab = 'fa'; faHtml = staff();
+  tab = 'nl'; nlHtml = staff();
+  tab = 'ac'; acHtml = staff();
+  tab = 'st'; stHtml = staff();
+  printDepositCertificate('dep_v1');
+`, context);
+assert.strictEqual(context.rcHtml.includes('DEMO-RCPT-LEAK'), false, 'Admin Receipts view must NEVER render demo receipts');
+assert.ok(context.faHtml.includes('openOnSiteQrCollectM') && context.faHtml.includes('QR Collect'), 'Collect tab must render On-Site QR Collect action (#13)');
+assert.ok(context.nlHtml.includes('resolveRestructureAdmin') && context.nlHtml.includes('openGuarantorM'), 'Admin New Loans tab must render Restructure Queue (#7) & Guarantor action (#6)');
+assert.ok(context.acHtml.includes('verifyDepositProofAdmin') && context.acHtml.includes('GFFD112233'), 'Admin Verify tab must render FD/RD Deposit Desk (#12)');
+assert.ok(context.stHtml.includes('saveLateFeeConfigAdmin'), 'Admin Settings tab must render Late Fee Governance (#2)');
+const certDocHtml = openedDocs[openedDocs.length - 1].written;
+assert.ok(certDocHtml.includes('FIXED DEPOSIT (FD) CERTIFICATE') && certDocHtml.includes('GFFD112233') && certDocHtml.includes('2% premature closure charge'), 'Printable FD Certificate PDF must include official certificate no & 2% early closure term');
+
+vm.runInContext(`
+  var __cm = S.members.find(x => x && x.phone === '9494201305') || S.members[0];
+  U = { role: 'c', phone: __cm.phone };
+  S.pendingFieldRequests = [];
+  S.txns = S.txns || [];
+  S.txns.push({ id: 'ln_v11', mid: __cm.id, type: 'loan', amt: 10000, repay: 12000, inst: 600, tenure: 20, d: '2026-11-01', ts: Date.now() - 86400000 });
+  S.txns.push({ id: 'py_v11', mid: __cm.id, type: 'pay', amt: 600, mode: 'cash', d: '2026-11-08', ts: Date.now() });
+  S.applications = [{ id: 'app_c1', mid: __cm.id, phone: __cm.phone, status: 'under_review', ts: Date.now() }];
+  window.cTab = 'loan'; clLoanHtml = client();
+  window.cTab = 'passbook'; clPbHtml = client();
+  window.cTab = 'deposits'; clDepHtml = client();
+  window.cTab = 'agreement'; clAgrHtml = client();
+`, context);
+assert.ok(context.clLoanHtml.includes('Application Status Tracker'), 'Client My Khata must render App Status Tracker (#1)');
+assert.ok(context.clLoanHtml.includes('openClientCalculatorM'), 'Client My Khata must render Tier Calculator (#5/#19)');
+assert.ok(context.clLoanHtml.includes('openGuarantorM'), 'Client My Khata must render Guarantor card (#6)');
+assert.ok(context.clLoanHtml.includes('openRestructureM'), 'Client My Khata must render Restructure action (#7)');
+assert.ok(context.clPbHtml.includes('<svg viewBox=') && context.clPbHtml.includes('Repayment trend chart'), 'Client Passbook must render Partial Payment History SVG Chart (#3)');
+assert.ok(context.clDepHtml.includes('GFFD112233') && context.clDepHtml.includes('openDepositM') && context.clDepHtml.includes('openDepositProofM') && context.clDepHtml.includes('closeDepositClient'), 'Client FD & RD Savings tab must render deposits, direct proof upload, certificate print & closure (#12)');
+assert.ok(context.clAgrHtml.includes('KYC Document Version Control History') && context.clAgrHtml.includes('Version v1'), 'Client Agreement & KYC tab must render Document Version History (#8)');
+
+console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

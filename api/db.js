@@ -21,7 +21,13 @@ const {
   getStaffSession, extractCustomerTokenFromReq, verifyCustomerTokenWithDb, verifyLoginCaptcha, touchSessionActivity
 } = require('../lib/session');
 const {
-  calculateLoanMetricsPaise, computeBorrowerBalancesPaise, isReasonableLedgerDate
+  DEMO_PHONE, DEMO_MID, isDemoPhone, isDemoMember, isDemoPortalOpen,
+  verifyDemoPassword, verifyDemoOtp, getDemoMember, loadDemoSandbox,
+  applyDemoSandboxUpdate, applyDemoApplicationUpdate, applyDemoBankingAction, buildDemoClientDbPayload
+} = require('../lib/demoAccount');
+const {
+  calculateLoanMetricsPaise, computeBorrowerBalancesPaise, isReasonableLedgerDate,
+  calcDynamicLoanOffer, computeLateFeeInfo, computeDepositMetrics, getDepositPlan, addDaysToIsoDate
 } = require('../lib/ledgerMath');
 const { captureException } = require('../lib/monitor');
 const portalLinkHandler = require('../lib/portalLinkHandler');
@@ -273,7 +279,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v37',
+      appVer: 'v39',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -289,7 +295,11 @@ function sanitizeDbForResponse(db, opts) {
       bugs: [],
       rcpts: [],
       kyc: {},
+      kycHistory: {},
       pnotes: [],
+      deposits: [],
+      depositProofs: [],
+      restructureReqs: [],
       announcements: Array.isArray(db.announcements)
         ? db.announcements.filter((a) => a && a.active !== false && a.showPublic)
         : [],
@@ -311,6 +321,9 @@ function sanitizeDbForResponse(db, opts) {
 
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
+    if (isDemoMember(custMember)) {
+      return buildDemoClientDbPayload('v39', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+    }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
     selfCopy.hasPass = Boolean(selfCopy.pass || selfCopy.hasPass);
@@ -350,6 +363,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
+      appVer: 'v39',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -378,6 +392,26 @@ function sanitizeDbForResponse(db, opts) {
       bugs: (Array.isArray(db.bugs) ? db.bugs : []).filter((b) => b && b.mid === mid),
       rcpts: (Array.isArray(db.rcpts) ? db.rcpts : []).filter((r) => r && r.mid === mid),
       kyc: kycOut,
+      kycHistory: (() => {
+        const rawH = (db.kycHistory && Array.isArray(db.kycHistory[mid])) ? db.kycHistory[mid] : [];
+        return rawH.length ? {
+          [mid]: rawH.map((hv) => {
+            if (!stripHeavyImg || !hv) return hv;
+            const c = Object.assign({}, hv);
+            delete c.photo; delete c.aadharPhoto; delete c.xeroxPhoto; delete c.digSign;
+            return c;
+          })
+        } : {};
+      })(),
+      deposits: (Array.isArray(db.deposits) ? db.deposits : []).filter((d) => d && d.mid === mid),
+      depositProofs: (Array.isArray(db.depositProofs) ? db.depositProofs : [])
+        .filter((dp) => dp && dp.mid === mid)
+        .map((dp) => {
+          const c = Object.assign({}, dp);
+          if (stripHeavyImg) { if (c.img) c.hasImg = true; delete c.img; }
+          return c;
+        }),
+      restructureReqs: (Array.isArray(db.restructureReqs) ? db.restructureReqs : []).filter((rr) => rr && rr.mid === mid),
       pnotes: (Array.isArray(db.pnotes) ? db.pnotes : []).filter((pn) => pn && pn.mid === mid),
       announcements: Array.isArray(db.announcements)
         ? db.announcements.filter((a) => a && a.active !== false && (a.vid === 'all' || a.vid === custMember.vid))
@@ -390,7 +424,14 @@ function sanitizeDbForResponse(db, opts) {
       fieldRequests: [],
       adminNotices: [],
       ipRequests: [],
-      applications: [],
+      applications: (Array.isArray(db.applications) ? db.applications : [])
+        .filter((a) => a && (a.mid === mid || (custMember.phone && a.phone === custMember.phone)))
+        .map((a) => ({
+          id: a.id, mid: a.mid || mid, phone: custMember.phone, name: a.name, amt: a.amt, weeks: a.weeks,
+          status: a.status || 'pending', d: a.d, ts: a.ts, updatedAt: a.updatedAt,
+          reviewedAt: a.reviewedAt || 0, approvedAt: a.approvedAt || 0, rejectedAt: a.rejectedAt || 0,
+          rejectReason: a.rejectReason || '', isLoanRequest: Boolean(a.isLoanRequest), purpose: a.purpose || ''
+        })),
       agentRuns: [],
       auditLogs: [],
       mailLogs: [],
@@ -454,7 +495,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v37',
+    appVer: 'v39',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -471,6 +512,30 @@ function sanitizeDbForResponse(db, opts) {
     bugs: Array.isArray(db.bugs) ? db.bugs : [],
     rcpts: Array.isArray(db.rcpts) ? db.rcpts : [],
     kyc: kycOut,
+    kycHistory: (() => {
+      const outH = {};
+      if (db.kycHistory && typeof db.kycHistory === 'object') {
+        for (const [hMid, arr] of Object.entries(db.kycHistory)) {
+          if (!Array.isArray(arr)) continue;
+          outH[hMid] = arr.map((hv) => {
+            if (!stripHeavyImg || !hv) return hv;
+            const c = Object.assign({}, hv);
+            delete c.photo; delete c.aadharPhoto; delete c.xeroxPhoto; delete c.digSign;
+            return c;
+          });
+        }
+      }
+      return outH;
+    })(),
+    deposits: Array.isArray(db.deposits) ? db.deposits : [],
+    depositProofs: (Array.isArray(db.depositProofs) ? db.depositProofs : []).map((dp) => {
+      if (!stripHeavyImg || !dp) return dp;
+      const c = Object.assign({}, dp);
+      if (c.img) c.hasImg = true;
+      delete c.img;
+      return c;
+    }),
+    restructureReqs: Array.isArray(db.restructureReqs) ? db.restructureReqs : [],
     pnotes: Array.isArray(db.pnotes) ? db.pnotes : [],
     announcements: Array.isArray(db.announcements) ? db.announcements : [],
     customFields: Array.isArray(db.customFields) ? db.customFields : [],
@@ -521,6 +586,19 @@ function mergeMemberMediaBack(incoming, cloudDb) {
       if (prev && Number(prev.updatedAt || 0) > Number(copy.updatedAt || 0)) {
         Object.assign(copy, prev, copy.img ? { img: copy.img } : {});
       }
+      delete copy.hasImg;
+      return copy;
+    });
+  }
+
+  const prevDepProofs = new Map((cloudDb.depositProofs || []).filter(Boolean).map((p) => [p.id, p]));
+  if (Array.isArray(incoming.depositProofs)) {
+    incoming.depositProofs = incoming.depositProofs.map((p) => {
+      if (!p || typeof p !== 'object') return p;
+      const prev = prevDepProofs.get(p.id);
+      const copy = Object.assign({}, p);
+      if (copy.img) copy.img = sanitizeImageData(copy.img);
+      if (!copy.img && prev && prev.img) copy.img = prev.img;
       delete copy.hasImg;
       return copy;
     });
@@ -608,6 +686,21 @@ function applyScopedCustomerUpdate(cloudDb, member, incoming, callerIp) {
         device: String(incMem.lastLogin.device || '').slice(0, 40)
       };
     }
+    if (incMem.guarantor && typeof incMem.guarantor === 'object') {
+      const g = incMem.guarantor;
+      const gName = String(g.name || '').trim().slice(0, 80);
+      if (gName) {
+        member.guarantor = {
+          name: gName,
+          relation: String(g.relation || 'Co-Borrower').trim().slice(0, 40),
+          phone: /^\d{10}$/.test(String(g.phone || '').trim()) ? String(g.phone).trim() : '',
+          address: String(g.address || '').trim().slice(0, 200),
+          idNo: String(g.idNo || '').trim().slice(0, 32),
+          asset: String(g.asset || '').trim().slice(0, 120),
+          updatedAt: Date.now()
+        };
+      }
+    }
   }
 
   if (Array.isArray(incoming.proofs)) {
@@ -660,7 +753,30 @@ function applyScopedCustomerUpdate(cloudDb, member, incoming, callerIp) {
       if (incK.consent && !curK.consent) nextK.consent = Number(incK.consent) || Date.now();
       nextK.status = (curK.status === 'verified' && !curK.redo) ? 'verified' : 'submitted';
       nextK.locked = false;
+      cloudDb.kycHistory = cloudDb.kycHistory && typeof cloudDb.kycHistory === 'object' ? cloudDb.kycHistory : {};
+      const histArr = Array.isArray(cloudDb.kycHistory[mid]) ? cloudDb.kycHistory[mid] : [];
+      const nextVer = histArr.length + 1;
+      nextK.version = nextVer;
+      nextK.submittedAt = Date.now();
       cloudDb.kyc[mid] = nextK;
+      histArr.unshift({
+        version: nextVer,
+        ts: Date.now(),
+        by: member.name || mid,
+        action: 'uploaded',
+        status: nextK.status,
+        addr: nextK.addr || '',
+        aadhaar: nextK.aadhaar || '',
+        hasPhoto: Boolean(nextK.photo),
+        hasAadhar: Boolean(nextK.aadharPhoto),
+        hasXerox: Boolean(nextK.xeroxPhoto),
+        hasSign: Boolean(nextK.digSign),
+        photo: nextK.photo || '',
+        aadharPhoto: nextK.aadharPhoto || '',
+        xeroxPhoto: nextK.xeroxPhoto || '',
+        digSign: nextK.digSign || ''
+      });
+      cloudDb.kycHistory[mid] = histArr.slice(0, 6);
     }
   }
 
@@ -727,13 +843,24 @@ function applyScopedCustomerUpdate(cloudDb, member, incoming, callerIp) {
           }
           const weeks = Math.max(4, Math.min(104, Math.round(Number(item.tenure || item.weeks || 20) || 20)));
           const metrics = calculateLoanMetricsPaise(Number(item.amt), weeks);
+          const cleanGuarantor = (item.guarantor && typeof item.guarantor === 'object' && String(item.guarantor.name || '').trim())
+            ? {
+                name: String(item.guarantor.name || '').trim().slice(0, 80),
+                relation: String(item.guarantor.relation || 'Guarantor').trim().slice(0, 40),
+                phone: /^\d{10}$/.test(String(item.guarantor.phone || '').trim()) ? String(item.guarantor.phone).trim() : '',
+                address: String(item.guarantor.address || '').trim().slice(0, 200),
+                asset: String(item.guarantor.asset || '').trim().slice(0, 120)
+              }
+            : (member.guarantor && member.guarantor.name ? member.guarantor : null);
           cloudDb.reqs.push({
             id: String(item.id).slice(0, 40),
             mid,
             amt: Number(item.amt),
-            repay: metrics.repayRs,
-            inst: metrics.instRs,
+            repay: Number(item.repay) > 0 && Number(item.repay) >= Number(item.amt) ? Number(item.repay) : metrics.repayRs,
+            inst: Number(item.inst) > 0 ? Number(item.inst) : metrics.instRs,
             tenure: weeks,
+            tierName: item.tierName ? String(item.tierName).slice(0, 30) : undefined,
+            guarantor: cleanGuarantor || undefined,
             by: 'Borrower',
             status: 'pending',
             d: istDate(),
@@ -818,6 +945,29 @@ module.exports = async (req, res) => {
     const custMember = !isAdmin && tokStr ? verifyCustomerToken(tokStr, db) : null;
     const lite = q.lite === '1';
 
+    if (q.verifyCert) {
+      const cid = String(q.verifyCert || '').trim();
+      const dep = (db.deposits || []).find((d) => d && (d.certNo === cid || d.id === cid));
+      if (!dep) return res.status(404).json({ ok: false, error: 'Deposit certificate not found' });
+      const dm = (db.members || []).find((x) => x && x.id === dep.mid);
+      trace.finish({ status: 200 });
+      return res.status(200).json({
+        ok: true,
+        verified: true,
+        certNo: dep.certNo,
+        type: dep.type,
+        planCode: dep.planCode,
+        maskedName: maskPublicName(dm && dm.name),
+        principal: Number(dep.principal || 0),
+        installmentAmt: Number(dep.installmentAmt || 0),
+        ratePa: Number(dep.ratePa || 0),
+        startDate: dep.startDate || '',
+        maturityDate: dep.maturityDate || '',
+        expectedMaturityAmt: Number(dep.expectedMaturityAmt || 0),
+        status: dep.status || 'active'
+      });
+    }
+
     if (q.verifyReceipt) {
       const rid = String(q.verifyReceipt || '').trim();
       const rcpt = (db.rcpts || []).find((r) => r && r.id === rid);
@@ -864,7 +1014,32 @@ module.exports = async (req, res) => {
       });
     }
 
+    const demoSandbox = (!isAdmin && custMember && isDemoMember(custMember)) ? await loadDemoSandbox(db) : null;
+
+    if (q.media === 'dep_proof' && q.id) {
+      if (demoSandbox) {
+        const ddp = (demoSandbox.depositProofs || []).find((x) => x && x.id === String(q.id));
+        if (!ddp) return res.status(404).json({ ok: false, error: 'Deposit proof not found' });
+        trace.finish({ status: 200 });
+        return res.status(200).json({ ok: true, id: ddp.id, img: sanitizeImageData(ddp.img) });
+      }
+      const dpf = (db.depositProofs || []).find((x) => x && x.id === String(q.id));
+      if (!dpf) return res.status(404).json({ ok: false, error: 'Deposit proof not found' });
+      const isOwnerCustomer = Boolean(custMember && custMember.id === dpf.mid);
+      if (!isAdmin && !isOwnerCustomer) {
+        return res.status(403).json({ ok: false, error: 'Authentication required to view deposit proof media' });
+      }
+      trace.finish({ status: 200 });
+      return res.status(200).json({ ok: true, id: dpf.id, img: sanitizeImageData(dpf.img) });
+    }
+
     if (q.media === 'kyc' && q.mid) {
+      if (String(q.mid) === DEMO_MID && demoSandbox) {
+        const dk = demoSandbox.kyc && demoSandbox.kyc[DEMO_MID];
+        if (!dk) return res.status(404).json({ ok: false, error: 'Demo KYC not found' });
+        trace.finish({ status: 200 });
+        return res.status(200).json({ ok: true, mid: DEMO_MID, kyc: dk, history: (demoSandbox.kycHistory && demoSandbox.kycHistory[DEMO_MID]) || [] });
+      }
       const k = db.kyc && db.kyc[String(q.mid)];
       if (!k) return res.status(404).json({ ok: false, error: 'KYC not found' });
       const isOwnerCustomer = Boolean(custMember && custMember.id === String(q.mid));
@@ -872,11 +1047,12 @@ module.exports = async (req, res) => {
         return res.status(403).json({ ok: false, error: 'Authentication required to view KYC media' });
       }
       trace.finish({ status: 200 });
-      return res.status(200).json({ ok: true, mid: String(q.mid), kyc: k });
+      return res.status(200).json({ ok: true, mid: String(q.mid), kyc: k, history: (db.kycHistory && db.kycHistory[String(q.mid)]) || [] });
     }
 
     const scopeTag = isAdmin ? (staffSess.role === 'a' ? 'a' : 'f') : (custMember ? ('c_' + custMember.id) : 'pub');
-    const etag = `W/"gf-rev-${Number(db._rev || 1)}-${scopeTag}-${lite ? 'l' : 'f'}"`;
+    const revForEtag = demoSandbox ? `${Number(db._rev || 1)}.d${Number(demoSandbox._rev || 1)}` : Number(db._rev || 1);
+    const etag = `W/"gf-rev-${revForEtag}-${scopeTag}-${lite ? 'l' : 'f'}"`;
     if (res && typeof res.setHeader === 'function') {
       try { res.setHeader('ETag', etag); } catch (e) {}
     }
@@ -886,7 +1062,7 @@ module.exports = async (req, res) => {
       return res.status(304).end();
     }
 
-    const payload = sanitizeDbForResponse(db, { isAdmin, staffRole: staffSess.role || '', custMember, devId: q.dev || '', lite });
+    const payload = sanitizeDbForResponse(db, { isAdmin, staffRole: staffSess.role || '', custMember, demoSandbox, devId: q.dev || '', lite });
     const ALLOWED_SECTIONS = ['members', 'txns', 'rcpts', 'proofs', 'reqs', 'notifs', 'applications', 'auditLogs', 'mailLogs'];
     if (q.section && ALLOWED_SECTIONS.includes(String(q.section))) {
       const secKey = String(q.section);
@@ -931,6 +1107,43 @@ module.exports = async (req, res) => {
       if (!parsed.ok) return res.status(parsed.status).json({ ok: false, error: parsed.error });
       const body = parsed.body;
       const callerIp = clientIpOf(req) || 'local';
+      const DEMO_PERMITTED_ACTS = new Set([
+        'customer_phone_status',
+        'customer_login',
+        'resend_customer_otp',
+        'verify_customer_otp',
+        'customer_logout',
+        'ping_activity',
+        'submit_application',
+        'customer_change_password',
+        'request_activation_email',
+        'dpdp_request',
+        'create_deposit',
+        'submit_deposit_proof',
+        'close_deposit',
+        'request_restructure',
+        ''
+      ]);
+      const postAct = String((body && body.action) || '').trim();
+      if (body && typeof body === 'object' && !DEMO_PERMITTED_ACTS.has(postAct)) {
+        const rawDemoTok = extractCustomerTokenFromReq(req, body);
+        const parsedDemoTok = rawDemoTok ? verifyActionToken(rawDemoTok) : null;
+        if (parsedDemoTok && parsedDemoTok.ok && parsedDemoTok.data && parsedDemoTok.data.demo === true) {
+          return res.status(403).json({
+            ok: false,
+            isDemoAccount: true,
+            error: 'Demo account has zero staff/admin privileges.'
+          });
+        }
+        const targetPhone = String(body.phone || (body.application && body.application.phone) || (body._auth && body._auth.phone) || '').trim();
+        if (isDemoPhone(targetPhone)) {
+          return res.status(403).json({
+            ok: false,
+            isDemoAccount: true,
+            error: 'Demo phone cannot be used for this action.'
+          });
+        }
+      }
       if (body && typeof body === 'object') {
         if (body.action === 'submit_application') {
           const rl = checkRateLimit(`submit_app:${callerIp}`, 10, 10 * 60 * 1000);
@@ -939,9 +1152,31 @@ module.exports = async (req, res) => {
             return res.status(429).json({ ok: false, error: `Too many applications from this connection. Please wait ${rl.retryAfterSec}s.` });
           }
           const appIn = (body.application && typeof body.application === 'object') ? body.application : body;
+          const phone = String(appIn.phone || '').trim();
+          const demoTokRaw = extractCustomerTokenFromReq(req, body);
+          const demoTokParsed = demoTokRaw ? verifyActionToken(demoTokRaw) : null;
+          if (isDemoPhone(phone) || (demoTokParsed && demoTokParsed.ok && demoTokParsed.data && demoTokParsed.data.demo === true)) {
+            const demoDb = await loadDb();
+            if (!isDemoPortalOpen(demoDb)) {
+              return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account is closed by Admin.' });
+            }
+            const demoSession = verifyCustomerTokenWithDb(demoTokRaw, demoDb);
+            if (!demoSession || !demoSession.isDemo) {
+              return res.status(403).json({ ok: false, error: 'Sign in with Demo account first before updating Demo profile.' });
+            }
+            await applyDemoApplicationUpdate(demoDb, appIn);
+            return res.status(200).json({
+              ok: true,
+              id: 'DEMO-APP',
+              existingMember: true,
+              isDemoAccount: true,
+              isLoanRequest: Boolean(appIn.isLoanRequest && Number(appIn.amt || 0) > 0),
+              updatedOnly: !appIn.isLoanRequest,
+              mailSent: false
+            });
+          }
           const name = String(appIn.name || '').trim().slice(0, 80);
           const te = String(appIn.te || name).trim().slice(0, 80);
-          const phone = String(appIn.phone || '').trim();
           const email = String(appIn.email || '').trim().toLowerCase().slice(0, 120);
           const dobParsed = parseValidDob(appIn.dob);
           const dob = dobParsed ? dobParsed.dob : '';
@@ -1556,6 +1791,22 @@ module.exports = async (req, res) => {
           const devId = String(body.dev || '').trim();
           if (!isValidPhone(phone)) return res.status(400).json({ ok: false, error: 'Invalid 10-digit phone' });
           const db = await loadDb();
+          if (isDemoPhone(phone)) {
+            if (!isDemoPortalOpen(db)) {
+              return res.status(200).json({ ok: true, exists: false, demoClosed: true });
+            }
+            return res.status(200).json({
+              ok: true,
+              exists: true,
+              hasPass: true,
+              hasDob: true,
+              activated: true,
+              deviceLock: false,
+              deviceLocked: false,
+              villageId: 'demo_vil_1',
+              isDemoAccount: true
+            });
+          }
           if (db.blockedPhones && db.blockedPhones[phone]) {
             return res.status(200).json({
               ok: true,
@@ -1603,6 +1854,36 @@ module.exports = async (req, res) => {
           }
           if (devId && db.blocked && db.blocked[devId]) {
             return res.status(403).json({ ok: false, blocked: true, error: 'Device permanently blocked by Administrator' });
+          }
+          if (isDemoPhone(phone)) {
+            if (!isDemoPortalOpen(db)) {
+              return res.status(403).json({
+                ok: false,
+                demoClosed: true,
+                error: 'Demo inspection account is currently closed by Admin. Ask Admin to click Open Demo first.'
+              });
+            }
+            if (!verifyDemoPassword(rawPwd, passHash)) {
+              return res.status(403).json({ ok: false, attemptsLeft: 4, error: 'Incorrect Password / PIN' });
+            }
+            const demoChallengeId = signActionToken({
+              act: 'demo_cust_otp',
+              mid: DEMO_MID,
+              phone: DEMO_PHONE,
+              demoOpenedAt: Number((db.settings && db.settings.demoOpenedAt) || 0)
+            }, 10 * 60 * 1000);
+            return res.status(200).json({
+              ok: true,
+              requiresOtp: true,
+              challengeId: demoChallengeId,
+              maskedEmail: 'de**@client.local',
+              emailSent: true,
+              resendCooldownSec: 60,
+              cooldownSec: 60,
+              mailStatus: 'FIXED_DEMO_OTP',
+              mailCode: 'DEMO_OTP',
+              isDemoAccount: true
+            });
           }
           const failRec = db.loginFails[phone];
           if (failRec && failRec.lockedUntil && Date.now() < Number(failRec.lockedUntil)) {
@@ -1722,8 +2003,26 @@ module.exports = async (req, res) => {
             res.setHeader('Retry-After', String(rl.retryAfterSec));
             return res.status(429).json({ ok: false, error: `Too many resend requests. Wait ${rl.retryAfterSec}s.` });
           }
-          const db = await loadDb();
           const challengeId = String(body.challengeId || '').trim();
+          const demoResendTok = verifyActionToken(challengeId);
+          if (demoResendTok.ok && demoResendTok.data && demoResendTok.data.act === 'demo_cust_otp') {
+            const dbDemo = await loadDb();
+            if (!isDemoPortalOpen(dbDemo) || Number(demoResendTok.data.demoOpenedAt || 0) !== Number((dbDemo.settings && dbDemo.settings.demoOpenedAt) || 0)) {
+              return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account was closed by Admin.' });
+            }
+            return res.status(200).json({
+              ok: true,
+              challengeId,
+              maskedEmail: 'de**@client.local',
+              emailSent: true,
+              resendCooldownSec: 60,
+              cooldownSec: 60,
+              mailStatus: 'FIXED_DEMO_OTP',
+              mailCode: 'DEMO_OTP',
+              isDemoAccount: true
+            });
+          }
+          const db = await loadDb();
           db.pendingCustomerOtp = Array.isArray(db.pendingCustomerOtp) ? db.pendingCustomerOtp : [];
           const idx = db.pendingCustomerOtp.findIndex((c) => c && c.id === challengeId);
           if (idx === -1) {
@@ -1794,9 +2093,43 @@ module.exports = async (req, res) => {
             res.setHeader('Retry-After', String(rl.retryAfterSec));
             return res.status(429).json({ ok: false, error: `Too many OTP attempts. Wait ${rl.retryAfterSec}s.` });
           }
-          const db = await loadDb();
           const challengeId = String(body.challengeId || '').trim();
           const code = String(body.code || '').trim();
+          const demoVerifyTok = verifyActionToken(challengeId);
+          if (demoVerifyTok.ok && demoVerifyTok.data && demoVerifyTok.data.act === 'demo_cust_otp') {
+            const dbDemo = await loadDb();
+            if (!isDemoPortalOpen(dbDemo) || Number(demoVerifyTok.data.demoOpenedAt || 0) !== Number((dbDemo.settings && dbDemo.settings.demoOpenedAt) || 0)) {
+              return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account is closed by Admin.' });
+            }
+            if (!verifyDemoOtp(code)) {
+              return res.status(403).json({ ok: false, attemptsLeft: 4, error: 'Incorrect 6-digit login OTP' });
+            }
+            await loadDemoSandbox(dbDemo);
+            const dm = getDemoMember();
+            const openedAt = Number((dbDemo.settings && dbDemo.settings.demoOpenedAt) || 0);
+            const demoCustTok = signActionToken({
+              act: 'cust_session',
+              mid: DEMO_MID,
+              phone: DEMO_PHONE,
+              secVer: 1,
+              demo: true,
+              demoOpenedAt: openedAt
+            }, 12 * 3600 * 1000);
+            setHttpOnlySessionCookie(res, 'gf_cust_sess', demoCustTok, 12 * 3600, req);
+            return res.status(200).json({
+              ok: true,
+              custToken: demoCustTok,
+              secVer: 1,
+              mid: DEMO_MID,
+              name: dm.name,
+              te: dm.te,
+              hasDob: true,
+              activated: true,
+              isDemoAccount: true,
+              demoOpenedAt: openedAt
+            });
+          }
+          const db = await loadDb();
           db.pendingCustomerOtp = Array.isArray(db.pendingCustomerOtp) ? db.pendingCustomerOtp : [];
           const idx = db.pendingCustomerOtp.findIndex((c) => c && c.id === challengeId);
           if (idx === -1) {
@@ -1850,6 +2183,9 @@ module.exports = async (req, res) => {
           }
           const cTok = extractCustomerTokenFromReq(req, body);
           const cRes = verifyCustomerTokenWithDb(cTok, db);
+          if (cRes && cRes.isDemo) {
+            return res.status(200).json({ ok: true, active: true, role: 'c', isReadOnlyDemo: true });
+          }
           if (cRes && cRes.nonce) {
             touchSessionActivity(db, { nonce: cRes.nonce });
             await saveDb(db);
@@ -1939,6 +2275,17 @@ module.exports = async (req, res) => {
           const auth = (body._auth && typeof body._auth === 'object') ? body._auth : {};
           const tokStr = extractCustomerTokenFromReq(req, body) || auth.custToken || '';
           const tokM = tokStr ? verifyCustomerToken(tokStr, db) : null;
+          if (tokM && isDemoMember(tokM)) {
+            if (!isDemoPortalOpen(db)) return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account is closed.' });
+            return res.status(200).json({
+              ok: true,
+              custToken: tokStr,
+              secVer: 1,
+              dob: String(body.dob || '1995-01-01').trim(),
+              isDemoAccount: true,
+              message: 'PIN updated for active Demo preview session only (not stored in real DB).'
+            });
+          }
           const m = tokM || (db.members || []).find((x) => x && x.phone === String(body.phone || auth.phone || '').trim() && !x.arch);
           if (!m || m.blocked || (db.blockedPhones && db.blockedPhones[m.phone])) {
             return res.status(403).json({ ok: false, error: 'Authentication required' });
@@ -2101,6 +2448,12 @@ module.exports = async (req, res) => {
           const auth = (body._auth && typeof body._auth === 'object') ? body._auth : {};
           const tokStr = extractCustomerTokenFromReq(req, body) || auth.custToken || '';
           const tokM = tokStr ? verifyCustomerToken(tokStr, db) : null;
+          if (tokM && isDemoMember(tokM)) {
+            if (!isDemoPortalOpen(db)) return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account is closed.' });
+            const sbAct = await applyDemoSandboxUpdate(db, { members: [{ id: DEMO_MID, phone: DEMO_PHONE, activated: true }] });
+            const dmAct = (sbAct && sbAct.members && sbAct.members[0]) || tokM;
+            return res.status(200).json({ ok: true, simulated: true, isDemoAccount: true, to: dmAct.email || 'demo@client.local' });
+          }
           const m = tokM || (db.members || []).find((x) => x && !x.arch && ((body.mid && x.id === body.mid) || (body.phone && x.phone === body.phone)));
           if (!m) return res.status(404).json({ ok: false, error: 'Member not found' });
           const staffSess = getStaffSession(req, body, db);
@@ -2129,6 +2482,27 @@ module.exports = async (req, res) => {
             return res.status(403).json({ ok: false, error: 'Sign in required to submit a DPDP data request' });
           }
           const reqType = body.reqType === 'export' ? 'export' : 'erasure';
+          if (isDemoMember(m)) {
+            if (!isDemoPortalOpen(db)) return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account is closed.' });
+            const sbDpdp = await loadDemoSandbox(db);
+            const dm = (sbDpdp && sbDpdp.members && sbDpdp.members[0]) || m;
+            if (reqType === 'export') {
+              return res.status(200).json({
+                ok: true,
+                reqType: 'export',
+                isDemoAccount: true,
+                exportData: {
+                  exportedAt: new Date().toISOString(),
+                  demoPreviewOnly: true,
+                  member: dm,
+                  txns: (sbDpdp && sbDpdp.txns) || [],
+                  rcpts: (sbDpdp && sbDpdp.rcpts) || [],
+                  proofs: (sbDpdp && sbDpdp.proofs) || []
+                }
+              });
+            }
+            return res.status(200).json({ ok: true, simulated: true, isDemoAccount: true, message: 'Demo erasure request preview acknowledged (not stored in real DB).' });
+          }
           const reason = String(body.reason || '').trim().slice(0, 240);
           const bal = computeBorrowerBalancesPaise(db, m.id);
           db.dpdpRequests = Array.isArray(db.dpdpRequests) ? db.dpdpRequests : [];
@@ -2360,6 +2734,25 @@ module.exports = async (req, res) => {
         }
 
         if (!isStaffWrite && custMember) {
+          if (isDemoMember(custMember)) {
+            if (!isDemoPortalOpen(cloudDb)) {
+              return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account is closed by Admin.' });
+            }
+            if (['create_deposit', 'submit_deposit_proof', 'close_deposit', 'request_restructure'].includes(String(body.action || ''))) {
+              const demoRes = await applyDemoBankingAction(cloudDb, String(body.action), body);
+              return res.status(demoRes.status).json(demoRes.body);
+            }
+            const updatedSb = await applyDemoSandboxUpdate(cloudDb, body);
+            return res.status(200).json({
+              ok: true,
+              timestamp: Date.now(),
+              cloud: true,
+              scoped: 'customer',
+              isDemoAccount: true,
+              _rev: Number((updatedSb && updatedSb._rev) || Date.now()),
+              custToken: cookieCustTok || ''
+            });
+          }
           const pendingReqs = computePendingFieldRequests(cloudDb, custMember);
           if (pendingReqs.length > 0) {
             return res.status(403).json({
@@ -2368,6 +2761,187 @@ module.exports = async (req, res) => {
               pendingFieldRequests: pendingReqs,
               error: 'Complete and submit all Admin-required field(s) before accessing or updating your portal.'
             });
+          }
+
+          if (body.action === 'create_deposit') {
+            const type = body.type === 'rd' ? 'rd' : 'fd';
+            const plan = getDepositPlan(body.planCode, type);
+            const amt = Math.round(Number(body.amount || 0));
+            if (!Number.isInteger(amt) || amt < plan.minAmt || amt > plan.maxAmt) {
+              return res.status(400).json({ ok: false, error: `Deposit amount must be Rs. ${plan.minAmt} to Rs. ${plan.maxAmt}` });
+            }
+            const today = istDate();
+            const nominee = String(body.nominee || '').trim().slice(0, 80);
+            const utr = String(body.utr || '').trim();
+            const imgClean = body.img ? sanitizeImageData(body.img) : '';
+            if (utr) {
+              if (!/^\d{12}$/.test(utr)) return res.status(400).json({ ok: false, error: 'UTR must be exactly 12 digits' });
+              const dupUtr = (cloudDb.txns || []).some((t) => t && String(t.utr || '') === utr)
+                || (cloudDb.proofs || []).some((p) => p && p.status !== 'rejected' && String(p.utr || '') === utr)
+                || (cloudDb.depositProofs || []).some((dp) => dp && dp.status !== 'rejected' && String(dp.utr || '') === utr);
+              if (dupUtr) return res.status(409).json({ ok: false, error: 'Duplicate UTR reference number already submitted' });
+            }
+            const metrics = computeDepositMetrics({
+              planCode: plan.code,
+              type: plan.type,
+              principal: type === 'fd' ? amt : 0,
+              installmentAmt: type === 'rd' ? amt : 0,
+              startDate: today,
+              paidInstallments: 1,
+              totalDeposited: amt
+            }, today);
+            const depId = 'dep_' + crypto.randomBytes(4).toString('hex');
+            const certNo = (type === 'rd' ? 'GFRD' : 'GFFD') + String(Date.now()).slice(-6);
+            const hasProof = Boolean(utr && imgClean);
+            const dep = {
+              id: depId,
+              certNo,
+              mid: custMember.id,
+              type: plan.type,
+              planCode: plan.code,
+              principal: type === 'fd' ? amt : 0,
+              installmentAmt: type === 'rd' ? amt : 0,
+              ratePa: metrics.ratePa,
+              bankCompareRatePa: metrics.bankCompareRatePa,
+              tenureDays: plan.tenureDays,
+              tenureWeeks: plan.weeks || Math.round(plan.tenureDays / 7),
+              startDate: metrics.startDate,
+              maturityDate: metrics.maturityDate,
+              expectedMaturityAmt: metrics.expectedMaturityAmt,
+              totalDeposited: hasProof ? amt : 0,
+              paidInstallments: hasProof ? 1 : 0,
+              earlyClosePenaltyPct: plan.earlyClosePenaltyPct,
+              status: hasProof ? 'pending_verify' : 'pending_proof',
+              nominee: nominee || 'Family Nominee',
+              ts: Date.now(),
+              updatedAt: Date.now()
+            };
+            cloudDb.deposits = Array.isArray(cloudDb.deposits) ? cloudDb.deposits : [];
+            cloudDb.depositProofs = Array.isArray(cloudDb.depositProofs) ? cloudDb.depositProofs : [];
+            cloudDb.deposits.unshift(dep);
+            if (hasProof) {
+              cloudDb.depositProofs.unshift({
+                id: 'dpf_' + crypto.randomBytes(4).toString('hex'),
+                depositId: depId,
+                certNo,
+                mid: custMember.id,
+                type: plan.type,
+                amt,
+                utr,
+                img: imgClean,
+                status: 'pending',
+                d: today,
+                ts: Date.now(),
+                updatedAt: Date.now()
+              });
+            }
+            appendAuditLog(cloudDb, { actor: custMember.name || custMember.id, ip: callerIp, action: 'deposit_created', targetId: certNo, details: `${plan.code} amt=${amt} proof=${hasProof}` });
+            const dSave = await saveDb(cloudDb);
+            if (hasProof) {
+              runInBackground(() => notifyAdminEvent('payment_proof', {
+                mid: custMember.id,
+                amt,
+                utr,
+                id: certNo,
+                gatewayApp: `${plan.code} Deposit Proof`,
+                submissionReceiptNo: certNo
+              }, cloudDb), 'fd_proof_mail');
+            }
+            return res.status(200).json({ ok: true, cloud: Boolean(dSave.cloud), _rev: dSave._rev, deposit: dep, metrics });
+          }
+
+          if (body.action === 'submit_deposit_proof') {
+            cloudDb.deposits = Array.isArray(cloudDb.deposits) ? cloudDb.deposits : [];
+            cloudDb.depositProofs = Array.isArray(cloudDb.depositProofs) ? cloudDb.depositProofs : [];
+            const dep = cloudDb.deposits.find((d) => d && d.id === String(body.depositId || '') && d.mid === custMember.id);
+            if (!dep) return res.status(404).json({ ok: false, error: 'Deposit account not found' });
+            if (dep.status === 'closed_early' || dep.status === 'closed_matured') {
+              return res.status(400).json({ ok: false, error: 'Deposit is already closed' });
+            }
+            const amt = Math.round(Number(body.amt || (dep.type === 'rd' ? dep.installmentAmt : dep.principal)) || 0);
+            const utr = String(body.utr || '').trim();
+            const imgClean = sanitizeImageData(body.img);
+            if (!isValidPositiveRupees(amt, 1000000) || !/^\d{12}$/.test(utr) || !imgClean) {
+              return res.status(400).json({ ok: false, error: 'Valid amount, 12-digit UTR & payment screenshot are required' });
+            }
+            const dupUtr = (cloudDb.txns || []).some((t) => t && String(t.utr || '') === utr)
+              || (cloudDb.proofs || []).some((p) => p && p.status !== 'rejected' && String(p.utr || '') === utr)
+              || cloudDb.depositProofs.some((dp) => dp && dp.status !== 'rejected' && String(dp.utr || '') === utr);
+            if (dupUtr) return res.status(409).json({ ok: false, error: 'UTR number already used' });
+            const dpf = {
+              id: 'dpf_' + crypto.randomBytes(4).toString('hex'),
+              depositId: dep.id,
+              certNo: dep.certNo,
+              mid: custMember.id,
+              type: dep.type,
+              amt,
+              utr,
+              img: imgClean,
+              status: 'pending',
+              d: istDate(),
+              ts: Date.now(),
+              updatedAt: Date.now()
+            };
+            cloudDb.depositProofs.unshift(dpf);
+            if (dep.status === 'pending_proof') dep.status = 'pending_verify';
+            dep.updatedAt = Date.now();
+            appendAuditLog(cloudDb, { actor: custMember.name || custMember.id, ip: callerIp, action: 'deposit_proof_submitted', targetId: dep.certNo, details: `amt=${amt} utr=${utr}` });
+            const dpSave = await saveDb(cloudDb);
+            return res.status(200).json({ ok: true, cloud: Boolean(dpSave.cloud), _rev: dpSave._rev, depositProof: Object.assign({}, dpf, { img: undefined, hasImg: true }), deposit: dep });
+          }
+
+          if (body.action === 'close_deposit') {
+            cloudDb.deposits = Array.isArray(cloudDb.deposits) ? cloudDb.deposits : [];
+            const dep = cloudDb.deposits.find((d) => d && d.id === String(body.depositId || '') && d.mid === custMember.id);
+            if (!dep) return res.status(404).json({ ok: false, error: 'Deposit not found' });
+            if (dep.status !== 'active' && dep.status !== 'matured') {
+              return res.status(400).json({ ok: false, error: 'Only active or matured deposits can be closed' });
+            }
+            const today = istDate();
+            const metrics = computeDepositMetrics(dep, today);
+            dep.status = metrics.isPremature ? 'closed_early' : 'closed_matured';
+            dep.closedAt = Date.now();
+            dep.closedDate = today;
+            dep.closedBy = custMember.name || 'Depositor';
+            dep.penaltyCharged = metrics.penaltyRs;
+            dep.finalPayout = metrics.netPayoutRs;
+            dep.updatedAt = Date.now();
+            cloudDb.notifs = Array.isArray(cloudDb.notifs) ? cloudDb.notifs : [];
+            cloudDb.notifs.push({
+              id: crypto.randomBytes(4).toString('hex'),
+              mid: custMember.id,
+              ts: Date.now(),
+              read: false,
+              en: `${dep.type.toUpperCase()} #${dep.certNo} closed (${metrics.isPremature ? `Premature charge deducted: ${inr(metrics.penaltyRs)}` : 'Matured · 0% penalty'}). Net Payout: ${inr(metrics.netPayoutRs)}.`,
+              te: `${dep.type.toUpperCase()} #${dep.certNo} మూసివేయబడింది. నికర చెల్లింపు: ${inr(metrics.netPayoutRs)}.`
+            });
+            appendAuditLog(cloudDb, { actor: custMember.name || custMember.id, ip: callerIp, action: 'deposit_closed', targetId: dep.certNo, details: `premature=${metrics.isPremature} penalty=${metrics.penaltyRs} payout=${metrics.netPayoutRs}` });
+            const cSaveRes = await saveDb(cloudDb);
+            return res.status(200).json({ ok: true, cloud: Boolean(cSaveRes.cloud), _rev: cSaveRes._rev, deposit: dep, metrics });
+          }
+
+          if (body.action === 'request_restructure') {
+            const bal = computeBorrowerBalancesPaise(cloudDb, custMember.id);
+            if (bal.dueRs <= 0) return res.status(400).json({ ok: false, error: 'No active loan balance to restructure' });
+            cloudDb.restructureReqs = Array.isArray(cloudDb.restructureReqs) ? cloudDb.restructureReqs : [];
+            const hasPending = cloudDb.restructureReqs.some((r) => r && r.mid === custMember.id && r.status === 'pending');
+            if (hasPending) return res.status(409).json({ ok: false, error: 'A loan restructure request is already pending Admin review' });
+            const rr = {
+              id: 'rst_' + crypto.randomBytes(4).toString('hex'),
+              mid: custMember.id,
+              restructureType: String(body.restructureType || 'tenure_extension').trim().slice(0, 40),
+              extraWeeks: Math.max(2, Math.min(24, Math.round(Number(body.extraWeeks || 6)))),
+              reason: String(body.reason || 'Financial hardship / seasonal request').trim().slice(0, 240),
+              currentDue: bal.dueRs,
+              status: 'pending',
+              d: istDate(),
+              ts: Date.now(),
+              updatedAt: Date.now()
+            };
+            cloudDb.restructureReqs.unshift(rr);
+            appendAuditLog(cloudDb, { actor: custMember.name || custMember.id, ip: callerIp, action: 'restructure_requested', targetId: rr.id, details: `${rr.restructureType} +${rr.extraWeeks}w` });
+            const rSave = await saveDb(cloudDb);
+            return res.status(200).json({ ok: true, cloud: Boolean(rSave.cloud), _rev: rSave._rev, restructureReq: rr });
           }
           const updated = applyScopedCustomerUpdate(cloudDb, custMember, body, callerIp);
           const cSave = await saveDb(updated);
@@ -2512,6 +3086,161 @@ module.exports = async (req, res) => {
           });
         }
 
+        if (isStaffWrite && isAdminRole && body.action === 'verify_deposit_proof') {
+          cloudDb.deposits = Array.isArray(cloudDb.deposits) ? cloudDb.deposits : [];
+          cloudDb.depositProofs = Array.isArray(cloudDb.depositProofs) ? cloudDb.depositProofs : [];
+          cloudDb.notifs = Array.isArray(cloudDb.notifs) ? cloudDb.notifs : [];
+          const pf = cloudDb.depositProofs.find((p) => p && p.id === String(body.proofId || ''));
+          if (!pf) return res.status(404).json({ ok: false, error: 'Deposit proof not found' });
+          const dep = cloudDb.deposits.find((d) => d && d.id === pf.depositId);
+          if (!dep) return res.status(404).json({ ok: false, error: 'Deposit record not found' });
+          const approve = body.decision !== 'reject';
+          const now = Date.now();
+          if (approve) {
+            if (pf.status !== 'verified') {
+              pf.status = 'verified';
+              pf.verifiedAt = now;
+              if (dep.type === 'fd') {
+                dep.status = 'active';
+                dep.totalDeposited = Number(dep.principal || pf.amt || 0);
+                dep.paidInstallments = 1;
+              } else {
+                dep.status = 'active';
+                dep.totalDeposited = Number(dep.totalDeposited || 0) + Number(pf.amt || 0);
+                dep.paidInstallments = Number(dep.paidInstallments || 0) + 1;
+              }
+              dep.updatedAt = now;
+              cloudDb.notifs.push({
+                id: crypto.randomBytes(4).toString('hex'),
+                mid: dep.mid,
+                ts: now,
+                read: false,
+                en: `${dep.type.toUpperCase()} #${dep.certNo} (${inr(pf.amt)}) verified & certificate active (${dep.ratePa}% p.a., matures ${dep.maturityDate}).`,
+                te: `${dep.type.toUpperCase()} #${dep.certNo} (${inr(pf.amt)}) ధృవీకరించబడింది & సర్టిఫికెట్ యాక్టివ్ (${dep.ratePa}% p.a.).`
+              });
+            }
+          } else {
+            pf.status = 'rejected';
+            pf.rejectedAt = now;
+            if (dep.status === 'pending_verify') dep.status = 'pending_proof';
+          }
+          pf.updatedAt = now;
+          appendAuditLog(cloudDb, { actor: 'Admin', ip: callerIp, action: approve ? 'deposit_proof_verified' : 'deposit_proof_rejected', targetId: dep.certNo, details: `pf=${pf.id} amt=${pf.amt}` });
+          const sRes = await saveDb(cloudDb);
+          return res.status(200).json({ ok: true, cloud: Boolean(sRes.cloud), _rev: sRes._rev, deposit: dep, depositProof: Object.assign({}, pf, { img: undefined, hasImg: Boolean(pf.img) }) });
+        }
+
+        if (isStaffWrite && isAdminRole && body.action === 'close_deposit') {
+          cloudDb.deposits = Array.isArray(cloudDb.deposits) ? cloudDb.deposits : [];
+          const dep = cloudDb.deposits.find((d) => d && d.id === String(body.depositId || ''));
+          if (!dep) return res.status(404).json({ ok: false, error: 'Deposit not found' });
+          const today = istDate();
+          const metrics = computeDepositMetrics(dep, today);
+          const chargePenalty = body.waivePenalty ? 0 : metrics.penaltyRs;
+          const netPayout = body.waivePenalty ? (metrics.netPayoutRs + metrics.penaltyRs) : metrics.netPayoutRs;
+          dep.status = metrics.isPremature ? 'closed_early' : 'closed_matured';
+          dep.closedAt = Date.now();
+          dep.closedDate = today;
+          dep.closedBy = 'Admin';
+          dep.penaltyCharged = chargePenalty;
+          dep.finalPayout = netPayout;
+          dep.updatedAt = Date.now();
+          cloudDb.notifs = Array.isArray(cloudDb.notifs) ? cloudDb.notifs : [];
+          cloudDb.notifs.push({
+            id: crypto.randomBytes(4).toString('hex'),
+            mid: dep.mid,
+            ts: Date.now(),
+            read: false,
+            en: `${dep.type.toUpperCase()} #${dep.certNo} closed by Admin. Net Payout: ${inr(netPayout)}${chargePenalty > 0 ? ` (Early closure penalty deducted: ${inr(chargePenalty)})` : ''}.`,
+            te: `${dep.type.toUpperCase()} #${dep.certNo} క్లోజ్ చేయబడింది. నికర చెల్లింపు: ${inr(netPayout)}.`
+          });
+          appendAuditLog(cloudDb, { actor: 'Admin', ip: callerIp, action: 'deposit_closed_admin', targetId: dep.certNo, details: `penalty=${chargePenalty} payout=${netPayout}` });
+          const sRes = await saveDb(cloudDb);
+          return res.status(200).json({ ok: true, cloud: Boolean(sRes.cloud), _rev: sRes._rev, deposit: dep, metrics });
+        }
+
+        if (isStaffWrite && isAdminRole && body.action === 'resolve_restructure') {
+          cloudDb.restructureReqs = Array.isArray(cloudDb.restructureReqs) ? cloudDb.restructureReqs : [];
+          const rr = cloudDb.restructureReqs.find((x) => x && x.id === String(body.requestId || ''));
+          if (!rr) return res.status(404).json({ ok: false, error: 'Restructure request not found' });
+          const approve = body.decision !== 'reject';
+          const now = Date.now();
+          rr.status = approve ? 'approved' : 'rejected';
+          rr.resolvedAt = now;
+          rr.adminNote = String(body.note || '').trim().slice(0, 180);
+          if (approve) {
+            const bal = computeBorrowerBalancesPaise(cloudDb, rr.mid);
+            const activeLoans = (cloudDb.txns || []).filter((t) => t && t.mid === rr.mid && t.type === 'loan');
+            const latestLoan = activeLoans[activeLoans.length - 1];
+            if (latestLoan && bal.dueRs > 0) {
+              const oldWeeks = Number(latestLoan.tenure || 20);
+              const extra = Math.max(2, Math.min(24, Number(rr.extraWeeks || 6)));
+              const newRemWeeks = Math.max(2, (bal.remWeeks || 4) + extra);
+              const newInst = Math.max(100, Math.ceil(bal.dueRs / newRemWeeks));
+              latestLoan.tenure = oldWeeks + extra;
+              latestLoan.inst = newInst;
+              latestLoan.restructuredAt = now;
+              latestLoan.restructureType = rr.restructureType;
+              latestLoan.updatedAt = now;
+            }
+            cloudDb.notifs = Array.isArray(cloudDb.notifs) ? cloudDb.notifs : [];
+            cloudDb.notifs.push({
+              id: crypto.randomBytes(4).toString('hex'),
+              mid: rr.mid,
+              ts: now,
+              read: false,
+              en: `Loan Restructure Approved ✓ Extended by +${rr.extraWeeks} weeks (${rr.restructureType}). Updated weekly schedule active in My Khata.`,
+              te: `రుణ పునర్వ్యవస్థీకరణ ఆమోదించబడింది ✓ అదనపు +${rr.extraWeeks} వారాలు జోడించబడ్డాయి.`
+            });
+          } else {
+            cloudDb.notifs = Array.isArray(cloudDb.notifs) ? cloudDb.notifs : [];
+            cloudDb.notifs.push({
+              id: crypto.randomBytes(4).toString('hex'),
+              mid: rr.mid,
+              ts: now,
+              read: false,
+              en: `Loan restructure request was declined by Admin${rr.adminNote ? ': ' + rr.adminNote : '.'}`,
+              te: `రుణ పునర్వ్యవస్థీకరణ అభ్యర్థన తిరస్కరించబడింది.`
+            });
+          }
+          appendAuditLog(cloudDb, { actor: 'Admin', ip: callerIp, action: approve ? 'restructure_approved' : 'restructure_rejected', targetId: rr.id, details: `mid=${rr.mid} +${rr.extraWeeks}w` });
+          const sRes = await saveDb(cloudDb);
+          return res.status(200).json({ ok: true, cloud: Boolean(sRes.cloud), _rev: sRes._rev, restructureReq: rr });
+        }
+
+        if (isStaffWrite && isAdminRole && body.action === 'update_application_status') {
+          cloudDb.applications = Array.isArray(cloudDb.applications) ? cloudDb.applications : [];
+          const appRec = cloudDb.applications.find((a) => a && a.id === String(body.applicationId || ''));
+          if (!appRec) return res.status(404).json({ ok: false, error: 'Application not found' });
+          const st = ['pending', 'under_review', 'approved', 'rejected'].includes(String(body.status || '')) ? String(body.status) : 'under_review';
+          const now = Date.now();
+          appRec.status = st;
+          appRec.updatedAt = now;
+          if (st === 'under_review') appRec.reviewedAt = now;
+          if (st === 'approved') appRec.approvedAt = now;
+          if (st === 'rejected') {
+            appRec.rejectedAt = now;
+            if (body.reason) appRec.rejectReason = String(body.reason).trim().slice(0, 180);
+          }
+          appendAuditLog(cloudDb, { actor: 'Admin', ip: callerIp, action: 'application_status_' + st, targetId: appRec.id, details: `phone=${appRec.phone}` });
+          const sRes = await saveDb(cloudDb);
+          return res.status(200).json({ ok: true, cloud: Boolean(sRes.cloud), _rev: sRes._rev, application: appRec });
+        }
+
+        if (isStaffWrite && isAdminRole && body.action === 'save_late_fee_config') {
+          const cfg = (body.lateFeeConfig && typeof body.lateFeeConfig === 'object') ? body.lateFeeConfig : {};
+          cloudDb.settings = cloudDb.settings || {};
+          cloudDb.settings.lateFeeConfig = {
+            enabled: Boolean(cfg.enabled),
+            graceDays: Math.max(0, Math.min(30, Math.round(Number(cfg.graceDays ?? 3)))),
+            feePerWeekRs: Math.max(0, Math.min(2000, Math.round(Number(cfg.feePerWeekRs ?? 25)))),
+            maxCapPct: Math.max(1, Math.min(50, Math.round(Number(cfg.maxCapPct ?? 10))))
+          };
+          appendAuditLog(cloudDb, { actor: 'Admin', ip: callerIp, action: 'late_fee_config_updated', details: JSON.stringify(cloudDb.settings.lateFeeConfig) });
+          const sRes = await saveDb(cloudDb);
+          return res.status(200).json({ ok: true, cloud: Boolean(sRes.cloud), _rev: sRes._rev, lateFeeConfig: cloudDb.settings.lateFeeConfig });
+        }
+
         const deletedIds = new Set(Array.isArray(body._deletedIds) ? body._deletedIds.map(String) : []);
         if (!isAdminRole && deletedIds.size > 0) {
           return res.status(403).json({ ok: false, error: 'Forbidden: Only Admin can delete ledger records' });
@@ -2536,13 +3265,14 @@ module.exports = async (req, res) => {
         delete payloadToSave._deletedMemberIds;
         delete payloadToSave.idempotencyKey;
 
+        const isDemoItemGuard = (it) => Boolean(it && (it.isDemo === true || it.isDemoAccount === true || String(it.mid || '').startsWith('demo_') || String(it.id || '').startsWith('DEMO-') || String(it.id || '').startsWith('demo_')));
         const mergeFinancialList = (remoteArr, incArr, keyName) => {
           const map = new Map();
           for (const item of (Array.isArray(remoteArr) ? remoteArr : [])) {
-            if (item && item.id && !(isAdminRole && deletedIds.has(item.id))) map.set(item.id, item);
+            if (item && item.id && !isDemoItemGuard(item) && !(isAdminRole && deletedIds.has(item.id))) map.set(item.id, item);
           }
           for (const item of (Array.isArray(incArr) ? incArr : [])) {
-            if (!item || !item.id || (isAdminRole && deletedIds.has(item.id))) continue;
+            if (!item || !item.id || isDemoItemGuard(item) || (isAdminRole && deletedIds.has(item.id))) continue;
             if (keyName === 'txns') {
               const a = Number(item.amt);
               if (!isValidPositiveRupees(a, 5000000)) continue;
@@ -2604,6 +3334,13 @@ module.exports = async (req, res) => {
           payloadToSave.notifs = mergeFinancialList(cloudDb.notifs, payloadToSave.notifs, 'notifs');
           payloadToSave.pnotes = mergeFinancialList(cloudDb.pnotes, payloadToSave.pnotes, 'pnotes');
           payloadToSave.bugs = mergeFinancialList(cloudDb.bugs, payloadToSave.bugs, 'bugs');
+          payloadToSave.deposits = mergeFinancialList(cloudDb.deposits, payloadToSave.deposits, 'deposits');
+          payloadToSave.depositProofs = mergeFinancialList(cloudDb.depositProofs, payloadToSave.depositProofs, 'depositProofs');
+          payloadToSave.restructureReqs = mergeFinancialList(cloudDb.restructureReqs, payloadToSave.restructureReqs, 'restructureReqs');
+          payloadToSave.kycHistory = (cloudDb.kycHistory && typeof cloudDb.kycHistory === 'object') ? Object.assign({}, cloudDb.kycHistory, (payloadToSave.kycHistory && typeof payloadToSave.kycHistory === 'object') ? payloadToSave.kycHistory : {}) : (payloadToSave.kycHistory || {});
+          if (Array.isArray(payloadToSave.members)) {
+            payloadToSave.members = payloadToSave.members.filter((m) => m && m.id !== DEMO_MID && !isDemoItemGuard(m));
+          }
 
           // Audit financial changes (created, edited, or deleted transactions)
           const nextTxnMap = new Map(payloadToSave.txns.filter(Boolean).map((t) => [t.id, t]));

@@ -9,6 +9,7 @@ const {
 } = require('../lib/security');
 const { signActionToken, verifyActionToken, notifyAdminEvent, sendAdmin2faCodeEmail } = require('../lib/mailer');
 const { getStaffSession, issueLoginCaptcha, verifyLoginCaptcha, touchSessionActivity } = require('../lib/session');
+const { DEMO_PHONE, isDemoPortalOpen, clearDemoSandbox } = require('../lib/demoAccount');
 const { z } = require('../lib/validate');
 const { captureException } = require('../lib/monitor');
 const { startRequestTrace } = require('../lib/otel');
@@ -82,6 +83,9 @@ module.exports = async (req, res) => {
         hasDedicatedCollectorKey: Boolean((db.settings && db.settings.collectorPassHash) || COLLECTOR_PASS_HASH),
         admin2faEnabled: Boolean(db.settings && db.settings.admin2faEnabled),
         customerOtpEnabled: !(db.settings && db.settings.customerOtpEnabled === false),
+        demoPortalEnabled: revealIps ? isDemoPortalOpen(db) : undefined,
+        demoOpenedAt: revealIps ? Number((db.settings && db.settings.demoOpenedAt) || 0) : undefined,
+        demoPhone: revealIps ? DEMO_PHONE : undefined,
         allowedIps: revealIps ? (db.settings.allowedAdminIps || []) : undefined,
         pendingIpRequests
       });
@@ -497,6 +501,32 @@ module.exports = async (req, res) => {
         db.settings.adminIpLock = Boolean(body.enabled);
         await saveDb(db);
         return res.status(200).json({ ok: true, ip: callerIp, allowedIps: db.settings.allowedAdminIps, lockEnabled: db.settings.adminIpLock !== false });
+      }
+
+      if (act === 'open_demo') {
+        db.settings.demoPortalEnabled = true;
+        db.settings.demoOpenedAt = Date.now();
+        await clearDemoSandbox();
+        await saveDb(db);
+        return res.status(200).json({
+          ok: true,
+          demoPortalEnabled: true,
+          demoOpenedAt: db.settings.demoOpenedAt,
+          demoPhone: DEMO_PHONE
+        });
+      }
+
+      if (act === 'close_demo') {
+        db.settings.demoPortalEnabled = false;
+        db.settings.demoOpenedAt = 0;
+        await clearDemoSandbox();
+        await saveDb(db);
+        return res.status(200).json({
+          ok: true,
+          demoPortalEnabled: false,
+          demoOpenedAt: 0,
+          demoPhone: DEMO_PHONE
+        });
       }
 
       return res.status(400).json({ ok: false, error: 'Unknown admin-gate action' });

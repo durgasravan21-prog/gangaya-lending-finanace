@@ -3,6 +3,7 @@ const https = require('https');
 const { loadDb, clientIpOf } = require('../lib/store');
 const { parseJsonBody, setApiHeaders, checkRateLimitAsync, inr } = require('../lib/security');
 const { getStaffSession, extractCustomerTokenFromReq, verifyCustomerTokenWithDb } = require('../lib/session');
+const { isDemoMember, loadDemoSandbox } = require('../lib/demoAccount');
 const { computeBorrowerBalancesPaise, indexDbCollections } = require('../lib/ledgerMath');
 const { startRequestTrace } = require('../lib/otel');
 
@@ -279,14 +280,16 @@ module.exports = async (req, res) => {
         ? `You are Gangaya Finance Staff AI Assistant answering ONLY about borrower ${focusMember.name} (${focusMember.phone || '-'}, ${focusVillage.name || '-'}). Verified facts ONLY: Principal=${inr(focusBal.activePrincipalRs)}, Paid=${inr(focusBal.totalPaidRs)}, Due=${inr(focusBal.dueRs)}, Weekly=${inr(focusBal.activeInstRs)}, Receipts=${focusReceiptCount}, KYC=${focusKyc && focusKyc.status ? focusKyc.status : 'pending'}, PendingProofs=${focusPendingProofs}${focusLastPay ? `, LastPay=${inr(focusLastPay.amt)} on ${focusLastPay.d}` : ''}. Keep answers under 90 words and tailored to the exact question.`
         : `You are Gangaya Finance Staff AI Assistant. Use ONLY these verified live figures: ${JSON.stringify(summary)}. Keep answers under 90 words.`;
     } else {
-      const bal = computeBorrowerBalancesPaise(db, custMember.id);
-      const village = (db.villages || []).find((v) => v && v.id === custMember.vid) || { name: '-', day: '' };
-      const myPays = (db.txns || []).filter((t) => t && t.mid === custMember.id && t.type === 'pay');
+      const demoSrc = isDemoMember(custMember) ? await loadDemoSandbox(db) : null;
+      const srcDb = demoSrc || db;
+      const bal = computeBorrowerBalancesPaise(srcDb, custMember.id);
+      const village = (srcDb.villages || []).find((v) => v && v.id === custMember.vid) || { name: '-', day: '' };
+      const myPays = (srcDb.txns || []).filter((t) => t && t.mid === custMember.id && t.type === 'pay');
       const lastPay = myPays.length ? myPays[myPays.length - 1] : null;
-      const myRcpts = (db.rcpts || []).filter((r) => r && r.mid === custMember.id);
+      const myRcpts = (srcDb.rcpts || []).filter((r) => r && r.mid === custMember.id);
       const latestReceipt = myRcpts.length ? myRcpts[myRcpts.length - 1] : null;
-      const pendingProofs = (db.proofs || []).filter((p) => p && p.mid === custMember.id && p.status === 'pending').length;
-      const kRec = db.kyc && db.kyc[custMember.id];
+      const pendingProofs = (srcDb.proofs || []).filter((p) => p && p.mid === custMember.id && p.status === 'pending').length;
+      const kRec = srcDb.kyc && srcDb.kyc[custMember.id];
       const kycStatus = kRec && kRec.status ? (kRec.redo ? 'redo_required' : kRec.status) : 'pending';
       ctx = { role: 'customer', member: custMember, bal, village, lastPay, receiptCount: myRcpts.length, latestReceipt, pendingProofs, kycStatus };
       systemContext = `You are Gangaya Finance Borrower Assistant strictly scoped to ONLY ${custMember.name} (#${String(custMember.id || '').toUpperCase()}). NEVER reveal any other borrower or portfolio total. Verified self facts ONLY: Principal=${inr(bal.activePrincipalRs || bal.allPrincipalRs)}, Due=${inr(bal.dueRs)}, Paid=${inr(bal.totalPaidRs)}, Weekly=${inr(bal.activeInstRs)}, RemWeeks=${bal.remWeeks}, Receipts=${myRcpts.length}${latestReceipt ? ' (latest #' + latestReceipt.id + ')' : ''}${lastPay ? `, LastPay=${inr(lastPay.amt)} on ${lastPay.d}` : ''}, PendingProofs=${pendingProofs}, KYC=${kycStatus}, Village=${village.name} (${village.day}), PreclosureFee=0%. Answer ONLY what the borrower asked in under 85 words.`;
