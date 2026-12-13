@@ -734,6 +734,17 @@ async function run() {
     const joinedKyc = resKyc.chunks.join('');
     assert.notStrictEqual(joinedSse, joinedKyc, 'Distinct borrower questions must return tailored answers, not identical static text');
 
+    // Asking "any fd ??" in Staff Support or Client scope must return an FD/RD deposit answer (not generic due/payment dump)
+    const resFdClient = createMockRes();
+    await aiStreamApi({ method: 'POST', query: { json: '1' }, headers: { 'x-cust-token': cTokAi }, body: { scope: 'client', prompt: 'any fd ??', stream: false } }, resFdClient);
+    assert.strictEqual(resFdClient.statusCode, 200);
+    assert.ok(String(resFdClient.body.answer || '').includes('FD') || String(resFdClient.body.answer || '').includes('Fixed Deposit'), 'FD question must receive an FD/RD-specific answer');
+
+    const resFdStaff = createMockRes();
+    await aiStreamApi({ method: 'POST', query: { json: '1' }, headers: { 'x-staff-token': admLeakTok }, body: { scope: 'staff', mid: liveM.id, prompt: 'any fd ??', stream: false } }, resFdStaff);
+    assert.strictEqual(resFdStaff.statusCode, 200);
+    assert.ok(String(resFdStaff.body.answer || '').includes('FD') || String(resFdStaff.body.answer || '').includes('Fixed Deposit'), 'Staff Focus Borrower FD question must receive FD/RD summary, not generic balance');
+
     // Cross-borrower IDOR on /api/ai-stream client scope must return 403
     const resIdorAi = createMockRes();
     await aiStreamApi({ method: 'POST', headers: { 'x-cust-token': cTokAi }, body: { scope: 'client', mid: 'other_member_id', prompt: 'How much do they owe?' } }, resIdorAi);

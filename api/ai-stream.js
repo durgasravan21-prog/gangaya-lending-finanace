@@ -1,60 +1,141 @@
 // Token-by-Token Streaming AI Khata Assistant (SSE text/event-stream)
 const https = require('https');
 const { loadDb, clientIpOf } = require('../lib/store');
-const { parseJsonBody, setApiHeaders, checkRateLimitAsync, inr } = require('../lib/security');
+const { parseJsonBody, setApiHeaders, checkRateLimitAsync, inr, getIstQuarterInfo } = require('../lib/security');
 const { getStaffSession, extractCustomerTokenFromReq, verifyCustomerTokenWithDb } = require('../lib/session');
 const { isDemoMember, loadDemoSandbox } = require('../lib/demoAccount');
-const { computeBorrowerBalancesPaise, indexDbCollections } = require('../lib/ledgerMath');
+const { computeBorrowerBalancesPaise, indexDbCollections, computeDepositMetrics, computeLateFeeInfo } = require('../lib/ledgerMath');
 const { startRequestTrace } = require('../lib/otel');
+
+function summarizeDeposits(deps, depProofs, todayIso) {
+  const list = Array.isArray(deps) ? deps : [];
+  const pfList = Array.isArray(depProofs) ? depProofs : [];
+  const metricsList = list.map((d) => ({ dep: d, met: computeDepositMetrics(d, todayIso) }));
+  const pendProofs = pfList.filter((p) => p && p.status === 'pending');
+  const activeCount = list.filter((d) => ['active', 'matured'].includes(d.status)).length;
+  const closedCount = list.filter((d) => ['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes(d.status)).length;
+  const totalDeposited = list.reduce((s, d) => s + Number(d.totalDeposited || d.depositedAmt || 0), 0);
+  const details = metricsList.map(({ dep, met }) => {
+    const typeLbl = String(dep.type || 'fd').toUpperCase();
+    const isClosed = ['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes(dep.status);
+    if (isClosed) {
+      const stLbl = dep.payoutStatus === 'settled'
+        ? `Settled/Deposited${dep.payoutUtr ? ' (Ref ' + dep.payoutUtr + ')' : ''}`
+        : 'Payout Pending (24-48h)';
+      const dest = (dep.payoutDetails && (dep.payoutDetails.label || dep.payoutDetails.upiId || dep.payoutDetails.accNo)) || 'Registered Bank/UPI';
+      return `${typeLbl} #${dep.certNo || dep.id} [${dep.status}]: Net ${inr(dep.finalPayout || met.netPayoutRs)} -> ${dest} (${stLbl})`;
+    }
+    const lockNote = met.isLocked15d ? ` · 15d Lock (${met.daysUntilUnlock}d left, unlocks ${met.unlockDate})` : '';
+    return `${typeLbl} #${dep.certNo || dep.id} [${dep.status}]: Deposited ${inr(met.totalDeposited)} @ ${met.ratePct || dep.ratePa}% p.a., Maturity ${inr(met.expectedMaturityAmt)} on ${met.maturityDate}${lockNote}`;
+  });
+  return { count: list.length, activeCount, closedCount, totalDeposited, pendProofs, details };
+}
+
+function formatDepositsReply(whoLabel, depSummary, isStaffView) {
+  if (!depSummary || depSummary.count === 0) {
+    const pendPfNote = depSummary && depSummary.pendProofs.length
+      ? ` Pending deposit payment receipt(s): ${depSummary.pendProofs.length}.`
+      : '';
+    return `${whoLabel} has NO Fixed Deposit (FD) or Recurring Deposit (RD) accounts right now.${pendPfNote} ${isStaffView ? 'Customer can open FD (7.5%-8.5% p.a.) or weekly RD (7.0%-8.0% p.a.) in the FD/RD tab.' : 'You can open an FD (7.5%-8.5% p.a.) or weekly RD (7.0%-8.0% p.a.) in your FD/RD Savings tab (+1.0% to +1.5% over banks; 15-day FD lock-in, 2% early close fee).'}`;
+  }
+  const pfNote = depSummary.pendProofs.length
+    ? ` Pending receipt proof(s) awaiting Admin verify: ${depSummary.pendProofs.length}.`
+    : '';
+  return `FD/RD Summary for ${whoLabel}: ${depSummary.count} account(s) (${depSummary.activeCount} active, ${depSummary.closedCount} closed), Total Verified Deposited = ${inr(depSummary.totalDeposited)}.${pfNote} Details: ${depSummary.details.slice(0, 4).join(' | ')}`;
+}
 
 function buildVerifiedReplyText(prompt, ctx) {
   const q = String(prompt || '').toLowerCase().trim();
-  if (ctx.role === 'staff') {
-    if (ctx.focusMember) {
-      const fm = ctx.focusMember;
-      const fb = ctx.focusBal;
-      const fv = ctx.focusVillage;
-      const fLastPay = ctx.focusLastPay;
-      const fRcpts = Number(ctx.focusReceiptCount || 0);
-      const fk = ctx.focusKyc || {};
-      const kycTxt = fk.status === 'verified' ? 'Verified & Locked ✓' : fk.status === 'submitted' ? 'Submitted (Pending Admin Verify)' : 'Pending (Not Submitted)';
-      const payNote = fLastPay ? `Last payment: ${inr(fLastPay.amt)} on ${fLastPay.d}${fLastPay.mode === 'upi' && fLastPay.utr ? ' (UTR ' + fLastPay.utr + ')' : ''}.` : 'No repayments recorded yet.';
+  const isStaff = ctx.role === 'staff';
+  const asksPortfolio = isStaff && (
+    /\b(all|portfolio|overall|total collected|everyone|every borrower|all borrower|all member|which customer|who has|queue|queues|pending settlement)\b/i.test(q)
+    || !ctx.focusMember
+  );
 
-      if (/kyc|aadhaar|xerox|doc|sign|verify/.test(q)) {
-        return `KYC Status for ${fm.name}: ${kycTxt}. Aadhaar last 4: ${fm.aadhaarLast4 || fk.aadhaar || 'Not added'}. Review/lock docs in Admin Studio -> Verify.`;
-      }
-      if (/last pay|receipt|history|utr|recent|transaction|did he|did she/.test(q)) {
-        return `Payment & Receipt History for ${fm.name}: ${fRcpts} official receipt(s) issued, Total Paid = ${inr(fb.totalPaidRs)}, Pending UPI proofs = ${ctx.focusPendingProofs}. ${payNote}`;
-      }
-      if (/principal|loan|repay|installment|weekly|week|tenure|cycle/.test(q)) {
-        return `Loan Terms for ${fm.name} (${fv.name || '-'}): Active Principal = ${inr(fb.activePrincipalRs)}, Total Repayable = ${inr(fb.activeRepayableRs)}, Weekly Installment = ${fb.activeInstRs ? inr(fb.activeInstRs) : '-'}, Remaining = ${fb.dueRs > 0 ? inr(fb.dueRs) + ' (' + fb.remWeeks + ' wk left)' : 'Cleared (Rs. 0)'}.`;
-      }
-      if (/reply|draft|message|remind|whatsapp|send/.test(q)) {
-        return `Suggested reply to ${fm.name}: "Namaskaram ${fm.name} garu, your current Gangaya Finance balance due is ${inr(fb.dueRs)}${fb.activeInstRs ? ' (weekly installment ' + inr(fb.activeInstRs) + ')' : ''}. Kindly pay via GangayaPay UPI or on ${fv.day || 'collection day'}. Thank you!"`;
-      }
-      if (/due|balance|owe|left|status|paid|pay/.test(q)) {
-        return `Account Status for ${fm.name} (${fm.phone || '-'}, ${fv.name || '-'}): Current Balance Due = ${inr(fb.dueRs)}, Total Paid = ${inr(fb.totalPaidRs)}, Weekly = ${fb.activeInstRs ? inr(fb.activeInstRs) : '-'} (${fb.remWeeks} wk left). Pending UPI proofs: ${ctx.focusPendingProofs}. ${payNote}`;
-      }
-      if (/hi|hello|hey|help/.test(q)) {
-        return `Viewing ${fm.name} (#${String(fm.id || '').toUpperCase()} · ${fv.name || '-'}). Ask me about their current balance due, last payment & UTR, KYC status (${kycTxt}), or ask to draft a polite reminder message.`;
-      }
-      return `Focus Borrower — ${fm.name} (${fv.name || '-'}, KYC: ${kycTxt}): Due = ${inr(fb.dueRs)}, Total Paid = ${inr(fb.totalPaidRs)}, Receipts = ${fRcpts}, Pending proofs = ${ctx.focusPendingProofs}. ${payNote}`;
-    }
-
+  if (isStaff && asksPortfolio) {
     const s = ctx.summary;
-    if (/overdue|due|collect|portfolio|total|summary/.test(q)) {
+    if (/\bfd\b|\brd\b|deposit|saving|foreclos|settle|settlement|payout|maturity/i.test(q)) {
+      const holders = Array.isArray(s.depositHolders) ? s.depositHolders : [];
+      if (!holders.length) {
+        return `Portfolio FD/RD Summary: 0 active FD/RD deposit accounts right now. Pending deposit proofs: ${s.pendingDepProofs}, Pending closure settlements: ${s.pendingDepPayouts}.`;
+      }
+      return `Portfolio FD/RD Summary: ${s.depositsCount} account(s) across ${holders.length} member(s), Pending deposit receipts = ${s.pendingDepProofs}, Pending closure payouts = ${s.pendingDepPayouts}. Accounts: ${holders.slice(0, 5).join(' | ')}`;
+    }
+    if (/pending|queue|proof|loan|app|verify|approval|restruct/i.test(q)) {
+      return `Pending Queues Right Now: ${s.pendingProofs} loan UPI proof(s), ${s.pendingDepProofs} FD/RD deposit receipt(s), ${s.pendingDepPayouts} FD/RD closure settlement(s), ${s.pendingLoans} loan request(s), ${s.pendingRestructures} restructure req(s), ${s.pendingApps} onboarding application(s), and ${s.pendingKyc} KYC verification(s).`;
+    }
+    if (/overdue|due|collect|portfolio|total|summary|balance/i.test(q)) {
       return `Portfolio Overview: ${s.activeMembers} active borrowers across ${s.villagesCount} village(s). Total Collected = ${inr(s.totalCollectedRs)}, Net Outstanding Due = ${inr(s.totalDueRs)}. Open Collect (#fa) for weekly route collections.`;
     }
-    if (/pending|queue|proof|loan|app|verify|approval/.test(q)) {
-      return `Pending Queues Right Now: ${s.pendingProofs} UPI payment proof(s) in Verify (#ac), ${s.pendingLoans} loan request(s) in New Loans (#nl), and ${s.pendingApps} onboarding application(s).`;
-    }
-    if (/reply|draft|message|remind/.test(q)) {
+    if (/reply|draft|message|remind/i.test(q)) {
       return `General Reminder Draft: "Namaskaram from Gangaya Finance. Please check your Digital Khata for your current balance due and pay your weekly installment via GangayaPay UPI or on your village collection day. Thank you."`;
     }
-    if (/hi|hello|hey|help/.test(q)) {
-      return `Staff Assistant Ready: ${s.activeMembers} active borrowers tracked. Select a customer thread on the left to ask about that specific customer's payments, KYC, or dues, or ask about pending queues.`;
+    if (/^(hi|hello|hey|help|menu)\b/i.test(q)) {
+      return `Staff Assistant Ready: ${s.activeMembers} active borrowers (${inr(s.totalDueRs)} due). Select a borrower on the left to ask about their FD/RD deposits, settlements, KYC, balance due, last UTR, late fees, restructures, guarantor, or contact details.`;
     }
-    return `Staff Portfolio Summary: ${s.activeMembers} active borrowers · ${inr(s.totalDueRs)} outstanding · ${inr(s.totalCollectedRs)} collected · Queues: ${s.pendingLoans} loan req(s), ${s.pendingProofs} UPI proof(s), ${s.pendingApps} app(s). Select any customer on the left for borrower-specific answers.`;
+    return `Portfolio Summary: ${s.activeMembers} active borrowers · ${inr(s.totalDueRs)} due · ${inr(s.totalCollectedRs)} collected · ${s.depositsCount} FD/RD deposit(s) · Queues: ${s.pendingLoans} loan req(s), ${s.pendingProofs} UPI proof(s), ${s.pendingDepProofs} FD/RD receipt(s), ${s.pendingDepPayouts} closure payout(s). Ask a specific question or select a customer on the left.`;
+  }
+
+  if (isStaff && ctx.focusMember) {
+    const fm = ctx.focusMember;
+    const fb = ctx.focusBal;
+    const fv = ctx.focusVillage;
+    const fLastPay = ctx.focusLastPay;
+    const fRcpts = Number(ctx.focusReceiptCount || 0);
+    const fk = ctx.focusKyc || {};
+    const kycTxt = fk.status === 'verified' ? 'Verified & Locked ✓' : fk.status === 'submitted' ? 'Submitted (Pending Admin Verify)' : (fk.redo ? 'Re-upload Requested' : 'Pending (Not Submitted)');
+    const payNote = fLastPay ? `Last payment: ${inr(fLastPay.amt)} on ${fLastPay.d}${fLastPay.mode === 'upi' && fLastPay.utr ? ' (UTR ' + fLastPay.utr + ')' : ''}.` : 'No repayments recorded yet.';
+
+    if (/\bfd\b|\brd\b|fixed\s*deposit|recurring\s*deposit|deposit|saving|certificate|cert\b|fd\/rd|foreclos|lock.?in|15\s*day|settle|settlement|payout|maturity|mature/i.test(q)) {
+      return formatDepositsReply(fm.name, ctx.focusDepositSummary, true);
+    }
+    if (/late\s*fee|overdue|penalty|fine|grace/i.test(q)) {
+      const lf = ctx.focusLateInfo || { enabled: false, overdueDays: 0, overdueWeeks: 0, lateFeeRs: 0, dueWithLateFeeRs: fb.dueRs };
+      return `Late Fee & Overdue Check for ${fm.name}: Late fee policy is ${lf.enabled ? 'ENABLED' : 'disabled'}, Overdue days = ${lf.overdueDays} (${lf.overdueWeeks} wk), Late fee = ${inr(lf.lateFeeRs)}, Net Due + Late Fee = ${inr(lf.dueWithLateFeeRs)}.`;
+    }
+    if (/restruct|exten|holiday|hardship|schedule\s*change/i.test(q)) {
+      const rrs = ctx.focusRestructures || [];
+      if (!rrs.length) return `${fm.name} has NO loan restructure or extension requests on record.`;
+      const lastR = rrs[rrs.length - 1];
+      return `Restructure History for ${fm.name}: ${rrs.length} request(s). Latest (${lastR.d || '-'}): ${lastR.restructureType || 'tenure_extension'} (+${lastR.extraWeeks || 0} weeks), Status = ${String(lastR.status || 'pending').toUpperCase()}, Reason: "${lastR.reason || '-'}".`;
+    }
+    if (/guarant|co.?borrow|surety|witness/i.test(q)) {
+      const g = fm.guarantor;
+      return (g && g.name)
+        ? `Guarantor for ${fm.name}: ${g.name} (${g.relation || 'Co-Borrower'}), Mobile: ${g.phone || '-'}, Address: ${g.address || '-'}.`
+        : `${fm.name} has no guarantor / co-borrower linked yet. Add one via Admin -> Members or New Loans.`;
+    }
+    if (/urgenc|emerg|quarter|trust|tier|limit|eligib/i.test(q)) {
+      return `Urgency & Eligibility for ${fm.name}: Quarterly urgency slot (${ctx.quarterKey}) is ${ctx.focusUrgencyUsed ? 'USED this quarter' : 'AVAILABLE (1/1)'}. Active loan requests = ${ctx.focusPendingLoanReqs} pending.`;
+    }
+    if (/kyc|aadhaar|aadhar|xerox|thumb|signature|document|docs/i.test(q)) {
+      return `KYC Status for ${fm.name}: ${kycTxt}. Aadhaar last 4: ${fm.aadhaarLast4 || fk.aadhaar || 'Not added'}. Address: ${fk.addr || fm.address || '-'}. Docs: Aadhaar=${fk.hasAadhar || fk.aadharPhoto ? 'Yes' : 'No'}, Xerox=${fk.hasXerox || fk.xeroxPhoto ? 'Yes' : 'No'}, Sign=${fk.hasSign || fk.digSign ? 'Yes' : 'No'}.`;
+    }
+    if (/pnote|promiss|note|agree|bond|contract/i.test(q)) {
+      return `Agreements & Promissory Notes for ${fm.name}: Digital Agreement = ${fm.agreement && fm.agreement.locked ? 'Signed & Locked ✓' : fm.consent ? 'Consent Recorded' : 'Pending'}. Linked Promissory Notes = ${ctx.focusPnotesCount}.`;
+    }
+    if (/last pay|receipt|rcpt|history|utr|recent|transaction|did he|did she/i.test(q)) {
+      return `Payment & Receipt History for ${fm.name}: ${fRcpts} official receipt(s) issued, Total Paid = ${inr(fb.totalPaidRs)}, Pending UPI proofs = ${ctx.focusPendingProofs}. ${payNote}`;
+    }
+    if (/principal|loan|repay|installment|weekly|week|tenure|cycle|borrowed/i.test(q)) {
+      return `Loan Terms for ${fm.name} (${fv.name || '-'}): Active Principal = ${inr(fb.activePrincipalRs)}, Total Repayable = ${inr(fb.activeRepayableRs)}, Weekly Installment = ${fb.activeInstRs ? inr(fb.activeInstRs) : '-'}, Remaining = ${fb.dueRs > 0 ? inr(fb.dueRs) + ' (' + fb.remWeeks + ' wk left)' : 'Cleared (Rs. 0)'}.`;
+    }
+    if (/phone|mobile|email|mail|address|addr|dob|birth|occup|work|income|village|visit|day|profile|detail|contact/i.test(q)) {
+      return `Profile for ${fm.name}: Mobile = ${fm.phone || '-'}, Email = ${fm.email || '-'}, DOB = ${fm.dob || 'Not recorded'}, Village = ${fv.name || '-'} (${fv.day || '-'}), Occupation = ${fm.occupation || '-'}, Income = ${fm.income ? inr(fm.income) + '/mo' : '-'}, Address = ${fm.address || fk.addr || '-'}.`;
+    }
+    if (/reply|draft|message|remind|whatsapp|send/i.test(q)) {
+      return `Suggested reply to ${fm.name}: "Namaskaram ${fm.name} garu, your current Gangaya Finance balance due is ${inr(fb.dueRs)}${fb.activeInstRs ? ' (weekly installment ' + inr(fb.activeInstRs) + ')' : ''}. Kindly pay via GangayaPay UPI or on ${fv.day || 'collection day'}. Thank you!"`;
+    }
+    if (/due|balance|owe|left|status|paid|pay|noc|clear/i.test(q)) {
+      return `Account Status for ${fm.name} (${fm.phone || '-'}, ${fv.name || '-'}): Current Balance Due = ${inr(fb.dueRs)}, Total Paid = ${inr(fb.totalPaidRs)}, Weekly = ${fb.activeInstRs ? inr(fb.activeInstRs) : '-'} (${fb.remWeeks} wk left). Pending UPI proofs: ${ctx.focusPendingProofs}. ${payNote}`;
+    }
+    if (/^(hi|hello|hey|namaste|namaskaram|help|menu)\b/i.test(q)) {
+      return `Viewing ${fm.name} (#${String(fm.id || '').toUpperCase()} · ${fv.name || '-'}). Ask specifically about their balance due, last payment/UTR, FD/RD deposits & settlements, KYC docs, late fees, restructures, guarantor, or contact details.`;
+    }
+    const fdQuick = ctx.focusDepositSummary && ctx.focusDepositSummary.count > 0
+      ? `, FD/RD = ${ctx.focusDepositSummary.count} account(s) (${inr(ctx.focusDepositSummary.totalDeposited)} deposited)`
+      : ', FD/RD = None';
+    return `No exact keyword matched "${prompt.slice(0, 40)}" — full verified snapshot for ${fm.name}: Due = ${inr(fb.dueRs)}, Paid = ${inr(fb.totalPaidRs)} (${fRcpts} receipts), KYC = ${kycTxt}${fdQuick}, Pending proofs = ${ctx.focusPendingProofs}. Try asking about "FD/RD", "due", "last payment", "KYC", "restructure", "late fee", "guarantor", or "contact".`;
   }
 
   // Strictly scoped to the authenticated borrower ONLY — zero access to portfolio or other borrowers
@@ -71,7 +152,26 @@ function buildVerifiedReplyText(prompt, ctx) {
     return `For your privacy and security, I only have access to your own Khata account (${m.name}, #${String(m.id || '').toUpperCase()}). I cannot view or share any other member's information.`;
   }
   if (/^(hi|hello|hey|namaste|namaskaram|help|menu)\b/i.test(q) || /\bwhat can you\b/.test(q)) {
-    return `Namaskaram ${m.name}! I can answer questions strictly about your own Khata (#${String(m.id || '').toUpperCase()}): ask "What is my balance due?", "What is my loan principal?", "When was my last payment?", "Check my KYC status", or "How to pay via UPI?".`;
+    return `Namaskaram ${m.name}! Ask anything about your own Khata (#${String(m.id || '').toUpperCase()}): "What is my balance due?", "Any FD/RD deposits?", "What is my loan principal?", "When was my last payment?", "Check my KYC status", "Late fee?", "Restructure?", or "How to pay via UPI?".`;
+  }
+  if (/\bfd\b|\brd\b|fixed\s*deposit|recurring\s*deposit|deposit|saving|certificate|cert\b|fd\/rd|foreclos|lock.?in|15\s*day|settle|settlement|payout|maturity|mature/i.test(q)) {
+    return formatDepositsReply(m.name, ctx.depositSummary, false);
+  }
+  if (/late\s*fee|overdue|fine|grace/i.test(q)) {
+    const lf = ctx.lateInfo || { enabled: false, overdueDays: 0, overdueWeeks: 0, lateFeeRs: 0, dueWithLateFeeRs: b.dueRs };
+    return `Your Late Fee Status: Policy is ${lf.enabled ? 'ACTIVE' : 'off'}, Overdue days = ${lf.overdueDays}, Late fee = ${inr(lf.lateFeeRs)}, Total payable including late fee = ${inr(lf.dueWithLateFeeRs)}.`;
+  }
+  if (/restruct|exten|holiday|hardship/i.test(q)) {
+    const rrs = ctx.restructures || [];
+    if (!rrs.length) return `You have no loan restructuring requests on record. You can request a tenure extension or payment holiday from My Khata if needed.`;
+    const lastR = rrs[rrs.length - 1];
+    return `Your latest loan restructure request (${lastR.d || '-'}, +${lastR.extraWeeks || 0} weeks) is currently ${String(lastR.status || 'pending').toUpperCase()}.`;
+  }
+  if (/guarant|co.?borrow|surety/i.test(q)) {
+    const g = m.guarantor;
+    return (g && g.name)
+      ? `Your registered guarantor / co-borrower is ${g.name} (${g.relation || 'Co-Borrower'} · ${g.phone || '-'}).`
+      : `You do not have a guarantor / co-borrower linked yet. You can add one from My Khata.`;
   }
   if (/kyc|aadhaar|aadhar|xerox|thumb|signature|document|docs|lock/.test(q)) {
     if (kycStatus === 'verified') {
@@ -95,7 +195,7 @@ function buildVerifiedReplyText(prompt, ctx) {
     return `Your Loan Details: Principal = ${inr(b.activePrincipalRs || b.allPrincipalRs)}, Total Repayable = ${inr(b.activeRepayableRs || b.allRepayableRs)}, Weekly Installment = ${b.activeInstRs ? inr(b.activeInstRs) : '-'}, Total Paid = ${inr(b.totalPaidRs)}, Pre-closure Fee = 0% anytime.`;
   }
   if (/urgency|emergency|quarter|limit|trust|score/.test(q)) {
-    return `Urgency Loans are available once per calendar quarter with supporting emergency proof documents (subject to KYC completion and limit eligibility). View your Trust Score & Quarterly Urgency card in My Khata.`;
+    return `Urgency Loans are available once per calendar quarter with supporting emergency proof documents (subject to KYC completion and limit eligibility). Quarterly status (${ctx.quarterKey}): ${ctx.urgencyUsed ? 'Used this quarter' : 'Available (1/1)'}.`;
   }
   if (/due|balance|left|repay|owe|how much|remaining|close|noc/.test(q)) {
     if (b.dueRs <= 0) {
@@ -109,10 +209,11 @@ function buildVerifiedReplyText(prompt, ctx) {
   if (/visit|day|village|when|collect|schedule/.test(q)) {
     return `Your registered village is ${v.name || '-'} and weekly collection visits take place on ${v.day || 'your scheduled village visit day'}.`;
   }
-  if (/pin|password|otp|email|profile|phone|dob/.test(q)) {
-    return `Your profile (${m.name} · ${m.phone}) has email ${m.email ? m.email : 'not yet added'}. You can update your PIN, notification preferences, or email anytime inside the Profile tab.`;
+  if (/pin|password|otp|email|profile|phone|dob|address/.test(q)) {
+    return `Your profile (${m.name} · ${m.phone}) has email ${m.email ? m.email : 'not yet added'}, village ${v.name || '-'}, address ${m.address || '-'}. You can update your PIN, notification preferences, or email anytime inside the Profile tab.`;
   }
-  return `For your account (${m.name} · #${String(m.id || '').toUpperCase()}): Due = ${inr(b.dueRs)}, Paid = ${inr(b.totalPaidRs)} (${rcptCount} receipts), Weekly = ${b.activeInstRs ? inr(b.activeInstRs) : 'Rs. 0'}, KYC = ${kycStatus.toUpperCase()}, Visit Day = ${v.day || '-'}. Ask a specific question about your balance, last payment, KYC, loan terms, or UPI payment steps.`;
+  const myDepTxt = ctx.depositSummary && ctx.depositSummary.count > 0 ? `, FD/RD = ${ctx.depositSummary.count} account(s)` : ', FD/RD = None';
+  return `No exact topic match for "${prompt.slice(0, 40)}" — your verified summary (${m.name} · #${String(m.id || '').toUpperCase()}): Due = ${inr(b.dueRs)}, Paid = ${inr(b.totalPaidRs)} (${rcptCount} receipts), KYC = ${kycStatus.toUpperCase()}${myDepTxt}, Visit Day = ${v.day || '-'}. Ask specifically about due, FD/RD, last payment, KYC, late fee, restructure, or UPI payment steps.`;
 }
 
 function streamWordsAsSse(res, fullText, meta) {
@@ -245,9 +346,12 @@ module.exports = async (req, res) => {
 
     let ctx;
     let systemContext;
+    const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const qInfo = getIstQuarterInfo(todayIst);
     if (staffSess.ok) {
       const { villagesById, balancesByMid } = indexDbCollections(db);
       const activeMembers = (db.members || []).filter((m) => m && !m.arch);
+      const memberNameById = new Map(activeMembers.map((m) => [m.id, m.name]));
       let totalDueRs = 0;
       let totalCollectedRs = 0;
       for (const m of activeMembers) {
@@ -257,13 +361,22 @@ module.exports = async (req, res) => {
           totalCollectedRs += b.totalPaidRs;
         }
       }
+      const allDeps = (db.deposits || []).filter((d) => d && !String(d.mid || '').startsWith('demo_'));
+      const allDepProofs = (db.depositProofs || []).filter((p) => p && !String(p.mid || '').startsWith('demo_'));
+      const depositHolders = allDeps.map((d) => `${memberNameById.get(d.mid) || d.mid}: ${String(d.type || 'fd').toUpperCase()} #${d.certNo || d.id} [${d.status}] ${inr(d.totalDeposited || 0)}`);
       const summary = {
         activeMembers: activeMembers.length,
         villagesCount: villagesById.size,
         totalDueRs,
         totalCollectedRs,
         pendingProofs: (db.proofs || []).filter((p) => p && p.status === 'pending').length,
+        pendingDepProofs: allDepProofs.filter((p) => p && p.status === 'pending').length,
+        pendingDepPayouts: allDeps.filter((d) => ['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes(d.status) && d.payoutStatus !== 'settled').length,
+        depositsCount: allDeps.length,
+        depositHolders,
         pendingLoans: (db.reqs || []).filter((r) => r && (r.status === 'pending' || r.status === 'waiting')).length,
+        pendingRestructures: (db.restructureReqs || []).filter((r) => r && r.status === 'pending').length,
+        pendingKyc: Object.values(db.kyc || {}).filter((k) => k && k.status === 'submitted' && !k.redo).length,
         pendingApps: (db.applications || []).filter((a) => a && a.status === 'pending').length
       };
       const focusMid = String(body.mid || '').trim();
@@ -272,12 +385,26 @@ module.exports = async (req, res) => {
       const focusVillage = focusMember ? (villagesById.get(focusMember.vid) || { name: '-', day: '' }) : null;
       const focusPays = focusMember ? (db.txns || []).filter((t) => t && t.mid === focusMember.id && t.type === 'pay') : [];
       const focusLastPay = focusPays.length ? focusPays[focusPays.length - 1] : null;
+      const focusLoans = focusMember ? (db.txns || []).filter((t) => t && t.mid === focusMember.id && t.type === 'loan') : [];
+      const focusActiveLoan = focusLoans.length ? focusLoans[focusLoans.length - 1] : null;
       const focusPendingProofs = focusMember ? (db.proofs || []).filter((p) => p && p.mid === focusMember.id && p.status === 'pending').length : 0;
       const focusReceiptCount = focusMember ? (db.rcpts || []).filter((r) => r && r.mid === focusMember.id).length : 0;
       const focusKyc = focusMember && db.kyc ? (db.kyc[focusMember.id] || null) : null;
-      ctx = { role: 'staff', summary, focusMember, focusBal, focusVillage, focusLastPay, focusPendingProofs, focusReceiptCount, focusKyc };
+      const focusDeps = focusMember ? allDeps.filter((d) => d.mid === focusMember.id) : [];
+      const focusDepProofs = focusMember ? allDepProofs.filter((p) => p.mid === focusMember.id) : [];
+      const focusDepositSummary = focusMember ? summarizeDeposits(focusDeps, focusDepProofs, todayIst) : null;
+      const focusRestructures = focusMember ? (db.restructureReqs || []).filter((r) => r && r.mid === focusMember.id) : [];
+      const focusLateInfo = focusMember ? computeLateFeeInfo(focusActiveLoan, focusBal, db.settings, todayIst) : null;
+      const focusUrgencyUsed = focusMember ? (db.reqs || []).some((r) => r && r.mid === focusMember.id && (r.isUrgent || r.kind === 'urgency') && r.status !== 'rejected' && r.quarterKey === qInfo.key) : false;
+      const focusPendingLoanReqs = focusMember ? (db.reqs || []).filter((r) => r && r.mid === focusMember.id && (r.status === 'pending' || r.status === 'waiting')).length : 0;
+      const focusPnotesCount = focusMember ? (db.pnotes || []).filter((n) => n && n.mid === focusMember.id).length : 0;
+      ctx = {
+        role: 'staff', summary, focusMember, focusBal, focusVillage, focusLastPay, focusPendingProofs,
+        focusReceiptCount, focusKyc, focusDepositSummary, focusRestructures, focusLateInfo,
+        focusUrgencyUsed, focusPendingLoanReqs, focusPnotesCount, quarterKey: qInfo.key
+      };
       systemContext = focusMember
-        ? `You are Gangaya Finance Staff AI Assistant answering ONLY about borrower ${focusMember.name} (${focusMember.phone || '-'}, ${focusVillage.name || '-'}). Verified facts ONLY: Principal=${inr(focusBal.activePrincipalRs)}, Paid=${inr(focusBal.totalPaidRs)}, Due=${inr(focusBal.dueRs)}, Weekly=${inr(focusBal.activeInstRs)}, Receipts=${focusReceiptCount}, KYC=${focusKyc && focusKyc.status ? focusKyc.status : 'pending'}, PendingProofs=${focusPendingProofs}${focusLastPay ? `, LastPay=${inr(focusLastPay.amt)} on ${focusLastPay.d}` : ''}. Keep answers under 90 words and tailored to the exact question.`
+        ? `You are Gangaya Finance Staff AI Assistant answering ONLY about borrower ${focusMember.name} (${focusMember.phone || '-'}, ${focusVillage.name || '-'}). Verified facts ONLY: Principal=${inr(focusBal.activePrincipalRs)}, Paid=${inr(focusBal.totalPaidRs)}, Due=${inr(focusBal.dueRs)}, Weekly=${inr(focusBal.activeInstRs)}, Receipts=${focusReceiptCount}, KYC=${focusKyc && focusKyc.status ? focusKyc.status : 'pending'}, PendingProofs=${focusPendingProofs}, Deposits=${focusDepositSummary.count} (${focusDepositSummary.details.join('; ') || 'none'}), LateFee=${inr(focusLateInfo.lateFeeRs)}, Restructures=${focusRestructures.length}${focusLastPay ? `, LastPay=${inr(focusLastPay.amt)} on ${focusLastPay.d}` : ''}. Answer the exact question asked in under 90 words.`
         : `You are Gangaya Finance Staff AI Assistant. Use ONLY these verified live figures: ${JSON.stringify(summary)}. Keep answers under 90 words.`;
     } else {
       const demoSrc = isDemoMember(custMember) ? await loadDemoSandbox(db) : null;
@@ -286,13 +413,25 @@ module.exports = async (req, res) => {
       const village = (srcDb.villages || []).find((v) => v && v.id === custMember.vid) || { name: '-', day: '' };
       const myPays = (srcDb.txns || []).filter((t) => t && t.mid === custMember.id && t.type === 'pay');
       const lastPay = myPays.length ? myPays[myPays.length - 1] : null;
+      const myLoans = (srcDb.txns || []).filter((t) => t && t.mid === custMember.id && t.type === 'loan');
+      const activeLoan = myLoans.length ? myLoans[myLoans.length - 1] : null;
       const myRcpts = (srcDb.rcpts || []).filter((r) => r && r.mid === custMember.id);
       const latestReceipt = myRcpts.length ? myRcpts[myRcpts.length - 1] : null;
       const pendingProofs = (srcDb.proofs || []).filter((p) => p && p.mid === custMember.id && p.status === 'pending').length;
       const kRec = srcDb.kyc && srcDb.kyc[custMember.id];
       const kycStatus = kRec && kRec.status ? (kRec.redo ? 'redo_required' : kRec.status) : 'pending';
-      ctx = { role: 'customer', member: custMember, bal, village, lastPay, receiptCount: myRcpts.length, latestReceipt, pendingProofs, kycStatus };
-      systemContext = `You are Gangaya Finance Borrower Assistant strictly scoped to ONLY ${custMember.name} (#${String(custMember.id || '').toUpperCase()}). NEVER reveal any other borrower or portfolio total. Verified self facts ONLY: Principal=${inr(bal.activePrincipalRs || bal.allPrincipalRs)}, Due=${inr(bal.dueRs)}, Paid=${inr(bal.totalPaidRs)}, Weekly=${inr(bal.activeInstRs)}, RemWeeks=${bal.remWeeks}, Receipts=${myRcpts.length}${latestReceipt ? ' (latest #' + latestReceipt.id + ')' : ''}${lastPay ? `, LastPay=${inr(lastPay.amt)} on ${lastPay.d}` : ''}, PendingProofs=${pendingProofs}, KYC=${kycStatus}, Village=${village.name} (${village.day}), PreclosureFee=0%. Answer ONLY what the borrower asked in under 85 words.`;
+      const myDeps = (srcDb.deposits || []).filter((d) => d && d.mid === custMember.id);
+      const myDepProofs = (srcDb.depositProofs || []).filter((p) => p && p.mid === custMember.id);
+      const depositSummary = summarizeDeposits(myDeps, myDepProofs, todayIst);
+      const restructures = (srcDb.restructureReqs || []).filter((r) => r && r.mid === custMember.id);
+      const lateInfo = computeLateFeeInfo(activeLoan, bal, srcDb.settings, todayIst);
+      const urgencyUsed = (srcDb.reqs || []).some((r) => r && r.mid === custMember.id && (r.isUrgent || r.kind === 'urgency') && r.status !== 'rejected' && r.quarterKey === qInfo.key);
+      ctx = {
+        role: 'customer', member: custMember, bal, village, lastPay, receiptCount: myRcpts.length,
+        latestReceipt, pendingProofs, kycStatus, depositSummary, restructures, lateInfo,
+        urgencyUsed, quarterKey: qInfo.key
+      };
+      systemContext = `You are Gangaya Finance Borrower Assistant strictly scoped to ONLY ${custMember.name} (#${String(custMember.id || '').toUpperCase()}). NEVER reveal any other borrower or portfolio total. Verified self facts ONLY: Principal=${inr(bal.activePrincipalRs || bal.allPrincipalRs)}, Due=${inr(bal.dueRs)}, Paid=${inr(bal.totalPaidRs)}, Weekly=${inr(bal.activeInstRs)}, RemWeeks=${bal.remWeeks}, Receipts=${myRcpts.length}${latestReceipt ? ' (latest #' + latestReceipt.id + ')' : ''}${lastPay ? `, LastPay=${inr(lastPay.amt)} on ${lastPay.d}` : ''}, PendingProofs=${pendingProofs}, KYC=${kycStatus}, Deposits=${depositSummary.count} (${depositSummary.details.join('; ') || 'none'}), LateFee=${inr(lateInfo.lateFeeRs)}, Restructures=${restructures.length}, Village=${village.name} (${village.day}), LoanPreclosureFee=0%. Answer ONLY what the borrower asked in under 85 words.`;
     }
 
     const wantsJson = (req.query && String(req.query.json) === '1') || body.stream === false;
