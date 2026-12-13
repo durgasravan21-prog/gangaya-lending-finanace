@@ -737,6 +737,9 @@ vm.runInContext(`
   depOpenModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');
   openCloseDepositM('dep_v1');
   depForecloseModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');
+  openDepositProofM('dep_pend');
+  depProofUploadModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');
+  dpSubmitSrc = String(submitDepositProofClient);
 `, context);
 assert.ok(context.clLoanHtml.includes('Application Status Tracker'), 'Client My Khata must render App Status Tracker (#1)');
 assert.ok(context.clLoanHtml.includes('openClientCalculatorM'), 'Client My Khata must render Tier Calculator (#5/#19)');
@@ -748,6 +751,7 @@ assert.ok(context.clAgrHtml.includes('KYC Document Version Control History') && 
 assert.ok(lastModalEl.innerHTML.includes('Foreclosure') || context.depForecloseModalHtml.includes('fc_agree_chk'), 'Foreclosure modal must show settlement details & mandatory fc_agree_chk');
 assert.ok(context.depPendModalHtml.includes('CERTIFICATE NOT YET ISSUED'), 'Unverified pending_proof deposit must NOT issue Certificate PDF before payment & Admin verification');
 assert.ok(context.depOpenModalHtml.includes('dp_terms_chk') && context.depOpenModalHtml.includes('FORECLOSURE POLICY'), 'Open FD modal must show full Terms & Foreclosure Policy + dp_terms_chk upfront');
+assert.ok(context.depProofUploadModalHtml.includes('id="dpf_img_prev"') && context.dpSubmitSrc.includes('_dpProofPromise'), 'FD/RD payment receipt upload must render preview & await async image compression');
 assert.ok(context.faHtml.includes('FD/RD Desk & Restructures'), 'Admin main dashboard highlights must show FD/RD Desk & Restructures card');
 vm.runInContext(`U = { role: null, phone: null }; homeHtml = login(); openFeatureSpotlight(1);`, context);
 assert.ok(context.homeHtml.includes('id="savings-rail"') && context.homeHtml.includes('FD-12M') && context.homeHtml.includes('8.25%') && context.homeHtml.includes('DYNAMIC LOYALTY TIER DISCOUNTS') && context.homeHtml.includes('2% Early Close Fee'), 'Public Home Page must showcase FD/RD Plans (+1%-1.5% over banks), Dynamic Loyalty Tiers, and Early Closure terms');

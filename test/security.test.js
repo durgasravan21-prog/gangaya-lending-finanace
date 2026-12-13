@@ -1130,7 +1130,30 @@ async function run() {
     await require('../lib/store').saveDb(cleanupDb);
   }
 
-  console.log('[PASS] Admin receipt isolation, FD/RD workflow, ?verifyCert=, restructure, app status & late-fee config verified.');
+  // Test Vercel Marketplace KV_REST_API_* and UPSTASH_REDIS_REST_* env resolution in getRedisCreds()
+  const storeMod = require('../lib/store');
+  const prevRedisEnv = {
+    UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL,
+    UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN,
+    KV_REST_API_URL: process.env.KV_REST_API_URL,
+    KV_REST_API_TOKEN: process.env.KV_REST_API_TOKEN
+  };
+  try {
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    process.env.KV_REST_API_URL = 'https://kv-test.upstash.io';
+    process.env.KV_REST_API_TOKEN = 'kv_tok_123';
+    const kvCreds = storeMod.getRedisCreds();
+    assert.strictEqual(kvCreds && kvCreds.url, 'https://kv-test.upstash.io', 'getRedisCreds must resolve KV_REST_API_URL');
+    assert.strictEqual(kvCreds && kvCreds.tok, 'kv_tok_123', 'getRedisCreds must resolve KV_REST_API_TOKEN');
+  } finally {
+    for (const [k, v] of Object.entries(prevRedisEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+
+  console.log('[PASS] Admin receipt isolation, FD/RD workflow, ?verifyCert=, restructure, app status, Redis KV fallback & late-fee config verified.');
   console.log('ALL SECURITY & API CONTRACT TESTS PASSED! ✓');
 }
 

@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v45';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v46';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2870,7 +2870,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v45')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v46')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -10037,7 +10037,7 @@ function openDepositM(mid, kind) {
     <label for="dp_utr" style="margin-top:10px">${tr('12-Digit UPI UTR Reference (Only if Paid Now — or Leave Blank to Pay Next)','12-అంకెల UTR నం. (ఇప్పుడే చెల్లిస్తే మాత్రమే నమోదు చేయండి)')}</label>
     <input id="dp_utr" maxlength="12" inputmode="numeric" placeholder="Optional now: exact 12-digit UTR if already paid" oninput="window._updateDepBtnLabel()">
     <label for="dp_img">${tr('Payment Screenshot (Required Whenever Entering 12-Digit UTR)','చెల్లింపు స్క్రీన్‌షాట్ (UTR ఇస్తే తప్పనిసరి)')}</label>
-    <input id="dp_img" type="file" accept="image/*" onchange="(function(inp){window._dpOpenImg='';var pv=$('#dp_img_prev');if(pv)pv.innerHTML='';if(inp.files&&inp.files[0])compressProofImage(inp.files[0]).then(function(d){window._dpOpenImg=d;if(pv)pv.innerHTML='<img src=\\''+safeMediaUrl(d)+'\\' style=\\'max-height:76px;border-radius:6px;border:1px solid var(--ok);margin-top:6px\\'>';window._updateDepBtnLabel();}).catch(function(){window._dpOpenImg='';if(pv)pv.innerHTML='<span style=\\'color:var(--bad);font-size:11.5px\\'>Invalid image file</span>';});})(this)">
+    <input id="dp_img" type="file" accept="image/*" onchange="(function(inp){window._dpOpenImg='';var pv=$('#dp_img_prev');if(pv)pv.innerHTML='';if(inp.files&&inp.files[0]){if(pv)pv.innerHTML='<span class=\\'mute\\' style=\\'font-size:11.5px\\'>Compressing screenshot...</span>';window._dpOpenPromise=compressProofImage(inp.files[0]).then(function(d){window._dpOpenImg=d;if(pv)pv.innerHTML='<img src=\\''+safeMediaUrl(d)+'\\' style=\\'max-height:76px;border-radius:6px;border:1px solid var(--ok);margin-top:6px\\'><div style=\\'color:var(--ok);font-size:11.5px;margin-top:2px\\'>Screenshot ready ✓</div>';window._updateDepBtnLabel();return d;}).catch(function(){window._dpOpenImg='';if(pv)pv.innerHTML='<span style=\\'color:var(--bad);font-size:11.5px\\'>Could not read image — use JPG/PNG/WebP screenshot</span>';return '';});}})(this)">
     <div id="dp_img_prev"></div>
     <div class="err" id="dp_err"></div>
     <div class="row" style="margin-top:12px">
@@ -10046,6 +10046,7 @@ function openDepositM(mid, kind) {
     </div>
   `);
   window._dpOpenImg = '';
+  window._dpOpenPromise = null;
   window._updateDepBtnLabel = function () {
     const u = ($('#dp_utr')?.value || '').trim();
     const b = $('#dp_open_btn');
@@ -10075,11 +10076,16 @@ async function submitClientDeposit(mid, kind) {
   const planId = $('#dp_plan')?.value;
   const amt = Math.round(Number($('#dp_amt')?.value || 0));
   const utr = ($('#dp_utr')?.value || '').trim();
-  const img = window._dpOpenImg || '';
   const termsAccepted = Boolean($('#dp_terms_chk')?.checked);
   const plan = getDepositPlanClient(planId);
   const errEl = $('#dp_err');
   if (errEl) errEl.textContent = '';
+  if (window._dpOpenPromise) { try { await window._dpOpenPromise; } catch (e) {} }
+  let img = window._dpOpenImg || '';
+  const fOpen = $('#dp_img')?.files?.[0];
+  if (!img && fOpen) {
+    try { img = await compressProofImage(fOpen); window._dpOpenImg = img; } catch (e) {}
+  }
   if (!termsAccepted) {
     if (errEl) errEl.textContent = tr('Please tick the checkbox to confirm all Deposit Terms & 2.0% Foreclosure Rules first.', 'దయచేసి డిపాజిట్ నియమాలు మరియు 2.0% ముందస్తు క్లోజ్ షరతులను అంగీకరించండి.');
     return;
@@ -10162,6 +10168,8 @@ async function viewDepositProof(id) {
 function openDepositProofM(depId) {
   const dep = (S.deposits || []).find(x => x && x.id === depId);
   if (!dep) return;
+  window._dpProofImg = '';
+  window._dpProofPromise = null;
   const k = dep.type || dep.kind || 'fd';
   const defAmt = k === 'rd' ? (dep.installmentAmt || dep.weeklyAmt || 500) : Math.max(5000, dep.principal || dep.amt || 5000);
   const upi = getUpiId();
@@ -10182,7 +10190,8 @@ function openDepositProofM(depId) {
     <label for="dpf_utr">${tr('12-Digit UPI UTR / Bank Ref *','12-అంకెల UTR నంబర్ *')}</label>
     <input id="dpf_utr" maxlength="12" inputmode="numeric" placeholder="e.g. 428910345612">
     <label for="dpf_img">${tr('Payment Screenshot *','స్క్రీన్‌షాట్ అప్‌లోడ్ *')}</label>
-    <input id="dpf_img" type="file" accept="image/*" onchange="window._dpProofImg='';if(this.files&&this.files[0])compressProofImage(this.files[0]).then(d=>{window._dpProofImg=d;}).catch(()=>{})">
+    <input id="dpf_img" type="file" accept="image/*" onchange="(function(inp){window._dpProofImg='';var pv=$('#dpf_img_prev');if(pv)pv.innerHTML='';if(inp.files&&inp.files[0]){if(pv)pv.innerHTML='<span class=\\'mute\\' style=\\'font-size:11.5px\\'>Compressing payment receipt...</span>';window._dpProofPromise=compressProofImage(inp.files[0]).then(function(d){window._dpProofImg=d;if(pv)pv.innerHTML='<img src=\\''+safeMediaUrl(d)+'\\' style=\\'max-height:76px;border-radius:6px;border:1px solid var(--ok);margin-top:6px\\'><div style=\\'color:var(--ok);font-size:11.5px;margin-top:2px\\'>Receipt screenshot attached ✓</div>';return d;}).catch(function(){window._dpProofImg='';if(pv)pv.innerHTML='<span style=\\'color:var(--bad);font-size:11.5px\\'>Could not read image — choose a JPG, PNG or WebP screenshot</span>';return '';});}})(this)">
+    <div id="dpf_img_prev"></div>
     <div class="err" id="dpf_err"></div>
     <div class="row" style="margin-top:12px">
       <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
@@ -10195,12 +10204,25 @@ async function submitDepositProofClient(depId) {
   if (!dep) return;
   const amt = Math.round(Number($('#dpf_amt')?.value || 0));
   const utr = ($('#dpf_utr')?.value || '').trim();
-  const img = window._dpProofImg || '';
   const errEl = $('#dpf_err');
+  if (errEl) errEl.textContent = '';
+  const btn = $('#dpf_btn');
   if (amt < 100) { if (errEl) errEl.textContent = tr('Enter valid amount (>= ₹100)', 'సరైన మొత్తం నమోదు చేయండి'); return; }
   if (!/^\d{12}$/.test(utr)) { if (errEl) errEl.textContent = tr('Enter valid 12-digit UTR number', 'సరైన 12 అంకెల UTR నంబర్ నమోదు చేయండి'); return; }
-  if (!img && typeof fetch === 'function') { if (errEl) errEl.textContent = tr('Please upload payment screenshot photo', 'చెల్లింపు స్క్రీన్‌షాట్ ఫోటో అప్‌లోడ్ చేయండి'); return; }
-  const btn = $('#dpf_btn'); if (btn) btn.disabled = true;
+  if (btn) btn.disabled = true;
+  if (window._dpProofPromise) { try { await window._dpProofPromise; } catch (e) {} }
+  let img = window._dpProofImg || '';
+  const fSel = $('#dpf_img')?.files?.[0];
+  if (!img && fSel) {
+    try { img = await compressProofImage(fSel); window._dpProofImg = img; } catch (e) {}
+  }
+  if (!img && typeof fetch === 'function') {
+    if (errEl) errEl.textContent = fSel
+      ? tr('Unsupported or unreadable screenshot file — please select a JPG, PNG or WebP image', 'ఈ చిత్రం చదవలేకపోయాము — దయచేసి JPG, PNG లేదా WebP స్క్రీన్‌షాట్ ఎంచుకోండి')
+      : tr('Please upload payment screenshot photo', 'చెల్లింపు స్క్రీన్‌షాట్ ఫోటో అప్‌లోడ్ చేయండి');
+    if (btn) btn.disabled = false;
+    return;
+  }
   if (typeof fetch === 'function') {
     try {
       const res = await safeFetch('/api/db', {
@@ -10736,7 +10758,7 @@ function bugReopen(id) {
   toast(tr('Report re-opened', 'నివేదిక మళ్లీ తెరవబడింది'));
   draw();
 }
-function compressProofImage(f){return new Promise((ok,no)=>{if(!f||f.size>10*1024*1024||!/^image\/(jpeg|png|webp|avif)$/.test(f.type))return no();const r=new FileReader();r.onload=()=>{const i=new Image();i.onload=()=>{const k=Math.min(1,900/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=Math.round(i.width*k);c.height=Math.round(i.height*k);c.getContext('2d').drawImage(i,0,0,c.width,c.height);let q=.76;let mime='image/webp';let u=c.toDataURL(mime,q);if(!u||!u.startsWith('data:image/webp')){mime='image/jpeg';u=c.toDataURL(mime,q);}while(u.length>500000&&q>.3){q-=.1;u=c.toDataURL(mime,q);}u.length>500000?no():ok(u)};i.onerror=no;i.src=r.result};r.onerror=no;r.readAsDataURL(f)})}
+function compressProofImage(f){return new Promise((ok,no)=>{const okType=!f?false:(/^image\//i.test(f.type)||/\.(jpe?g|png|webp|avif|bmp|gif|heic|heif)$/i.test(String(f.name||'')));if(!f||f.size>20*1024*1024||!okType)return no();const r=new FileReader();r.onload=()=>{const i=new Image();i.onload=()=>{const dims=[900,680,480];let out='';for(const maxD of dims){const k=Math.min(1,maxD/Math.max(i.width||1,i.height||1)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(i.width*k));c.height=Math.max(1,Math.round(i.height*k));c.getContext('2d').drawImage(i,0,0,c.width,c.height);let q=.78,mime='image/webp';let u=c.toDataURL(mime,q);if(!u||!u.startsWith('data:image/webp')){mime='image/jpeg';u=c.toDataURL(mime,q);}while(u.length>480000&&q>.28){q-=.12;u=c.toDataURL(mime,q);}if(u.length<=480000){out=u;break;}}out?ok(out):no();};i.onerror=no;i.src=r.result};r.onerror=no;i.onerror=no;r.readAsDataURL(f)})}
 async function viewP(id){
   const p=S.proofs.find(x=>x.id===id);
   if(!p)return;
