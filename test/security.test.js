@@ -1107,11 +1107,13 @@ async function run() {
     assert.strictEqual(res.statusCode, 400, 'FD within first 15 days must be rejected 400');
     assert.ok(String(res.body.error || '').includes('15 days'), '15-day lock rejection must mention 15 days');
 
-    // Backdate createdDep.startDate by 20 days to test post-lock-in closure & Bank/UPI payout checks
+    // Backdate createdDep.startDate AND activatedDate by 20 days to test post-lock-in closure & Bank/UPI payout checks
     const dbUnlock = await loadLiveDbForIp({ fresh: true });
     const targetDepUnlock = (dbUnlock.deposits || []).find((d) => d && d.id === createdDep.id);
     assert.ok(targetDepUnlock);
-    targetDepUnlock.startDate = new Date(Date.now() - 20 * 86400000).toISOString().slice(0, 10);
+    const backDateIso = new Date(Date.now() - 20 * 86400000).toISOString().slice(0, 10);
+    targetDepUnlock.startDate = backDateIso;
+    targetDepUnlock.activatedDate = backDateIso;
     await require('../lib/store').saveDb(dbUnlock);
 
     // 4b) Customer closing without confirming Foreclosure Terms or without Bank/UPI payout fails 400
@@ -1131,7 +1133,7 @@ async function run() {
     }, res);
     assert.strictEqual(res.statusCode, 400, 'Deposit closure without valid Bank/UPI payout destination must fail 400');
 
-    // 4c) Closing unlocked FD (>= 15d) with valid UPI payout succeeds, deducts 2% penalty & schedules 24-48h deposit
+    // 4c) Closing unlocked FD (>= 15d) with valid UPI payout succeeds, deducts 2% penalty, stores closureBreakdown & schedules 24-48h deposit
     res = createMockRes();
     await dbHandler({
       method: 'POST',
@@ -1141,8 +1143,22 @@ async function run() {
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(res.body.deposit.status, 'closed_early');
     assert.strictEqual(res.body.deposit.penaltyCharged, 300, '2% premature penalty on Rs.15,000 FD must equal Rs.300');
+    assert.ok(res.body.deposit.closureBreakdown && res.body.deposit.closureBreakdown.depositedRs === 15000 && res.body.deposit.closureBreakdown.netPayoutRs === res.body.deposit.finalPayout, 'close_deposit must persist exact closureBreakdown');
     assert.strictEqual(res.body.deposit.payoutStatus, 'scheduled_24_48h');
     assert.strictEqual(res.body.deposit.payoutDetails && res.body.deposit.payoutDetails.upiId, 'cust99@okaxis');
+
+    // 4d) Admin marks Foreclosure Settlement as Deposited / Settled
+    res = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-forwarded-for': allowedIpForAdmin, 'x-staff-token': admTokK },
+      body: { action: 'settle_deposit_payout', depositId: createdDep.id, payoutUtr: 'UTR9988776655' }
+    }, res);
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(res.body.deposit.payoutStatus, 'settled');
+    assert.strictEqual(res.body.deposit.payoutUtr, 'UTR9988776655');
+    const dbSettled = await loadLiveDbForIp({ fresh: true });
+    assert.ok((dbSettled.notifs || []).some((n) => n && n.mid === testCust.id && String(n.en || '').includes('UTR9988776655')), 'settle_deposit_payout must notify borrower with UTR reference');
 
     // 5) Customer requests Loan Restructuring & Admin approves it
     res = createMockRes();

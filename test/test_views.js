@@ -789,9 +789,20 @@ assert.strictEqual(code.includes(';r.onerror=no;i.onerror=no;'), false, 'compres
 vm.runInContext(`openClientCalculatorM(__cm.id); calcModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');`, context);
 assert.ok(context.calcModalHtml.includes('updateClientCalcM('), 'Client loan calculator must invoke exported updateClientCalcM on input');
 
-// v48: Admin Panel visibility for submitted FD/RD receipts (Receipts tab, Verify tab, Action Center, Badges, Notifications)
+// v48 & v52: Admin Panel visibility for submitted FD/RD receipts & Foreclosure Settlements queue
 vm.runInContext(`
   U = { role: 'a', owner: true, phone: '9000000000' };
+  S.deposits = (S.deposits || []).concat([
+    {
+      id: 'dep_fc_queue_1', certNo: 'GFFD778899', mid: __cm.id, type: 'fd', planCode: 'FD-12M',
+      ratePa: 8.25, bankCompareRatePa: 7.0, principal: 20000, totalDeposited: 20000,
+      startDate: '2026-10-01', activatedDate: '2026-10-01', maturityDate: '2027-10-01',
+      status: 'closed_early', closedDate: '2026-12-13', penaltyCharged: 400, finalPayout: 19799,
+      closureBreakdown: { depositedRs: 20000, accruedInterestRs: 199, earlyCloseRatePa: 5.0, penaltyPct: 2.0, penaltyRs: 400, netPayoutRs: 19799 },
+      payoutDetails: { mode: 'bank', holderName: 'Ravi Kumar', bankName: 'SBI', accNo: '123456789012', ifsc: 'SBIN0001234', label: 'SBI A/C ****9012 (SBIN0001234)' },
+      payoutStatus: 'scheduled_24_48h'
+    }
+  ]);
   S.depositProofs = [
     { id: 'dpf_pend_1', depositId: 'dep_pend', certNo: 'GFFD990011', mid: __cm.id, type: 'fd', amt: 15000, utr: '412345678901', hasImg: true, status: 'pending', d: '2026-12-13', ts: Date.now() },
     { id: 'dpf_ver_1', depositId: 'dep_v1', certNo: 'GFFD112233', mid: __cm.id, type: 'fd', amt: 10000, utr: '499988877766', hasImg: true, status: 'verified', d: '2026-12-13', ts: Date.now() - 10000 }
@@ -800,8 +811,12 @@ vm.runInContext(`
   tab = 'rc'; admRcHtml = staff();
   tab = 'ac'; admAcHtml = staff();
   tab = 'fa'; admFaHtml = staff();
+  U = { role: 'c', phone: __cm.phone };
+  window.cTab = 'deposits'; clDepClosedHtml = client();
 `, context);
 assert.ok(context.admFdHtml.includes('GFFD990011') && context.admFdHtml.includes('412345678901') && context.admFdHtml.includes('499988877766') && context.admFdHtml.includes('Sync Latest') && context.admFdHtml.includes('viewDepositProof') && context.admFdHtml.includes('verifyDepositProofAdmin'), 'Dedicated Admin FD / RD Receipts tab (fd) must display filters, pending receipts, receipt history & verify controls');
+assert.ok(context.admFdHtml.includes('GFFD778899') && context.admFdHtml.includes('123456789012') && context.admFdHtml.includes('SBIN0001234') && context.admFdHtml.includes('settleDepositPayoutAdmin'), 'Admin FD desk must show Foreclosure Settlements Pending Payout queue with full unmasked Bank A/C, IFSC & Mark Deposited / Settled control');
+assert.ok(context.clDepClosedHtml.includes('viewDepositClosureDetails') && context.clDepClosedHtml.includes('GFFD778899'), 'Client deposits card must render Settlement Status details button on closed deposits');
 assert.ok(context.admRcHtml.includes('GFFD990011') && context.admRcHtml.includes('412345678901') && context.admRcHtml.includes('499988877766') && context.admRcHtml.includes('viewDepositProof') && context.admRcHtml.includes('verifyDepositProofAdmin'), 'Admin Receipts tab must display both pending FD/RD receipts and verified FD/RD receipt history with proof & verify actions');
 assert.ok(context.admAcHtml.includes('GFFD990011') && context.admAcHtml.includes('499988877766') && context.admAcHtml.includes('Submitted FD / RD Receipt History'), 'Admin Verify tab must display pending FD/RD proofs & receipt history');
 assert.ok(context.admFaHtml.includes('1 pending deposit proof(s)') && context.admFaHtml.includes('FD / RD Receipts') && context.admFaHtml.includes("href=\"#fd\"") && context.admFaHtml.includes("href=\"#rc\"") && context.admFaHtml.includes('tab-badge warn-badge'), 'Admin Collect dashboard & sidebar badges must surface dedicated #fd tab and pending FD/RD payment receipts');

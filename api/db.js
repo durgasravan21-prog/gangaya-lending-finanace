@@ -280,7 +280,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v51',
+      appVer: 'v52',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -323,7 +323,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v51', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v52', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -364,7 +364,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v51',
+      appVer: 'v52',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -496,7 +496,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v51',
+    appVer: 'v52',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -2979,9 +2979,18 @@ module.exports = async (req, res) => {
             dep.foreclosureAcceptedAt = Date.now();
             dep.penaltyCharged = metrics.penaltyRs;
             dep.finalPayout = metrics.netPayoutRs;
+            dep.closureBreakdown = {
+              depositedRs: metrics.totalDeposited,
+              accruedInterestRs: metrics.earlyAccruedRs,
+              earlyCloseRatePa: metrics.earlyCloseRatePa,
+              penaltyPct: metrics.isPremature ? metrics.earlyClosePenaltyPct : 0,
+              penaltyRs: metrics.penaltyRs,
+              netPayoutRs: metrics.netPayoutRs
+            };
             dep.payoutDetails = payoutChk.payout;
             dep.payoutStatus = 'scheduled_24_48h';
             dep.payoutSla = '24-48 hours';
+            dep.payoutRequestedAt = Date.now();
             dep.updatedAt = Date.now();
             cloudDb.notifs = Array.isArray(cloudDb.notifs) ? cloudDb.notifs : [];
             cloudDb.notifs.push({
@@ -2994,6 +3003,14 @@ module.exports = async (req, res) => {
             });
             appendAuditLog(cloudDb, { actor: custMember.name || custMember.id, ip: callerIp, action: 'deposit_closed', targetId: dep.certNo, details: `premature=${metrics.isPremature} penalty=${metrics.penaltyRs} payout=${metrics.netPayoutRs} dest=${payoutChk.payout.label}` });
             const cSaveRes = await saveDb(cloudDb);
+            runInBackground(() => notifyAdminEvent('payment_proof', {
+              mid: custMember.id,
+              amt: metrics.netPayoutRs,
+              utr: payoutChk.payout.upiId || payoutChk.payout.accNo || 'CLOSURE',
+              id: dep.certNo,
+              gatewayApp: `${String(dep.type || 'fd').toUpperCase()} Closure Payout (24-48h)`,
+              submissionReceiptNo: dep.certNo
+            }, cloudDb), 'fd_close_mail');
             return res.status(200).json({ ok: true, cloud: Boolean(cSaveRes.cloud), _rev: cSaveRes._rev, deposit: dep, metrics });
           }
 
@@ -3188,6 +3205,7 @@ module.exports = async (req, res) => {
               }
               dep.certIssued = true;
               dep.certIssuedAt = dep.certIssuedAt || now;
+              if (!dep.activatedDate) dep.activatedDate = istDate();
               dep.verifiedBy = 'Admin';
               dep.updatedAt = now;
               cloudDb.notifs.push({
@@ -3250,6 +3268,35 @@ module.exports = async (req, res) => {
           appendAuditLog(cloudDb, { actor: 'Admin', ip: callerIp, action: 'deposit_closed_admin', targetId: dep.certNo, details: `penalty=${chargePenalty} payout=${netPayout}` });
           const sRes = await saveDb(cloudDb);
           return res.status(200).json({ ok: true, cloud: Boolean(sRes.cloud), _rev: sRes._rev, deposit: dep, metrics });
+        }
+
+        if (isStaffWrite && isAdminRole && body.action === 'settle_deposit_payout') {
+          cloudDb.deposits = Array.isArray(cloudDb.deposits) ? cloudDb.deposits : [];
+          const dep = cloudDb.deposits.find((d) => d && d.id === String(body.depositId || ''));
+          if (!dep) return res.status(404).json({ ok: false, error: 'Deposit not found' });
+          if (!['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes(dep.status)) {
+            return res.status(400).json({ ok: false, error: 'Only closed deposits can be marked settled' });
+          }
+          const utrRef = String(body.payoutUtr || '').trim().slice(0, 60);
+          const now = Date.now();
+          dep.payoutStatus = 'settled';
+          dep.payoutUtr = utrRef;
+          dep.payoutSettledAt = now;
+          dep.payoutSettledBy = 'Admin';
+          dep.updatedAt = now;
+          const destLabel = (dep.payoutDetails && dep.payoutDetails.label) || 'registered Bank/UPI';
+          cloudDb.notifs = Array.isArray(cloudDb.notifs) ? cloudDb.notifs : [];
+          cloudDb.notifs.push({
+            id: crypto.randomBytes(4).toString('hex'),
+            mid: dep.mid,
+            ts: now,
+            read: false,
+            en: `${dep.type.toUpperCase()} #${dep.certNo} settlement payout (${inr(dep.finalPayout || 0)}) has been deposited to ${destLabel}${utrRef ? ` (Ref: ${utrRef})` : ''}!`,
+            te: `${dep.type.toUpperCase()} #${dep.certNo} సెటిల్‌మెంట్ మొత్తం (${inr(dep.finalPayout || 0)}) మీ ${destLabel} కు జమ చేయబడింది${utrRef ? ` (Ref: ${utrRef})` : ''}!`
+          });
+          appendAuditLog(cloudDb, { actor: 'Admin', ip: callerIp, action: 'deposit_payout_settled', targetId: dep.certNo, details: `payout=${dep.finalPayout || 0} utr=${utrRef || '-'}` });
+          const sRes = await saveDb(cloudDb);
+          return res.status(200).json({ ok: true, cloud: Boolean(sRes.cloud), _rev: sRes._rev, deposit: dep });
         }
 
         if (isStaffWrite && isAdminRole && body.action === 'resolve_restructure') {
