@@ -129,6 +129,14 @@
       "destination": "https://gangaya-finance-lending.firebaseapp.com/__/auth/:path*"
     },
     {
+      "source": "/privacy",
+      "destination": "/privacy.html"
+    },
+    {
+      "source": "/terms",
+      "destination": "/terms.html"
+    },
+    {
       "source": "/api/portal-link",
       "destination": "/api/db?subroute=portal-link"
     },
