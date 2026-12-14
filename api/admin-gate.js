@@ -274,9 +274,9 @@ module.exports = async (req, res) => {
           });
         }
 
-        const staffToken = signActionToken({ act: 'staff_session', role, ip: callerIp }, 12 * 3600 * 1000);
+        const staffToken = signActionToken({ act: 'staff_session', role, ip: callerIp }, 7 * 86400 * 1000);
         touchSessionActivity(db, staffToken);
-        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, 12 * 3600, req);
+        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, 7 * 86400, req);
         appendAuditLog(db, { actor: role === 'f' ? 'collector' : 'admin', ip: callerIp, action: 'staff_login', details: `Verified ${role === 'f' ? 'Collector' : 'Admin'} passkey` });
         await saveDb(db);
         return res.status(200).json({ ok: true, ip: callerIp, allowed, staffToken, role });
@@ -306,9 +306,9 @@ module.exports = async (req, res) => {
         if (!allowedEmails.includes(fbRes.email)) {
           return res.status(403).json({ ok: false, error: `Google account (${fbRes.email}) is not authorized as Gangaya Finance Admin.` });
         }
-        const staffToken = signActionToken({ act: 'staff_session', role: 'a', ip: callerIp }, 12 * 3600 * 1000);
+        const staffToken = signActionToken({ act: 'staff_session', role: 'a', ip: callerIp }, 7 * 86400 * 1000);
         touchSessionActivity(db, staffToken);
-        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, 12 * 3600, req);
+        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, 7 * 86400, req);
         appendAuditLog(db, { actor: 'admin', ip: callerIp, action: 'staff_login_google', details: `Verified Admin Google sign-in (${fbRes.email})` });
         await saveDb(db);
         return res.status(200).json({ ok: true, ip: callerIp, allowed, staffToken, role: 'a', googleEmail: fbRes.email });
@@ -412,9 +412,9 @@ module.exports = async (req, res) => {
         }
         await deleteOtpChallenge('admin2fa', challengeId, db.pending2fa);
         await deleteOtpChallenge('admin2fa_latest', 'latest_admin', null);
-        const staffToken = signActionToken({ act: 'staff_session', role: 'a', ip: callerIp }, 12 * 3600 * 1000);
+        const staffToken = signActionToken({ act: 'staff_session', role: 'a', ip: callerIp }, 7 * 86400 * 1000);
         touchSessionActivity(db, staffToken);
-        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, 12 * 3600, req);
+        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, 7 * 86400, req);
         appendAuditLog(db, { actor: 'admin', ip: callerIp, action: 'staff_login_2fa', details: 'Verified Admin passkey + 2FA' });
         await saveDb(db);
         return res.status(200).json({ ok: true, ip: callerIp, allowed, staffToken, role: 'a' });

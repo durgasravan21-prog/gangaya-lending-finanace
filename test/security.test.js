@@ -491,20 +491,27 @@ async function run() {
   await pgwApi({ method: 'POST', headers: {}, body: { action: 'check_status', orderId: 'GPAY-1' } }, res);
   assert.strictEqual(res.statusCode, 403, 'Unauthenticated check_status must fail 403');
 
-  const { IDLE_TIMEOUT_MS, verifyCustomerTokenWithDb } = require('../lib/session');
-  assert.strictEqual(IDLE_TIMEOUT_MS, 15 * 60 * 1000, 'Idle timeout must be 15 minutes');
-  const idleTok = signActionToken({ act: 'staff_session', role: 'f' }, 12 * 3600 * 1000);
+  const { CUSTOMER_IDLE_TIMEOUT_MS, STAFF_IDLE_TIMEOUT_MS, verifyCustomerTokenWithDb } = require('../lib/session');
+  assert.strictEqual(CUSTOMER_IDLE_TIMEOUT_MS, 30 * 86400 * 1000, 'Customer session must persist across browser/PWA leaves for 30 days');
+  assert.strictEqual(STAFF_IDLE_TIMEOUT_MS, 7 * 86400 * 1000, 'Staff session must persist across browser/PWA leaves for 7 days');
+  const idleTok = signActionToken({ act: 'staff_session', role: 'f' }, 7 * 86400 * 1000);
   const idleNonce = verifyActionToken(idleTok).data.nonce;
-  const idleDb = { revokedNonces: [], sessionLastActive: { [idleNonce]: Date.now() - (16 * 60 * 1000) } };
-  assert.strictEqual(getStaffSession({ headers: { 'x-staff-token': idleTok } }, null, idleDb).ok, false, 'Staff session idle > 15m must be rejected');
+  assert.strictEqual(getStaffSession({ headers: { 'x-staff-token': idleTok } }, null, { revokedNonces: [], sessionLastActive: { [idleNonce]: Date.now() - (4 * 3600 * 1000) } }).ok, true, 'Staff session left idle 4h must remain logged in');
+  const expiredStaffDb = { revokedNonces: [], sessionLastActive: { [idleNonce]: Date.now() - (8 * 86400 * 1000) } };
+  assert.strictEqual(getStaffSession({ headers: { 'x-staff-token': idleTok } }, null, expiredStaffDb).ok, false, 'Staff session idle > 7d must expire');
 
-  const idleCustTok = signActionToken({ act: 'cust_session', mid: 'm1', phone: '9494201305', secVer: 1 }, 3600000);
+  const idleCustTok = signActionToken({ act: 'cust_session', mid: 'm1', phone: '9494201305', secVer: 1 }, 30 * 86400 * 1000);
   const idleCustNonce = verifyActionToken(idleCustTok).data.nonce;
+  assert.ok(verifyCustomerTokenWithDb(idleCustTok, {
+    revokedNonces: [],
+    members: [{ id: 'm1', phone: '9494201305', secVer: 1 }],
+    sessionLastActive: { [idleCustNonce]: Date.now() - (2 * 86400 * 1000) }
+  }), 'Customer session left idle in phone/PWA for 2 days must remain logged in');
   assert.strictEqual(verifyCustomerTokenWithDb(idleCustTok, {
     revokedNonces: [],
     members: [{ id: 'm1', phone: '9494201305', secVer: 1 }],
-    sessionLastActive: { [idleCustNonce]: Date.now() - (16 * 60 * 1000) }
-  }), null, 'Customer session idle > 15m must be rejected');
+    sessionLastActive: { [idleCustNonce]: Date.now() - (31 * 86400 * 1000) }
+  }), null, 'Customer session idle > 30d must expire');
 
   const { PASS_HASH } = require('../lib/security');
   const fs = require('fs');

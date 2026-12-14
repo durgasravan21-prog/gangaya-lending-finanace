@@ -251,7 +251,7 @@ function getStaffHeaders(extra){
   const h=Object.assign({},extra||{});
   if(typeof isStaff==='function'&&isStaff()){
     if(_staffToken)h['X-Staff-Token']=_staffToken;
-  } else if(typeof U!=='undefined'&&U&&U.role==='c'&&typeof getCustomerToken==='function'){
+  } else if(typeof getCustomerToken==='function'){
     const tok=getCustomerToken();
     if(tok)h['X-Cust-Token']=tok;
   }
@@ -745,11 +745,14 @@ async function checkAdminIpGate(force) {
     const data = (res && res.ok) ? await safeJson(res) : null;
     if (res && res.ok && data && data.ok !== false) {
       syncGateFromServerResponse(data);
-      // Never allow stale client sessionStorage state to bypass server authentication
-      if (!getServerStaffRole() && typeof isStaff === 'function' && isStaff()) {
+      const srvRole = getServerStaffRole();
+      if (srvRole && typeof isAdminUrlPath === 'function' && isAdminUrlPath() && (!U || U.role !== srvRole)) {
+        setU({ role: srvRole, owner: srvRole === 'a' });
+        if (typeof loadServerDB === 'function') loadServerDB(true);
+      } else if (!srvRole && typeof isStaff === 'function' && isStaff()) {
         _staffToken = '';
         setU({ role: null, phone: null });
-        try { sessionStorage.removeItem('g_u'); } catch (ex) {}
+        try { sessionStorage.removeItem('g_u'); localStorage.removeItem('g_u'); } catch (ex) {}
         S = emptyDB();
       }
     } else {
@@ -1121,7 +1124,8 @@ async function loadServerDB(manual){
 
   try{
     const hdrs = getStaffHeaders();
-    const isAuthedRole = typeof U !== 'undefined' && (U.role === 'a' || U.role === 'f' || U.role === 'c');
+    const hasSavedCustTok = typeof getCustomerToken === 'function' && Boolean(getCustomerToken());
+    const isAuthedRole = (typeof U !== 'undefined' && (U.role === 'a' || U.role === 'f' || U.role === 'c')) || hasSavedCustTok;
     const devQs = (typeof dev !== 'undefined' && dev) ? ('&dev=' + encodeURIComponent(dev)) : '';
     const roleQs = (typeof U !== 'undefined' && U.role === 'c') ? '&role=c' : '';
     if (!manual && (isAuthedRole || devQs) && typeof window !== 'undefined' && window.__lastDbEtag) {
@@ -1200,14 +1204,14 @@ async function loadServerDB(manual){
         _custSessionVerified = false;
         setCustomerToken('');
         setU({ role: null, phone: null });
-        try { sessionStorage.removeItem('g_u'); } catch (e) {}
+        try { sessionStorage.removeItem('g_u'); localStorage.removeItem('g_u'); } catch (e) {}
         try { localStorage.removeItem('g_cust_db'); } catch (e) {}
         S = emptyDB();
       }
       if (typeof fetch === 'function' && typeof U !== 'undefined' && isStaff()) {
         _staffToken = '';
         setU({ role: null, phone: null });
-        try { sessionStorage.removeItem('g_u'); } catch (e) {}
+        try { sessionStorage.removeItem('g_u'); localStorage.removeItem('g_u'); } catch (e) {}
         S = emptyDB();
       }
       if (Array.isArray(data.villages) && data.villages.length) S.villages = mergeUnique(S.villages || [], data.villages);
@@ -1226,15 +1230,22 @@ async function loadServerDB(manual){
         if (typeof fetch === 'function' && typeof U !== 'undefined' && isStaff()) {
           _staffToken = '';
           setU({ role: null, phone: null });
-          try { sessionStorage.removeItem('g_u'); } catch (e) {}
+          try { sessionStorage.removeItem('g_u'); localStorage.removeItem('g_u'); } catch (e) {}
         }
-      } else if (data.scope === 'collector' && typeof fetch === 'function' && typeof U !== 'undefined' && U.role === 'a') {
-        setU({ role: 'f', owner: false });
+        const selfMem = data.members[0];
+        if (selfMem && selfMem.phone && !_ephemeralEmailSession && typeof U !== 'undefined' && (U.role !== 'c' || U.phone !== selfMem.phone)) {
+          setU({ role: 'c', phone: selfMem.phone, secVer: selfMem.secVer || 1 });
+        }
+      } else if (data.scope === 'staff' || data.scope === 'collector') {
+        const srvRole = data.scope === 'collector' ? 'f' : 'a';
+        if (typeof fetch === 'function' && typeof U !== 'undefined' && U.role !== srvRole) {
+          setU({ role: srvRole, owner: srvRole === 'a' });
+        }
       } else if (typeof U !== 'undefined' && U.role === 'c') {
         _custSessionVerified = false;
         setCustomerToken('');
         setU({ role: null, phone: null });
-        try { sessionStorage.removeItem('g_u'); } catch (e) {}
+        try { sessionStorage.removeItem('g_u'); localStorage.removeItem('g_u'); } catch (e) {}
         S = emptyDB();
         if (typeof safeDraw === 'function') safeDraw();
         return;
@@ -1433,10 +1444,10 @@ async function loadServerDB(manual){
     } else {
       net.loadError = { code: (e && e.status) ? ('HTTP ' + e.status) : 'SYNC_ERR', en: (e && e.message) || 'Failed to load data from server.', te: 'సర్వర్ నుండి వివరాలు లోడ్ చేయడంలో లోపం జరిగింది.' };
     }
-    if (typeof U !== 'undefined' && U.role === 'c' && !_custSessionVerified) {
+    if (typeof U !== 'undefined' && U.role === 'c' && !_custSessionVerified && !isOfflineNow && !(e && e.name === 'AbortError') && e && (e.status === 401 || e.status === 403)) {
       setCustomerToken('');
       setU({ role: null, phone: null });
-      try { sessionStorage.removeItem('g_u'); } catch (ex) {}
+      try { sessionStorage.removeItem('g_u'); localStorage.removeItem('g_u'); } catch (ex) {}
     }
     if (typeof safeDraw === 'function' && typeof U !== 'undefined') safeDraw();
   }
@@ -1489,14 +1500,24 @@ S.settings=S.settings||{upiId:'gangaya@upi',adminPhone:'9000000000',firm:'Gangay
 if(S.settings.adminEmail===undefined)S.settings.adminEmail='';
 S.reqs=S.reqs||[];S.chats=S.chats||{};S.bugs=S.bugs||[];S.rcpts=S.rcpts||[];S.kyc=S.kyc||{};S.locks=S.locks||{};S.blocked=S.blocked||{};S.blockedPhones=S.blockedPhones||{};S.applications=S.applications||[];S.announcements=S.announcements||[];S.customFields=S.customFields||[];S.mailLogs=S.mailLogs||[];
 const dev=(()=>{try{return localStorage.g_dev||(localStorage.g_dev='d_'+uid())}catch(e){return 'd_'+uid()}})();
-let U={role:null,phone:null};try{U=JSON.parse(sessionStorage.g_u)||U}catch(e){}
+let U={role:null,phone:null};
+try{
+  const savedU=(typeof sessionStorage!=='undefined'&&sessionStorage.getItem('g_u'))||(typeof localStorage!=='undefined'&&localStorage.getItem('g_u'));
+  if(savedU)U=JSON.parse(savedU)||U;
+}catch(e){}
 const setU=(u,opts)=>{
   U=u;
   try{
     if((opts&&opts.ephemeral)||(u&&u.ephemeral)||_ephemeralEmailSession){
-      sessionStorage.removeItem('g_u');
+      if(typeof sessionStorage!=='undefined')sessionStorage.removeItem('g_u');
+      if(typeof localStorage!=='undefined')localStorage.removeItem('g_u');
+    }else if(!u||!u.role){
+      if(typeof sessionStorage!=='undefined')sessionStorage.removeItem('g_u');
+      if(typeof localStorage!=='undefined')localStorage.removeItem('g_u');
     }else{
-      sessionStorage.g_u=JSON.stringify(u);
+      const str=JSON.stringify(u);
+      if(typeof sessionStorage!=='undefined')sessionStorage.setItem('g_u',str);
+      if(typeof localStorage!=='undefined')localStorage.setItem('g_u',str);
     }
   }catch(e){}
 };
@@ -2737,9 +2758,9 @@ function draw(){
         commitAppHtml(a, ipRestrictedView(curIp));
         return;
       }
-      if (typeof fetch === 'function' && isStaff() && !getServerStaffRole()) {
+      if (typeof fetch === 'function' && isStaff() && isServerGateChecked() && !getServerStaffRole()) {
         setU({ role: null, phone: null });
-        try { sessionStorage.removeItem('g_u'); } catch (e) {}
+        try { sessionStorage.removeItem('g_u'); localStorage.removeItem('g_u'); } catch (e) {}
         commitAppHtml(a, passkey());
         return;
       }
@@ -5266,7 +5287,10 @@ const out=async(opts)=>{
   }
   clearClientAuthCaches();
   setU({role:null,phone:null});
-  try{if(typeof sessionStorage!=='undefined'&&typeof sessionStorage.removeItem==='function')sessionStorage.removeItem('g_u');}catch(e){}
+  try{
+    if(typeof sessionStorage!=='undefined'&&typeof sessionStorage.removeItem==='function')sessionStorage.removeItem('g_u');
+    if(typeof localStorage!=='undefined'&&typeof localStorage.removeItem==='function')localStorage.removeItem('g_u');
+  }catch(e){}
   S = emptyDB();
 
   if (typeof safeFetch === 'function') {
