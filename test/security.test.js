@@ -491,27 +491,53 @@ async function run() {
   await pgwApi({ method: 'POST', headers: {}, body: { action: 'check_status', orderId: 'GPAY-1' } }, res);
   assert.strictEqual(res.statusCode, 403, 'Unauthenticated check_status must fail 403');
 
-  const { CUSTOMER_IDLE_TIMEOUT_MS, STAFF_IDLE_TIMEOUT_MS, verifyCustomerTokenWithDb } = require('../lib/session');
-  assert.strictEqual(CUSTOMER_IDLE_TIMEOUT_MS, 30 * 86400 * 1000, 'Customer session must persist across browser/PWA leaves for 30 days');
-  assert.strictEqual(STAFF_IDLE_TIMEOUT_MS, 7 * 86400 * 1000, 'Staff session must persist across browser/PWA leaves for 7 days');
-  const idleTok = signActionToken({ act: 'staff_session', role: 'f' }, 7 * 86400 * 1000);
-  const idleNonce = verifyActionToken(idleTok).data.nonce;
-  assert.strictEqual(getStaffSession({ headers: { 'x-staff-token': idleTok } }, null, { revokedNonces: [], sessionLastActive: { [idleNonce]: Date.now() - (4 * 3600 * 1000) } }).ok, true, 'Staff session left idle 4h must remain logged in');
-  const expiredStaffDb = { revokedNonces: [], sessionLastActive: { [idleNonce]: Date.now() - (8 * 86400 * 1000) } };
-  assert.strictEqual(getStaffSession({ headers: { 'x-staff-token': idleTok } }, null, expiredStaffDb).ok, false, 'Staff session idle > 7d must expire');
+  const { CUSTOMER_IDLE_TIMEOUT_MS, STAFF_IDLE_TIMEOUT_MS, BROWSER_IDLE_TIMEOUT_MS, isNativeAppRequest, verifyCustomerTokenWithDb } = require('../lib/session');
+  assert.strictEqual(CUSTOMER_IDLE_TIMEOUT_MS, 30 * 86400 * 1000, 'Native installed app customer session must persist for 30 days');
+  assert.strictEqual(STAFF_IDLE_TIMEOUT_MS, 7 * 86400 * 1000, 'Native installed app staff session must persist for 7 days');
+  assert.strictEqual(BROWSER_IDLE_TIMEOUT_MS, 15 * 60 * 1000, 'Browser & Add-to-Home-Screen idle timeout must be 15 minutes');
+  assert.strictEqual(isNativeAppRequest({ headers: { 'x-gf-app': 'web' } }, {}), false, 'Browser header must NOT be treated as native installed app');
+  assert.strictEqual(isNativeAppRequest({ headers: { 'user-agent': 'Mozilla/5.0 Chrome/130' } }, {}), false, 'Chrome desktop UA must NOT be treated as native installed app');
+  assert.strictEqual(isNativeAppRequest({ headers: { 'user-agent': 'GangayaFinanceApp/1.0' } }, {}), true, 'GangayaFinanceApp UA must be recognized as native installed app');
+  assert.strictEqual(isNativeAppRequest({ headers: { referer: 'android-app://in.gangayafinance.app' } }, {}), true, 'TWA android-app referrer must be recognized as native installed app');
 
-  const idleCustTok = signActionToken({ act: 'cust_session', mid: 'm1', phone: '9494201305', secVer: 1 }, 30 * 86400 * 1000);
+  // Native installed app tokens (app: 1) remain valid across 4h/2d leaves up to 7d/30d
+  const idleTok = signActionToken({ act: 'staff_session', role: 'f', app: 1 }, 7 * 86400 * 1000);
+  const idleNonce = verifyActionToken(idleTok).data.nonce;
+  assert.strictEqual(getStaffSession({ headers: { 'x-staff-token': idleTok } }, null, { revokedNonces: [], sessionLastActive: { [idleNonce]: Date.now() - (4 * 3600 * 1000) } }).ok, true, 'Native app staff session left idle 4h must remain logged in');
+  const expiredStaffDb = { revokedNonces: [], sessionLastActive: { [idleNonce]: Date.now() - (8 * 86400 * 1000) } };
+  assert.strictEqual(getStaffSession({ headers: { 'x-staff-token': idleTok } }, null, expiredStaffDb).ok, false, 'Native app staff session idle > 7d must expire');
+
+  const idleCustTok = signActionToken({ act: 'cust_session', mid: 'm1', phone: '9494201305', secVer: 1, app: 1 }, 30 * 86400 * 1000);
   const idleCustNonce = verifyActionToken(idleCustTok).data.nonce;
   assert.ok(verifyCustomerTokenWithDb(idleCustTok, {
     revokedNonces: [],
     members: [{ id: 'm1', phone: '9494201305', secVer: 1 }],
     sessionLastActive: { [idleCustNonce]: Date.now() - (2 * 86400 * 1000) }
-  }), 'Customer session left idle in phone/PWA for 2 days must remain logged in');
+  }), 'Native app customer session left idle for 2 days must remain logged in');
   assert.strictEqual(verifyCustomerTokenWithDb(idleCustTok, {
     revokedNonces: [],
     members: [{ id: 'm1', phone: '9494201305', secVer: 1 }],
     sessionLastActive: { [idleCustNonce]: Date.now() - (31 * 86400 * 1000) }
-  }), null, 'Customer session idle > 30d must expire');
+  }), null, 'Native app customer session idle > 30d must expire');
+
+  // Browser & Add-to-Home-Screen tokens (app: 0) MUST expire at 15 minutes idle!
+  const webStaffTok = signActionToken({ act: 'staff_session', role: 'f', app: 0 }, 12 * 3600 * 1000);
+  const webStaffNonce = verifyActionToken(webStaffTok).data.nonce;
+  assert.strictEqual(getStaffSession({ headers: { 'x-staff-token': webStaffTok } }, null, { revokedNonces: [], sessionLastActive: { [webStaffNonce]: Date.now() - (5 * 60 * 1000) } }).ok, true, 'Browser staff session active within 15m stays valid');
+  assert.strictEqual(getStaffSession({ headers: { 'x-staff-token': webStaffTok } }, null, { revokedNonces: [], sessionLastActive: { [webStaffNonce]: Date.now() - (16 * 60 * 1000) } }).ok, false, 'Browser staff session idle > 15m MUST expire');
+
+  const webCustTok = signActionToken({ act: 'cust_session', mid: 'm1', phone: '9494201305', secVer: 1, app: 0 }, 12 * 3600 * 1000);
+  const webCustNonce = verifyActionToken(webCustTok).data.nonce;
+  assert.ok(verifyCustomerTokenWithDb(webCustTok, {
+    revokedNonces: [],
+    members: [{ id: 'm1', phone: '9494201305', secVer: 1 }],
+    sessionLastActive: { [webCustNonce]: Date.now() - (5 * 60 * 1000) }
+  }), 'Browser/A2HS customer session active within 15m stays valid');
+  assert.strictEqual(verifyCustomerTokenWithDb(webCustTok, {
+    revokedNonces: [],
+    members: [{ id: 'm1', phone: '9494201305', secVer: 1 }],
+    sessionLastActive: { [webCustNonce]: Date.now() - (16 * 60 * 1000) }
+  }), null, 'Browser/A2HS customer session idle > 15m MUST expire');
 
   const { PASS_HASH } = require('../lib/security');
   const fs = require('fs');
@@ -1544,6 +1570,35 @@ async function run() {
       assert.strictEqual(goodAdm.body.ok, true);
       assert.strictEqual(goodAdm.body.role, 'a');
       assert.ok(goodAdm.body.staffToken);
+      // 7) Verify Google Sign-In in Browser/A2HS mints session cookie (NO Max-Age) with app:0, while Native App mints persistent cookie with app:1
+      const browserAdmCookieHeaders = (goodAdm.headers && (goodAdm.headers['set-cookie'] || goodAdm.headers['Set-Cookie'])) || [];
+      const browserAdmCookieStr = Array.isArray(browserAdmCookieHeaders) ? browserAdmCookieHeaders.join(';') : String(browserAdmCookieHeaders);
+      assert.strictEqual(/Max-Age=/i.test(browserAdmCookieStr), false, 'Browser/A2HS admin cookie MUST be a session cookie (no Max-Age)');
+      assert.strictEqual(verifyActionToken(goodAdm.body.staffToken).data.app, 0, 'Browser/A2HS staff token must carry app: 0');
+
+      const nativeAdmRes = createMockRes();
+      await adminGate({ method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1', 'user-agent': 'GangayaFinanceApp/1.0', 'x-gf-app': 'native' }, body: { action: 'verify_google_admin', firebaseIdToken: 'mock_tok_adm_ok_1234567890', isNativeApp: true } }, nativeAdmRes);
+      assert.strictEqual(nativeAdmRes.statusCode, 200);
+      const nativeAdmCookieStr = String((nativeAdmRes.headers && (nativeAdmRes.headers['set-cookie'] || nativeAdmRes.headers['Set-Cookie'])) || '');
+      assert.ok(/Max-Age=604800/i.test(nativeAdmCookieStr), 'Native Android app admin cookie MUST have persistent 7-day Max-Age');
+      assert.strictEqual(verifyActionToken(nativeAdmRes.body.staffToken).data.app, 1, 'Native Android app staff token must carry app: 1');
+
+      const browserCustCookieStr = String((custAppOk.headers && (custAppOk.headers['set-cookie'] || custAppOk.headers['Set-Cookie'])) || '');
+      assert.strictEqual(/Max-Age=/i.test(browserCustCookieStr), false, 'Browser/A2HS customer cookie MUST be a session cookie (no Max-Age)');
+      assert.strictEqual(verifyActionToken(custAppOk.body.custToken).data.app, 0, 'Browser/A2HS customer token must carry app: 0');
+
+      global.__gfMockFirebaseIdLookup = async () => ({ ok: true, uid: 'u3b', email: 'app.borrower@example.com', emailVerified: true, providers: ['google.com'] });
+      const nativeCustRes = createMockRes();
+      await dbHandler({ method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1', 'user-agent': 'GangayaFinanceApp/1.0', 'x-gf-app': 'native' }, body: { action: 'customer_firebase_login', firebaseIdToken: 'mock_tok_cust_app_1234567890', dev: 'dev_test_fb', isNativeApp: true } }, nativeCustRes);
+      assert.strictEqual(nativeCustRes.statusCode, 200);
+      assert.ok(/Max-Age=2592000/i.test(String((nativeCustRes.headers && nativeCustRes.headers['set-cookie']) || '')), 'Native Android app customer cookie MUST have persistent 30-day Max-Age');
+      assert.strictEqual(verifyActionToken(nativeCustRes.body.custToken).data.app, 1, 'Native Android app customer token must carry app: 1');
+
+      const clrSessRes = createMockRes();
+      await dbHandler({ method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1' }, body: { action: 'clear_browser_session' } }, clrSessRes);
+      assert.strictEqual(clrSessRes.statusCode, 200);
+      const clrCookies = String((clrSessRes.headers && clrSessRes.headers['set-cookie']) || '');
+      assert.ok(clrCookies.includes('gf_cust_sess=;') && clrCookies.includes('gf_staff_sess=;'), 'clear_browser_session must expire both customer & staff browser cookies');
     } finally {
       if (prevKey === undefined) delete process.env.FIREBASE_WEB_API_KEY;
       else process.env.FIREBASE_WEB_API_KEY = prevKey;

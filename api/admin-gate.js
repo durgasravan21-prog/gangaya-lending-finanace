@@ -12,7 +12,7 @@ const {
   checkRateLimitAsync, checkDbCooldown, touchDbCooldown, verifyTurnstileToken, hashPasswordSha256, hashPasswordScrypt, verifyStoredPassword
 } = require('../lib/security');
 const { signActionToken, verifyActionToken, notifyAdminEvent, sendAdmin2faCodeEmail } = require('../lib/mailer');
-const { getStaffSession, issueLoginCaptcha, verifyLoginCaptcha, touchSessionActivity } = require('../lib/session');
+const { getStaffSession, issueLoginCaptcha, verifyLoginCaptcha, touchSessionActivity, isNativeAppRequest } = require('../lib/session');
 const { DEMO_PHONE, isDemoPortalOpen, clearDemoSandbox } = require('../lib/demoAccount');
 const { z } = require('../lib/validate');
 const { captureException } = require('../lib/monitor');
@@ -274,9 +274,10 @@ module.exports = async (req, res) => {
           });
         }
 
-        const staffToken = signActionToken({ act: 'staff_session', role, ip: callerIp }, 7 * 86400 * 1000);
+        const isNative = isNativeAppRequest(req, body);
+        const staffToken = signActionToken({ act: 'staff_session', role, ip: callerIp, app: isNative ? 1 : 0 }, isNative ? 7 * 86400 * 1000 : 12 * 3600 * 1000);
         touchSessionActivity(db, staffToken);
-        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, 7 * 86400, req);
+        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, isNative ? 7 * 86400 : null, req);
         appendAuditLog(db, { actor: role === 'f' ? 'collector' : 'admin', ip: callerIp, action: 'staff_login', details: `Verified ${role === 'f' ? 'Collector' : 'Admin'} passkey` });
         await saveDb(db);
         return res.status(200).json({ ok: true, ip: callerIp, allowed, staffToken, role });
@@ -306,9 +307,10 @@ module.exports = async (req, res) => {
         if (!allowedEmails.includes(fbRes.email)) {
           return res.status(403).json({ ok: false, error: `Google account (${fbRes.email}) is not authorized as Gangaya Finance Admin.` });
         }
-        const staffToken = signActionToken({ act: 'staff_session', role: 'a', ip: callerIp }, 7 * 86400 * 1000);
+        const isNative = isNativeAppRequest(req, body);
+        const staffToken = signActionToken({ act: 'staff_session', role: 'a', ip: callerIp, app: isNative ? 1 : 0 }, isNative ? 7 * 86400 * 1000 : 12 * 3600 * 1000);
         touchSessionActivity(db, staffToken);
-        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, 7 * 86400, req);
+        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, isNative ? 7 * 86400 : null, req);
         appendAuditLog(db, { actor: 'admin', ip: callerIp, action: 'staff_login_google', details: `Verified Admin Google sign-in (${fbRes.email})` });
         await saveDb(db);
         return res.status(200).json({ ok: true, ip: callerIp, allowed, staffToken, role: 'a', googleEmail: fbRes.email });
@@ -412,9 +414,10 @@ module.exports = async (req, res) => {
         }
         await deleteOtpChallenge('admin2fa', challengeId, db.pending2fa);
         await deleteOtpChallenge('admin2fa_latest', 'latest_admin', null);
-        const staffToken = signActionToken({ act: 'staff_session', role: 'a', ip: callerIp }, 7 * 86400 * 1000);
+        const isNative = isNativeAppRequest(req, body);
+        const staffToken = signActionToken({ act: 'staff_session', role: 'a', ip: callerIp, app: isNative ? 1 : 0 }, isNative ? 7 * 86400 * 1000 : 12 * 3600 * 1000);
         touchSessionActivity(db, staffToken);
-        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, 7 * 86400, req);
+        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, isNative ? 7 * 86400 : null, req);
         appendAuditLog(db, { actor: 'admin', ip: callerIp, action: 'staff_login_2fa', details: 'Verified Admin passkey + 2FA' });
         await saveDb(db);
         return res.status(200).json({ ok: true, ip: callerIp, allowed, staffToken, role: 'a' });

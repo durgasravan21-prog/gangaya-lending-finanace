@@ -28,12 +28,35 @@ if (_isRealBrowserDom && typeof window !== 'undefined') {
 const _nativeFetch = (typeof fetch === 'function') ? fetch.bind(global) : null;
 const _inflightGetMap = new Map();
 const _inflightPostMap = new Map();
+const WEB_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+const WEB_CLOSE_GAP_MS = 12000;
+const isInstalledNativeApp = () => {
+  try {
+    if (_isTestMode && typeof window !== 'undefined' && window.__FORCE_NATIVE_APP_FOR_TEST === true) return true;
+    if (_isTestMode && typeof window !== 'undefined' && window.__FORCE_NATIVE_APP_FOR_TEST === false) return false;
+    if (typeof window !== 'undefined' && typeof window.GangayaAndroid !== 'undefined') return true;
+    if (typeof navigator !== 'undefined' && /GangayaFinanceApp/i.test(navigator.userAgent || '')) return true;
+    if (typeof document !== 'undefined' && document.referrer && document.referrer.startsWith('android-app://')) {
+      try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('g_native_app', '1'); } catch (ex) {}
+      return true;
+    }
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('g_native_app') === '1') return true;
+  } catch (e) {}
+  return false;
+};
 const safeFetch = (url, opts) => {
   const fn = _isTestMode ? (typeof fetch === 'function' ? fetch : _nativeFetch) : (_nativeFetch || (typeof fetch === 'function' ? fetch : null));
   if (!fn) return Promise.reject(new Error('Network unavailable'));
-  const o = opts || {};
+  const o = Object.assign({}, opts || {});
   const method = String(o.method || 'GET').toUpperCase();
   const uStr = String(url || '');
+  if (/^\/api\//.test(uStr)) {
+    const appHdrs = Object.assign({}, o.headers || {});
+    if (!appHdrs['X-GF-App'] && !appHdrs['x-gf-app']) {
+      appHdrs['X-GF-App'] = isInstalledNativeApp() ? 'native' : 'web';
+    }
+    o.headers = appHdrs;
+  }
   if (method === 'GET' && !o.noDedupe) {
     const cleanKey = o._dedupeKey || uStr.replace(/([?&])t=\d+(&|$)/, '$1').replace(/[?&]$/, '');
     if (_inflightGetMap.has(cleanKey)) {
@@ -116,7 +139,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v57';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v58';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -412,18 +435,28 @@ function getCustomerToken(){
   try {
     if (_custToken) return _custToken;
     if (_ephemeralEmailSession) return '';
-    return (typeof localStorage !== 'undefined' && localStorage.getItem('g_ctok')) || '';
+    const sTok = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('g_ctok')) || '';
+    if (sTok) return sTok;
+    if (isInstalledNativeApp()) {
+      return (typeof localStorage !== 'undefined' && localStorage.getItem('g_ctok')) || '';
+    }
+    if (typeof localStorage !== 'undefined') localStorage.removeItem('g_ctok');
+    return '';
   } catch (e) { return ''; }
 }
 function setCustomerToken(tok, opts){
   try {
     _custToken = tok || '';
-    if (typeof localStorage !== 'undefined') {
-      if (tok && !(opts && opts.ephemeral) && !_ephemeralEmailSession) {
-        localStorage.setItem('g_ctok', tok);
-      } else {
-        localStorage.removeItem('g_ctok');
+    const canPersistNative = isInstalledNativeApp();
+    if (tok && !(opts && opts.ephemeral) && !_ephemeralEmailSession) {
+      if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('g_ctok', tok);
+      if (typeof localStorage !== 'undefined') {
+        if (canPersistNative) localStorage.setItem('g_ctok', tok);
+        else localStorage.removeItem('g_ctok');
       }
+    } else {
+      if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem('g_ctok');
+      if (typeof localStorage !== 'undefined') localStorage.removeItem('g_ctok');
     }
   } catch (e) {}
 }
@@ -1226,6 +1259,30 @@ async function loadServerDB(manual){
       return;
     }
     if(data && Array.isArray(data.members)){
+      if (!isInstalledNativeApp() && !_ephemeralEmailSession && typeof window !== 'undefined' && window.__clearOrphanedWebSessionOnBoot && !window.__ptConsumeInFlight && (data.scope === 'customer' || data.scope === 'staff' || data.scope === 'collector')) {
+        window.__clearOrphanedWebSessionOnBoot = false;
+        _custSessionVerified = false;
+        _custToken = '';
+        _staffToken = '';
+        setCustomerToken('');
+        setU({ role: null, phone: null });
+        try { sessionStorage.removeItem('g_u'); sessionStorage.removeItem('g_ctok'); } catch (e) {}
+        try { localStorage.removeItem('g_u'); localStorage.removeItem('g_ctok'); localStorage.removeItem('g_cust_db'); } catch (e) {}
+        S = emptyDB();
+        if (Array.isArray(data.villages) && data.villages.length) S.villages = mergeUnique(S.villages || [], data.villages);
+        if (Array.isArray(data.announcements)) S.announcements = data.announcements;
+        if (Array.isArray(data.customFields)) S.customFields = data.customFields;
+        if (data.settings) S.settings = Object.assign({}, S.settings || {}, data.settings);
+        safeFetch('/api/db', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'clear_browser_session' })
+        }).catch(() => {});
+        window.__firstSyncDone = true;
+        if (typeof draw === 'function' && !_ptConsumeInFlight) draw();
+        return;
+      }
       if (data.scope === 'customer') {
         _custSessionVerified = true;
         if (typeof fetch === 'function' && typeof U !== 'undefined' && isStaff()) {
@@ -1506,13 +1563,71 @@ if(S.settings.adminEmail===undefined)S.settings.adminEmail='';
 S.reqs=S.reqs||[];S.chats=S.chats||{};S.bugs=S.bugs||[];S.rcpts=S.rcpts||[];S.kyc=S.kyc||{};S.locks=S.locks||{};S.blocked=S.blocked||{};S.blockedPhones=S.blockedPhones||{};S.applications=S.applications||[];S.announcements=S.announcements||[];S.customFields=S.customFields||[];S.mailLogs=S.mailLogs||[];
 const dev=(()=>{try{return localStorage.g_dev||(localStorage.g_dev='d_'+uid())}catch(e){return 'd_'+uid()}})();
 let U={role:null,phone:null};
+let _lastUserInteractTs = Date.now();
+function markWebUserActiveNow() {
+  const now = Date.now();
+  _lastUserInteractTs = now;
+  try {
+    if (typeof window !== 'undefined') window.__clearOrphanedWebSessionOnBoot = false;
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem('g_web_tab_alive', '1');
+      sessionStorage.setItem('g_web_last_act', String(now));
+    }
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('g_web_last_act', String(now));
+      localStorage.removeItem('g_web_closed_at');
+    }
+  } catch (e) {}
+}
 try{
-  const savedU=(typeof sessionStorage!=='undefined'&&sessionStorage.getItem('g_u'))||(typeof localStorage!=='undefined'&&localStorage.getItem('g_u'));
-  if(savedU)U=JSON.parse(savedU)||U;
+  const nativeBoot = isInstalledNativeApp();
+  if (nativeBoot) {
+    const savedU=(typeof sessionStorage!=='undefined'&&sessionStorage.getItem('g_u'))||(typeof localStorage!=='undefined'&&localStorage.getItem('g_u'));
+    if(savedU)U=JSON.parse(savedU)||U;
+  } else {
+    const hasTabAlive = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('g_web_tab_alive') === '1');
+    const savedTabU = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('g_u')) || '';
+    const navEntries = (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') ? performance.getEntriesByType('navigation') : [];
+    const navType = (navEntries && navEntries[0] && navEntries[0].type) ? navEntries[0].type : '';
+    const isReload = navType === 'reload';
+    const closedAt = Number((typeof localStorage !== 'undefined' && localStorage.getItem('g_web_closed_at')) || 0);
+    const lastAct = Number(((typeof sessionStorage !== 'undefined' && sessionStorage.getItem('g_web_last_act')) || (typeof localStorage !== 'undefined' && localStorage.getItem('g_web_last_act'))) || 0);
+    const isAuthCallback = Boolean(
+      (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('gf_fb_redirect_role')) ||
+      (typeof location !== 'undefined' && /[?&](pt|rt)=/.test(location.search || ''))
+    );
+    const closedTooLong = Boolean(closedAt > 0 && (Date.now() - closedAt) > WEB_CLOSE_GAP_MS && !isReload);
+    const idleTooLong = Boolean(lastAct > 0 && (Date.now() - lastAct) > WEB_IDLE_TIMEOUT_MS);
+    const freshWindow = Boolean(!hasTabAlive || !savedTabU);
+    if (!isAuthCallback && _isRealBrowserDom && typeof fetch === 'function' && (freshWindow || closedTooLong || idleTooLong)) {
+      U = { role: null, phone: null };
+      if (typeof window !== 'undefined') window.__clearOrphanedWebSessionOnBoot = true;
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem('g_u');
+        sessionStorage.removeItem('g_ctok');
+        sessionStorage.removeItem('g_web_last_act');
+      }
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('g_u');
+        localStorage.removeItem('g_ctok');
+        localStorage.removeItem('g_cust_db');
+        localStorage.removeItem('g_web_last_act');
+      }
+    } else if (savedTabU) {
+      U = JSON.parse(savedTabU) || U;
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('g_u');
+        localStorage.removeItem('g_ctok');
+      }
+    }
+    if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('g_web_tab_alive', '1');
+    if (typeof localStorage !== 'undefined') localStorage.removeItem('g_web_closed_at');
+  }
 }catch(e){}
 const setU=(u,opts)=>{
   U=u;
   try{
+    const keepNative = isInstalledNativeApp();
     if((opts&&opts.ephemeral)||(u&&u.ephemeral)||_ephemeralEmailSession){
       if(typeof sessionStorage!=='undefined')sessionStorage.removeItem('g_u');
       if(typeof localStorage!=='undefined')localStorage.removeItem('g_u');
@@ -1522,7 +1637,10 @@ const setU=(u,opts)=>{
     }else{
       const str=JSON.stringify(u);
       if(typeof sessionStorage!=='undefined')sessionStorage.setItem('g_u',str);
-      if(typeof localStorage!=='undefined')localStorage.setItem('g_u',str);
+      if(typeof localStorage!=='undefined'){
+        if(keepNative)localStorage.setItem('g_u',str);
+        else localStorage.removeItem('g_u');
+      }
     }
   }catch(e){}
 };
@@ -3085,7 +3203,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v57')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v58')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -4812,6 +4930,7 @@ function saveBorrowerSession(m, v, p) {
 
 async function finishCustomerLogin(m, v, p) {
   clearClientAuthCaches();
+  markWebUserActiveNow();
   _custSessionVerified = true;
   m.pass = '';
   m.hasPass = true;
@@ -5366,6 +5485,7 @@ function finishStaffLogin(gateData, role) {
   const verifiedRole = (gateData && (gateData.role === 'f' || gateData.role === 'a')) ? gateData.role : (role === 'f' ? 'f' : (role === 'a' ? 'a' : ''));
   if (!verifiedRole || !gateData || gateData.ok === false) return;
   clearClientAuthCaches();
+  markWebUserActiveNow();
   syncGateFromServerResponse({
     allowed: true,
     authenticatedRole: verifiedRole,
@@ -5448,10 +5568,22 @@ const out=async(opts)=>{
   clearClientAuthCaches();
   setU({role:null,phone:null});
   try{
-    if(typeof sessionStorage!=='undefined'&&typeof sessionStorage.removeItem==='function')sessionStorage.removeItem('g_u');
-    if(typeof localStorage!=='undefined'&&typeof localStorage.removeItem==='function')localStorage.removeItem('g_u');
+    if(typeof sessionStorage!=='undefined'&&typeof sessionStorage.removeItem==='function'){
+      sessionStorage.removeItem('g_u');
+      sessionStorage.removeItem('g_ctok');
+      sessionStorage.removeItem('g_web_last_act');
+    }
+    if(typeof localStorage!=='undefined'&&typeof localStorage.removeItem==='function'){
+      localStorage.removeItem('g_u');
+      localStorage.removeItem('g_ctok');
+      localStorage.removeItem('g_cust_db');
+      localStorage.removeItem('g_web_last_act');
+      localStorage.removeItem('g_web_closed_at');
+    }
   }catch(e){}
   S = emptyDB();
+  S.isDemoAccount = false;
+  S.isReadOnlyDemo = false;
 
   if (typeof safeFetch === 'function') {
     try {
@@ -5487,13 +5619,15 @@ const out=async(opts)=>{
   }
 };
 
-/* Keep Phone / Browser / PWA sessions active across background & restarts (no 15-min auto-logout) */
+/* Native Android app stays persistently signed in (30d/7d); Browsers & Add-to-Home-Screen auto-logout after 15 min idle or on close */
 let _lastActivityPingTs = 0;
+let _lastWebInteractWriteTs = 0;
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !window.__idleMonitorBound && typeof safeFetch === 'function') {
   window.__idleMonitorBound = true;
   const pingSessionQuiet = () => {
     if (typeof U === 'undefined' || !U || !U.role) return;
-    if ((Date.now() - _lastActivityPingTs) < 25 * 60 * 1000) return;
+    const minGap = isInstalledNativeApp() ? 25 * 60 * 1000 : 5 * 60 * 1000;
+    if ((Date.now() - _lastActivityPingTs) < minGap) return;
     _lastActivityPingTs = Date.now();
     safeFetch('/api/db', {
       method: 'POST',
@@ -5502,8 +5636,47 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof d
       body: JSON.stringify(Object.assign({ action: 'ping_activity' }, getApiAuthPayload()))
     }).catch(() => {});
   };
+  const recordWebInteraction = () => {
+    if (isInstalledNativeApp()) return;
+    const now = Date.now();
+    _lastUserInteractTs = now;
+    if ((now - _lastWebInteractWriteTs) > 3000) {
+      _lastWebInteractWriteTs = now;
+      try {
+        if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('g_web_last_act', String(now));
+        if (typeof localStorage !== 'undefined') localStorage.setItem('g_web_last_act', String(now));
+      } catch (e) {}
+    }
+    if (typeof U !== 'undefined' && U && U.role && (now - _lastActivityPingTs) >= 5 * 60 * 1000) {
+      pingSessionQuiet();
+    }
+  };
+  const checkWebIdleExpiry = () => {
+    if (isInstalledNativeApp() || _isTestMode) return;
+    if (typeof U === 'undefined' || !U || !U.role) return;
+    const storedAct = Number(((typeof sessionStorage !== 'undefined' && sessionStorage.getItem('g_web_last_act')) || (typeof localStorage !== 'undefined' && localStorage.getItem('g_web_last_act'))) || 0);
+    const effectiveAct = storedAct > 0 ? Math.max(_lastUserInteractTs, storedAct) : _lastUserInteractTs;
+    if ((Date.now() - effectiveAct) > WEB_IDLE_TIMEOUT_MS) {
+      out({ reason: 'inactivity' });
+    }
+  };
+  ['pointerdown', 'keydown', 'touchstart', 'scroll'].forEach((evt) => {
+    document.addEventListener(evt, recordWebInteraction, { passive: true, capture: true });
+  });
+  setInterval(checkWebIdleExpiry, 30000);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') pingSessionQuiet();
+    if (document.visibilityState === 'visible') {
+      if (isInstalledNativeApp()) {
+        pingSessionQuiet();
+      } else {
+        checkWebIdleExpiry();
+      }
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (!isInstalledNativeApp() && typeof U !== 'undefined' && U && U.role) {
+      try { if (typeof localStorage !== 'undefined') localStorage.setItem('g_web_closed_at', String(Date.now())); } catch (e) {}
+    }
   });
 }
 
@@ -14411,7 +14584,7 @@ const _uiExports = {
   debounceInput, deleteAnnouncement, deleteCustomField, deleteSavedPNote, disb, dismissOfflineMode, dlP,
   downloadBackup, downloadQrCard, draw, duplicateSavedPNote, editLoanM, editMM,
   enablePhoneNotifications, executeCloseDeposit, exportPassbookCSV, exportPortfolioCSV, fillNoticerySample, finishIntro, focusLoginPhone,
-  go, goHomeClean, hardRefreshApp, histM, isStaff, jumpToNextDueEp, kycM, kycM_client, kycR,
+  go, goHomeClean, hardRefreshApp, histM, isInstalledNativeApp, isStaff, jumpToNextDueEp, kycM, kycM_client, kycR,
   kycReuploadPrompt, lng, loadAiAssistantModule, loadSavedPNote, lodge, manageAdminIp, manualBlockSubmit,
   markAdminNotifsSeen, markNotifsRead, markPhoneAppInstalled, markSupportSeen, mem, onVListScroll, openAboutModal, openAgreementM,
   openAmortModal, openApplicationForm, openBlockDeviceM, openChangePassM, openClientCalculatorM, openClientHelpdesk, openClientNotices, openCloseDepositM,
@@ -14458,6 +14631,7 @@ if (_isTestMode) {
     get tab() { return tab; },
     set tab(v) { tab = v; },
     staff, client, passkey, login, openApplicationForm, mergeUnique, dedupeApplicationsClient, updateRobotsMeta, writeBootLoginCache, mem, draw,
+    isInstalledNativeApp, setU, getCustomerToken, setCustomerToken,
     renderGatewaySuccessModal, expireGatewayCheckout, maybeOpenMandatoryPrompts, openPendingFieldRequestModal, openPendingAdminNoticeModal, renderLinkExpiryView
   });
 }

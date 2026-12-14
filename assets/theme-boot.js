@@ -17,9 +17,15 @@
 })();
 try{
   if(localStorage.g_a11y==="large")document.documentElement.dataset.a11y="large";
-  if(localStorage.g_cache_ver!=="v57"){
+  var isNativeApk=/GangayaFinanceApp/i.test(navigator.userAgent||'')||(document.referrer&&document.referrer.indexOf('android-app://')===0);
+  if(localStorage.g_cache_ver!=="v58"){
     localStorage.removeItem("g_db");
     localStorage.removeItem("g_cache");
-    localStorage.g_cache_ver="v57";
+    if(!isNativeApk){
+      localStorage.removeItem("g_u");
+      localStorage.removeItem("g_ctok");
+      localStorage.removeItem("g_cust_db");
+    }
+    localStorage.g_cache_ver="v58";
   }
 }catch(e){}

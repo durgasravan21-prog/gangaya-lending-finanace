@@ -22,7 +22,7 @@ const {
   sendCustomerLoginOtpEmail
 } = require('../lib/mailer');
 const {
-  getStaffSession, extractCustomerTokenFromReq, verifyCustomerTokenWithDb, verifyLoginCaptcha, touchSessionActivity
+  getStaffSession, extractCustomerTokenFromReq, verifyCustomerTokenWithDb, verifyLoginCaptcha, touchSessionActivity, isNativeAppRequest
 } = require('../lib/session');
 const {
   DEMO_PHONE, DEMO_MID, isDemoPhone, isDemoMember, isDemoPortalOpen,
@@ -52,13 +52,15 @@ function maskPublicName(name) {
   return s.charAt(0) + '***' + s.charAt(s.length - 1);
 }
 
-function issueCustomerToken(m, db) {
+function issueCustomerToken(m, db, isNative) {
+  const nativeApp = isNative === true;
   const tok = signActionToken({
     act: 'cust_session',
     mid: m.id,
     phone: m.phone,
-    secVer: Number(m.secVer || 1)
-  }, 30 * 86400 * 1000);
+    secVer: Number(m.secVer || 1),
+    app: nativeApp ? 1 : 0
+  }, nativeApp ? 30 * 86400 * 1000 : 12 * 3600 * 1000);
   if (db) touchSessionActivity(db, tok);
   return tok;
 }
@@ -285,7 +287,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v57',
+      appVer: 'v58',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -329,7 +331,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v57', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v58', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -370,7 +372,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v57',
+      appVer: 'v58',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -511,7 +513,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v57',
+    appVer: 'v58',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -1235,6 +1237,7 @@ module.exports = async (req, res) => {
         'resend_customer_otp',
         'verify_customer_otp',
         'customer_logout',
+        'clear_browser_session',
         'ping_activity',
         'submit_application',
         'customer_change_password',
@@ -1486,8 +1489,9 @@ module.exports = async (req, res) => {
             sanitizedMem = Object.assign({}, existingM);
             sanitizedMem.hasPass = Boolean(sanitizedMem.pass || sanitizedMem.hasPass);
             delete sanitizedMem.pass;
-            freshCustToken = issueCustomerToken(existingM);
-            setHttpOnlySessionCookie(res, 'gf_cust_sess', freshCustToken, 30 * 86400, req);
+            const isNative = isNativeAppRequest(req, body);
+            freshCustToken = issueCustomerToken(existingM, db, isNative);
+            setHttpOnlySessionCookie(res, 'gf_cust_sess', freshCustToken, isNative ? 30 * 86400 : null, req);
           }
           return res.status(200).json({
             ok: true,
@@ -2112,9 +2116,10 @@ module.exports = async (req, res) => {
             });
           }
 
-          const custToken = issueCustomerToken(m, db);
+          const isNative = isNativeAppRequest(req, body);
+          const custToken = issueCustomerToken(m, db, isNative);
           await saveDb(db);
-          setHttpOnlySessionCookie(res, 'gf_cust_sess', custToken, 30 * 86400, req);
+          setHttpOnlySessionCookie(res, 'gf_cust_sess', custToken, isNative ? 30 * 86400 : null, req);
           return res.status(200).json({
             ok: true,
             custToken,
@@ -2207,9 +2212,10 @@ module.exports = async (req, res) => {
             targetId: m.id,
             details: `Borrower authenticated via ${provLabel} (${fbRes.email})`
           });
-          const custToken = issueCustomerToken(m, db);
+          const isNative = isNativeAppRequest(req, body);
+          const custToken = issueCustomerToken(m, db, isNative);
           await saveDb(db);
-          setHttpOnlySessionCookie(res, 'gf_cust_sess', custToken, 30 * 86400, req);
+          setHttpOnlySessionCookie(res, 'gf_cust_sess', custToken, isNative ? 30 * 86400 : null, req);
           return res.status(200).json({
             ok: true,
             custToken,
@@ -2337,15 +2343,17 @@ module.exports = async (req, res) => {
             await loadDemoSandbox(dbDemo);
             const dm = getDemoMember();
             const openedAt = Number((dbDemo.settings && dbDemo.settings.demoOpenedAt) || 0);
+            const isNative = isNativeAppRequest(req, body);
             const demoCustTok = signActionToken({
               act: 'cust_session',
               mid: DEMO_MID,
               phone: DEMO_PHONE,
               secVer: 1,
               demo: true,
-              demoOpenedAt: openedAt
+              demoOpenedAt: openedAt,
+              app: isNative ? 1 : 0
             }, 12 * 3600 * 1000);
-            setHttpOnlySessionCookie(res, 'gf_cust_sess', demoCustTok, 12 * 3600, req);
+            setHttpOnlySessionCookie(res, 'gf_cust_sess', demoCustTok, isNative ? 12 * 3600 : null, req);
             return res.status(200).json({
               ok: true,
               custToken: demoCustTok,
@@ -2390,9 +2398,10 @@ module.exports = async (req, res) => {
           }
           m.secVer = m.secVer || 1;
           appendAuditLog(db, { actor: m.name || m.id, ip: callerIp, action: 'customer_login_otp', targetId: m.id, details: 'Borrower authenticated via Password + CAPTCHA + Email OTP' });
-          const custToken = issueCustomerToken(m, db);
+          const isNative = isNativeAppRequest(req, body);
+          const custToken = issueCustomerToken(m, db, isNative);
           await saveDb(db);
-          setHttpOnlySessionCookie(res, 'gf_cust_sess', custToken, 30 * 86400, req);
+          setHttpOnlySessionCookie(res, 'gf_cust_sess', custToken, isNative ? 30 * 86400 : null, req);
           return res.status(200).json({
             ok: true,
             custToken,
@@ -2444,6 +2453,12 @@ module.exports = async (req, res) => {
           return res.status(200).json({ ok: true, signedOut: true });
         }
 
+        if (body.action === 'clear_browser_session') {
+          clearHttpOnlySessionCookie(res, 'gf_cust_sess', req);
+          clearHttpOnlySessionCookie(res, 'gf_staff_sess', req);
+          return res.status(200).json({ ok: true, signedOut: true, cleared: true });
+        }
+
         if (body.action === 'customer_setup_security') {
           const rl = checkRateLimit(`cust_setup:${callerIp}`, 15, 10 * 60 * 1000);
           if (!rl.allowed) {
@@ -2481,13 +2496,14 @@ module.exports = async (req, res) => {
             activationSent = Boolean(actRes && actRes.ok);
           }
           appendAuditLog(db, { actor: m.name || m.id, ip: callerIp, action: 'customer_setup_security', targetId: m.id, details: 'Initial strong password & DOB set' });
+          const isNative = isNativeAppRequest(req, body);
+          const setupTok = issueCustomerToken(m, db, isNative);
           await saveDb(db);
           const sanM = Object.assign({}, m);
           delete sanM.pass;
           sanM.hasPass = true;
           sanM.hasDob = true;
-          const setupTok = issueCustomerToken(m);
-          setHttpOnlySessionCookie(res, 'gf_cust_sess', setupTok, 30 * 86400, req);
+          setHttpOnlySessionCookie(res, 'gf_cust_sess', setupTok, isNative ? 30 * 86400 : null, req);
           return res.status(200).json({
             ok: true,
             custToken: setupTok,
@@ -2545,7 +2561,10 @@ module.exports = async (req, res) => {
           m.hasPass = true;
           m.secVer = (m.secVer || 1) + 1;
           appendAuditLog(db, { actor: m.name || m.id, ip: callerIp, action: 'customer_change_password', targetId: m.id, details: 'Strong password rotated' });
+          const isNativePwd = isNativeAppRequest(req, body);
+          const rotatedCustTok = issueCustomerToken(m, db, isNativePwd);
           await saveDb(db);
+          setHttpOnlySessionCookie(res, 'gf_cust_sess', rotatedCustTok, isNativePwd ? 30 * 86400 : null, req);
           if (m.email && isValidEmail(m.email)) {
             await sendCustomerEmail(m.email, {
               badge: 'PASSWORD UPDATED ✓',
@@ -2556,7 +2575,7 @@ module.exports = async (req, res) => {
           }
           return res.status(200).json({
             ok: true,
-            custToken: issueCustomerToken(m),
+            custToken: rotatedCustTok,
             secVer: m.secVer,
             dob: m.dob
           });
@@ -3277,8 +3296,9 @@ module.exports = async (req, res) => {
           }
           const updated = applyScopedCustomerUpdate(cloudDb, custMember, body, callerIp);
           const cSave = await saveDb(updated);
-          const freshCustTok = issueCustomerToken(custMember);
-          setHttpOnlySessionCookie(res, 'gf_cust_sess', freshCustTok, 30 * 86400, req);
+          const isNativeUpd = isNativeAppRequest(req, body);
+          const freshCustTok = issueCustomerToken(custMember, cloudDb, isNativeUpd);
+          setHttpOnlySessionCookie(res, 'gf_cust_sess', freshCustTok, isNativeUpd ? 30 * 86400 : null, req);
           return res.status(200).json({ ok: true, timestamp: Date.now(), cloud: true, scoped: 'customer', _rev: cSave._rev, custToken: freshCustTok });
         }
 

@@ -63,7 +63,11 @@ context.__GF_TEST_HOOK__ = (bridge) => {
     expireGatewayCheckout: bridge.expireGatewayCheckout,
     openPendingFieldRequestModal: bridge.openPendingFieldRequestModal,
     openPendingAdminNoticeModal: bridge.openPendingAdminNoticeModal,
-    renderLinkExpiryView: bridge.renderLinkExpiryView
+    renderLinkExpiryView: bridge.renderLinkExpiryView,
+    isInstalledNativeApp: bridge.isInstalledNativeApp,
+    setU: bridge.setU,
+    getCustomerToken: bridge.getCustomerToken,
+    setCustomerToken: bridge.setCustomerToken
   });
 };
 
@@ -866,6 +870,43 @@ vm.runInContext(`
   markNotifsRead(__cm.id, false);
 `, context);
 assert.ok(context.admNfHtml.includes('FD/RD Receipt') && context.clNoticesHtml.includes('Notifications Center') && context.clHelpHtml2.includes('Reminders &amp; Notices') || context.clHelpHtml2.includes('Reminders & Notices'), 'Admin & Client notification handlers must execute cleanly without items ReferenceError');
+
+// v58: Verify native-only persistent storage vs browser/Add-to-Home-Screen session-only storage
+vm.runInContext(`
+  const _prevLs = localStorage;
+  const _lsMap = new Map();
+  const _ssMap = new Map();
+  localStorage = { getItem: (k) => _lsMap.has(k) ? _lsMap.get(k) : null, setItem: (k, v) => _lsMap.set(k, String(v)), removeItem: (k) => _lsMap.delete(k) };
+  globalThis.sessionStorage = { getItem: (k) => _ssMap.has(k) ? _ssMap.get(k) : null, setItem: (k, v) => _ssMap.set(k, String(v)), removeItem: (k) => _ssMap.delete(k) };
+
+  window.__FORCE_NATIVE_APP_FOR_TEST = false;
+  window.matchMedia = () => ({ matches: true });
+  navigator.standalone = true;
+  localStorage.setItem('g_app_installed', '1');
+  __v58WebIsNative = isInstalledNativeApp();
+  setU({ role: 'c', phone: '9494201305', secVer: 1 });
+  setCustomerToken('tok_web_test');
+  __v58WebLsU = localStorage.getItem('g_u');
+  __v58WebLsTok = localStorage.getItem('g_ctok');
+  __v58WebSsU = sessionStorage.getItem('g_u');
+  __v58WebSsTok = sessionStorage.getItem('g_ctok');
+
+  window.__FORCE_NATIVE_APP_FOR_TEST = true;
+  __v58NativeIsNative = isInstalledNativeApp();
+  setU({ role: 'c', phone: '9494201305', secVer: 1 });
+  setCustomerToken('tok_native_test');
+  __v58NativeLsU = localStorage.getItem('g_u');
+  __v58NativeLsTok = localStorage.getItem('g_ctok');
+  delete window.__FORCE_NATIVE_APP_FOR_TEST;
+  localStorage = _prevLs;
+  delete globalThis.sessionStorage;
+`, context);
+assert.strictEqual(context.__v58WebIsNative, false, 'Add-to-Home-Screen / PWA standalone must NOT be treated as native Android app');
+assert.strictEqual(context.__v58WebLsU, null, 'Browser/A2HS must NEVER store g_u in localStorage');
+assert.strictEqual(context.__v58WebLsTok, null, 'Browser/A2HS must NEVER store g_ctok in localStorage');
+assert.ok(context.__v58WebSsU && context.__v58WebSsTok === 'tok_web_test', 'Browser/A2HS keeps tab session in sessionStorage only');
+assert.strictEqual(context.__v58NativeIsNative, true, 'Native Android app must be recognized as persistent');
+assert.ok(context.__v58NativeLsU && context.__v58NativeLsTok === 'tok_native_test', 'Native Android app persists g_u & g_ctok in localStorage');
 
 console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');
