@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v56';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v57';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1954,15 +1954,54 @@ function depositStatusBadgeMeta(dep, met) {
   const st = (met && met.effectiveStatus) || (dep && dep.status) || 'pending_proof';
   const isSettled = Boolean(dep && dep.payoutStatus === 'settled');
   if (st === 'closed_early' || st === 'closed_premature') {
-    return { label: isSettled ? 'CLOSED EARLY · SETTLED ✓' : 'CLOSED EARLY · PAYOUT 24-48H', cls: isSettled ? 'ok' : 'bad-t' };
+    return { label: isSettled ? 'APPLIED TO FORECLOSE · SETTLED ✓' : 'APPLIED TO FORECLOSE · PAYOUT 24-48H', cls: isSettled ? 'ok' : 'bad-t' };
   }
   if (st === 'closed_matured' || st === 'matured_closed') {
-    return { label: isSettled ? 'MATURED CLOSED · SETTLED ✓' : 'MATURED CLOSED · PAYOUT 24-48H', cls: isSettled ? 'ok' : 'warn' };
+    return { label: isSettled ? 'APPLIED FOR MATURITY · SETTLED ✓' : 'APPLIED FOR MATURITY · PAYOUT 24-48H', cls: isSettled ? 'ok' : 'warn' };
   }
-  if (st === 'matured') return { label: 'MATURED · READY TO CLOSE ✓', cls: 'ok' };
-  if (st === 'active') return { label: 'ACTIVE · CERTIFICATE ISSUED ✓', cls: 'ok' };
+  if (st === 'matured') return { label: 'MATURED · READY FOR MATURITY CLAIM ✓', cls: 'ok' };
+  if (st === 'active') {
+    if (met && met.isLocked15d) return { label: `ACTIVE · 15D LOCK (${met.daysUntilUnlock}D LEFT)`, cls: 'ok' };
+    return { label: 'ACTIVE · CERTIFICATE ISSUED ✓', cls: 'ok' };
+  }
   if (st === 'pending_verify') return { label: 'PROOF SENT · AWAITING ADMIN VERIFY', cls: 'warn' };
   return { label: 'PAYMENT PROOF PENDING', cls: 'warn' };
+}
+function renderDepositLifecycleStepperHtml(dep, mt, hasExtraPending) {
+  if (!dep || !mt) return '';
+  const effSt = mt.effectiveStatus || dep.status || 'pending_proof';
+  const isClosed = Boolean(mt.isClosed);
+  const isClosedEarly = effSt === 'closed_early' || effSt === 'closed_premature';
+  const isClosedMatured = effSt === 'closed_matured' || effSt === 'matured_closed';
+  const isSettled = dep.payoutStatus === 'settled';
+  const isCertReady = ['active', 'matured', 'closed_matured', 'closed_early', 'closed_premature', 'matured_closed'].includes(effSt) && dep.certIssued !== false;
+  const s1Ok = effSt === 'pending_verify' || hasExtraPending || isCertReady;
+  const s2Ok = isCertReady;
+  const s3Ok = isClosed || effSt === 'matured';
+  const s4Ok = isClosed && isSettled;
+  const boxStyle = (done, tone) => {
+    const bg = done ? (tone === 'bad' ? 'rgba(229,9,20,0.10)' : 'rgba(70,211,105,0.12)') : (tone === 'warn' ? 'rgba(245,158,11,0.10)' : 'var(--well)');
+    const br = done ? (tone === 'bad' ? 'var(--bad)' : 'var(--ok)') : (tone === 'warn' ? 'var(--brass)' : 'var(--line)');
+    return `padding:7px 8px;border-radius:6px;background:${bg};border:1px solid ${br};text-align:center;font-size:11px;line-height:1.35`;
+  };
+  const s3Lbl = isClosedEarly
+    ? tr(`3. Applied to Foreclose ✓`, `3. ముందస్తు క్లోజ్ ✓`)
+    : (isClosedMatured || effSt === 'matured')
+      ? tr(`3. Matured (0% Fee) ✓`, `3. మెచ్యూర్ పూర్తయింది ✓`)
+      : mt.isLocked15d
+        ? tr(`3. 15d Lock (${mt.daysUntilUnlock}d)`, `3. 15 రోజుల లాక్`)
+        : tr(`3. Earning / Can Close`, `3. వడ్డీ / క్లోజ్ అర్హత`);
+  const s4Lbl = isClosed
+    ? (isSettled ? tr(`4. Settled & Paid ✓`, `4. జమ చేయబడింది ✓`) : tr(`4. Payout 24–48h`, `4. 24–48 గం. జమ`))
+    : effSt === 'matured'
+      ? tr(`4. Claim Maturity Payout`, `4. మెచ్యూరిటీ క్లెయిమ్`)
+      : `${tr('4. Matures','4. మెచ్యూరిటీ')} ${esc(mt.maturityDate || '')}`;
+  return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,118px),1fr));gap:6px;margin:7px 0 4px">
+    <div style="${boxStyle(s1Ok, !s1Ok ? 'warn' : '')}"><b>${s1Ok ? tr('1. Terms & Proof ✓','1. రుజువు ✓') : tr('1. Upload Proof','1. రుజువు పంపు')}</b></div>
+    <div style="${boxStyle(s2Ok, s1Ok && !s2Ok ? 'warn' : '')}"><b>${s2Ok ? tr('2. Verified & Cert ✓','2. సర్టిఫికెట్ ✓') : tr('2. Admin Verify','2. అడ్మిన్ పరిశీలన')}</b></div>
+    <div style="${boxStyle(s3Ok, isClosedEarly ? 'bad' : (s2Ok ? 'warn' : ''))}"><b>${s3Lbl}</b></div>
+    <div style="${boxStyle(s4Ok, (isClosed && !isSettled) || effSt === 'matured' ? 'warn' : '')}"><b>${s4Lbl}</b></div>
+  </div>`;
 }
 function renderPaymentTrendChartSvg(m) {
   if (!m) return '';
@@ -3046,7 +3085,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v56')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v57')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -7898,7 +7937,7 @@ const P = S.reqs.slice().sort((a, b) => {
 });
 const appsCard = adm ? `<div class="card" style="margin-bottom:14px;border-top:3px solid var(--ok)"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px"><h3 style="margin:0">${tr('Customer Applications & Status Tracking','కస్టమర్ దరఖాస్తులు & స్టేటస్ ట్రాకింగ్')}</h3><span class="chip ${APPS.some(a=>a.status==='pending'||a.status==='under_review')?'warn':'ok'}">${APPS.filter(a=>a.status==='pending'||a.status==='under_review').length} ${tr('Pending / Review','పెండింగ్ / సమీక్ష')}</span></div>${APPS.length ? APPS.map(app => `<div class="item" style="flex-wrap:wrap;gap:10px"><div><b>${esc(app.name)}</b> · ${esc(app.phone)} · <span class="chip" style="font-size:11px">${esc(app.email||'-')}</span> <span class="chip ${app.status==='approved'||app.status==='completed'?'ok':app.status==='rejected'?'bad-t':'warn'}" style="font-size:11px">${esc((app.status||'pending').replace('_',' ').toUpperCase())}</span><div class="mute" style="margin-top:3px">${esc(vl(vil(app.vid)))} · ${esc(app.occupation||'-')} ${app.amt?`· <b>${inr(app.amt)}</b> (${app.weeks||20} wks)`:''}</div><div class="mute" style="font-size:11.5px">${esc(app.address||'')} ${app.aadhaar?`· Aadhaar: XXXX-${esc(app.aadhaar)}`:''}</div></div>${(app.status==='pending'||app.status==='under_review')?`<div class="row">${app.status==='pending'?`<button class="ghost" onclick="setAppStatusAdmin('${app.id}','under_review')">${tr('Under Review','సమీక్షలో పెట్టు')}</button>`:''}<button class="gold" onclick="approveApplicationLocal('${app.id}')">${tr('Approve ✓','ఆమోదించు ✓')}</button><button class="bad" onclick="rejectApplicationLocal('${app.id}')">${tr('Decline','తిరస్కరించు')}</button></div>`:''}</div>`).join('') : `<p class="mute">${tr('No new customer applications submitted yet.','ఇంకా కొత్త దరఖాస్తులు రాలేదు.')}</p>`}</div>` : '';
 const restReqs = (S.restructureReqs || []).filter(r => r && mem(r.mid)).slice().reverse();
-const restCard = adm ? `<div class="card" style="margin-bottom:14px;border-top:3px solid var(--warn)"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">${tr('Loan Restructuring & Hardship Extension Queue','రుణ పొడిగింపు & రీస్ట్రక్చర్ అభ్యర్థనలు')}</h3><span class="chip ${restReqs.some(r=>r.status==='pending')?'warn':'ok'}">${restReqs.filter(r=>r.status==='pending').length} ${tr('Pending','పెండింగ్')}</span></div>${restReqs.length ? restReqs.map(r => { const rm = mem(r.mid); const rl = getActiveLoanRestructureLock(rm); const gNm = rm && rm.guarantor && rm.guarantor.name ? `${rm.guarantor.name} (${rm.guarantor.phone||'-'})` : ''; return `<div class="item" style="flex-wrap:wrap;gap:8px"><div><b>${esc(nm(rm))}</b>${r.loanAmt?` (${inr(r.loanAmt)} ${tr('loan','రుణం')})`:''} · <span class="chip ${r.status==='approved'?'ok':r.status==='rejected'?'bad-t':'warn'}" style="font-size:10.5px">${esc(String(r.status||'pending').toUpperCase())}${r.status==='approved'?' · LOCKED (1/1)':''}</span><div class="mute" style="font-size:12px;margin-top:2px">${tr('Extend','పొడిగింపు')}: <b>+${Number(r.extraWeeks||4)} wks</b> · ${tr('New Inst','కొత్త వాయిదా')}: <b>${inr(r.appliedInst||r.requestedInst||0)}/wk</b>${r.holidayWeeks?` · ${Number(r.holidayWeeks)}w payment holiday${r.holidayUntilDate?` (till ${esc(r.holidayUntilDate)})`:''}`:''}${(r.newEndDate||rl.endDate)?` · <b>${tr('New End Date','కొత్త ముగింపు తేదీ')}: ${esc(r.newEndDate||rl.endDate)}</b>`:''} · ${esc(r.reason||'Hardship')}${gNm?` · Co-Borrower: <b>${esc(gNm)}</b>`:''}</div></div>${r.status==='pending'?`<div class="row"><button class="gold" onclick="resolveRestructureAdmin('${r.id}','approved')">${tr('Approve Restructure ✓','ఆమోదించు ✓')}</button><button class="bad" onclick="resolveRestructureAdmin('${r.id}','rejected')">${tr('Reject','తిరస్కరించు')}</button></div>`:''}</div>`; }).join('') : `<p class="mute" style="font-size:12.5px">${tr('No borrower restructuring requests submitted.','ఇంకా రీస్ట్రక్చర్ అభ్యర్థనలు లేవు.')}</p>`}</div>` : '';
+const restCard = adm ? `<div class="card" style="margin-bottom:14px;border-top:3px solid var(--warn)"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">${tr('Loan Restructuring & Hardship Extension Queue','రుణ పొడిగింపు & రీస్ట్రక్చర్ అభ్యర్థనలు')}</h3><span class="chip ${restReqs.some(r=>r.status==='pending')?'warn':'ok'}">${restReqs.filter(r=>r.status==='pending').length} ${tr('Pending','పెండింగ్')}</span></div>${restReqs.length ? restReqs.map(r => { const rm = mem(r.mid); const rl = getActiveLoanRestructureLock(rm); const gNm = rm && rm.guarantor && rm.guarantor.name ? `${rm.guarantor.name} (${rm.guarantor.phone||'-'})` : ''; return `<div class="item" style="flex-wrap:wrap;gap:8px"><div><b>${esc(nm(rm))}</b>${r.loanAmt?` (${inr(r.loanAmt)} ${tr('loan','రుణం')})`:''} · <span class="chip ${r.status==='approved'?'ok':r.status==='rejected'?'bad-t':'warn'}" style="font-size:10.5px">${esc(String(r.status||'pending').toUpperCase())}${r.status==='approved'?' · LOCKED (1/1)':''}</span><div class="mute" style="font-size:12px;margin-top:2px">${tr('Extend','పొడిగింపు')}: <b>+${Number(r.extraWeeks||4)} wks</b> · ${tr('New Inst','కొత్త వాయిదా')}: <b>${inr(r.appliedInst||r.requestedInst||0)}/wk</b>${r.holidayWeeks?` · ${Number(r.holidayWeeks)}w payment holiday${r.holidayUntilDate?` (till ${esc(r.holidayUntilDate)})`:''}`:''}${(r.newEndDate||rl.endDate)?` · <b>${tr('New End Date','కొత్త ముగింపు తేదీ')}: ${esc(r.newEndDate||rl.endDate)}</b>`:''} · ${esc(r.reason||'Hardship')}${gNm?` · Co-Borrower: <b>${esc(gNm)}</b>`:''}</div></div>${r.status==='pending'?`<div class="row"><button class="gold" onclick="resolveRestructureAdmin('${r.id}','approved')">${tr('Approve Restructure ✓','ఆమోదించు ✓')}</button><button class="bad" onclick="resolveRestructureAdmin('${r.id}','rejected')">${tr('Reject','తిరస్కరించు')}</button></div>`:''}</div>`; }).join('') : emptyStateHtml({ compact: true, tag: tr('QUEUE CLEAR','అభ్యర్థనలు లేవు'), title: tr('No Loan Restructure Requests','రీస్ట్రక్చర్ అభ్యర్థనలు లేవు'), desc: tr('Customer requests for tenure extension or hardship payment holidays appear here (strictly 1 allowed per active loan).','కష్టకాలంలో వాయిదా పొడిగింపు కోరిన అభ్యర్థనలు ఇక్కడ కనిపిస్తాయి.') })}</div>` : '';
 return appsCard + restCard + `<div class="card"><h3>${adm?tr('Disburse a loan','రుణం మంజూరు చేయండి'):tr('Request a loan','రుణం అభ్యర్థించండి')}</h3><div class="row"><div class="grow"><label for="lm">${tr('Member','సభ్యుడు')}</label><select id="lm">${active().slice().sort((a,b)=>nm(a).localeCompare(nm(b))).map(m=>{const k=S.kyc&&S.kyc[m.id];const kTag=k&&k.status==='verified'?' [Docs Locked ✓]':k&&k.status==='submitted'?' [Verify Pending]':'';return `<option value="${m.id}">${esc(nm(m))} · ${esc(vl(vil(m.vid)))} (${esc(m.phone||'')})${kTag}</option>`;}).join('')}</select></div><div class="grow"><label for="la">${tr('Principal','అసలు')}</label><input id="la" type="number" data-live="1" oninput="calcNewLoanPreview(this.value)"></div><div class="grow"><label for="lr">${tr('Repayable','చెల్లించాల్సినది')}</label><input id="lr" type="number" data-live="1" oninput="this.dataset.auto='0'"></div><div class="grow"><label for="li">${tr('Installment','వాయిదా')}</label><input id="li" type="number" data-live="1" oninput="this.dataset.auto='0'"></div></div><div class="err" id="le"></div><div class="row"><button class="gold" onclick="${adm?'disb()':'reqL()'}">${adm?tr('Disburse','మంజూరు'):tr('Submit request','అభ్యర్థన పంపు')}</button>${adm?'':`<button class="ghost" onclick="openUrgencyLoanM($('#lm')?.value||'')">${tr('Quarterly Urgency Loan (With Proofs)','త్రైమాసిక అత్యవసర రుణం')}</button>`}</div></div>
 <div class="card"><h3>${tr('Approval queue','ఆమోద క్యూ')} (${P.filter(p=>mem(p.mid)).length})</h3>${(()=>{const nlPaged=renderListSliceWithPager('nl_reqs',P.filter(p=>mem(p.mid)),p => {
   const m = mem(p.mid);
@@ -9639,7 +9678,12 @@ function renderAdminDepositDeskHtml(opts){
           </div>
         </div>`;
       }).join('')}
-    </div>` : `<p class="mute" style="font-size:12.5px;margin:4px 0 10px">${tr('No pending FD/RD payment receipts waiting approval right now. Submitted receipts appear below immediately.','ప్రస్తుతం పెండింగ్‌లో ఉన్న FD/RD రసీదులు లేవు. సమర్పించిన అన్ని రసీదులు క్రింద కనిపిస్తాయి.')}</p>`}
+    </div>` : emptyStateHtml({
+      compact: true,
+      tag: tr('ALL VERIFIED','పెండింగ్ లేవు'),
+      title: tr('No Pending FD / RD Payment Receipts','పెండింగ్ FD / RD రసీదులు లేవు'),
+      desc: tr('New deposit receipts submitted by customers appear here automatically for approval and Certificate issuance.','కస్టమర్లు పంపే కొత్త FD/RD రసీదులు ఇక్కడ కనిపిస్తాయి.')
+    })}
     ${histDepProofs.length ? `<div style="margin-bottom:14px">
       <b style="font-size:12.5px;color:var(--ink)">${tr('Submitted FD / RD Receipt History','సమర్పించిన FD / RD రసీదుల చరిత్ర')} (${histDepProofs.length})</b>
       ${histDepProofs.slice(0, 20).map(dp => {
@@ -9657,7 +9701,13 @@ function renderAdminDepositDeskHtml(opts){
           </div>
         </div>`;
       }).join('')}
-    </div>` : ''}
+    </div>` : (pendDepProofs.length === 0 ? emptyStateHtml({
+      compact: true,
+      tag: filter !== 'all' || sq ? tr('NO MATCHING RECEIPTS','రసీదులు లేవు') : tr('NO RECEIPT HISTORY','చరిత్ర లేదు'),
+      title: filter !== 'all' || sq ? tr('No FD/RD receipts match this filter','ఈ ఫిల్టర్‌లో రసీదులు లేవు') : tr('No Verified FD/RD Receipts Recorded Yet','ఇంకా FD/RD రసీదులు లేవు'),
+      desc: filter !== 'all' || sq ? tr('Clear search or switch back to All to inspect all submitted FD/RD receipts.','ఫిల్టర్ తొలగించి అన్నీ చూడండి.') : tr('Verified and rejected deposit payment receipts will appear here.','ధృవీకరించిన రసీదులు ఇక్కడ కనిపిస్తాయి.'),
+      actionsHtml: (filter !== 'all' || sq) ? `<button class="ghost" onclick="window.fdFilter='all';window.fdQ='';draw()">${tr('Show All Receipts','అన్నీ చూడు')}</button>` : ''
+    }) : '')}
     ${pendDepPayouts.length ? `<div style="margin-bottom:14px;padding:12px;border-radius:8px;border:1.5px solid var(--bad);background:rgba(229,9,20,0.06)">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">
         <b style="font-size:13px;color:var(--bad)">${tr('Foreclosure & Closure Settlements Pending Payout (24–48 hrs SLA)','24–48 గంటల్లో జమ చేయాల్సిన క్లోజర్ / ఫోర్‌క్లోజర్ సెటిల్‌మెంట్లు')} (${pendDepPayouts.length})</b>
@@ -9707,23 +9757,30 @@ function renderAdminDepositDeskHtml(opts){
           ? `${pd.bankName || 'Bank'} A/C ${pd.accNo || ''} (${pd.ifsc || ''})`
           : (pd.label || pd.upiId || pd.accNo || '');
         const pendMoreCnt = dProofsAll.filter(x => x && x.depositId === dep.id && x.status === 'pending').length;
-        return `<div class="item" style="flex-wrap:wrap;gap:8px">
-          <div>
+        return `<div class="item" style="flex-wrap:wrap;gap:8px;padding:10px 12px;border:1px solid ${isClosed ? 'var(--line)' : 'var(--ok-border)'};border-radius:8px;margin-top:8px">
+          <div style="flex:1;min-width:250px">
             <b>${esc(m ? nm(m) : dep.mid)}</b> · <code>${esc(dep.certNo || dep.id)}</code> <span class="chip ${stMeta.cls}" style="font-size:10px">${esc(stMeta.label)}</span>${pendMoreCnt > 0 && effSt === 'active' ? ` <span class="chip warn" style="font-size:10px">+${pendMoreCnt} ${tr('Pending Receipt','పెండింగ్ రసీదు')}</span>` : ''}
+            ${renderDepositLifecycleStepperHtml(dep, met, pendMoreCnt > 0)}
             ${isClosed
               ? `<div class="mute" style="font-size:12px">${esc(String(dep.type || dep.kind || 'fd').toUpperCase())} (${esc(dep.planCode || dep.planId || '')}) · ${tr('Deposited','అసలు')}: <b>${inr(cb.depositedRs ?? met.totalDeposited)}</b> + ${tr('Int','వడ్డీ')}: <b style="color:var(--ok)">${inr(cb.accruedInterestRs ?? met.earlyInterest)}</b> - ${tr('Fee','ఛార్జీ')}: <b style="color:var(--bad)">${inr(cb.penaltyRs ?? dep.penaltyCharged ?? met.penaltyRs)}</b> = ${tr('Net Return','నికర చెల్లింపు')}: <b style="color:var(--brass)">${inr(cb.netPayoutRs ?? dep.finalPayout ?? met.payoutIfClosedToday)}</b></div>`
               : `<div class="mute" style="font-size:12px">${esc(String(dep.type || dep.kind || 'fd').toUpperCase())} (${esc(dep.planCode || dep.planId || '')}) · <b>${met.ratePct}% p.a.</b> (Bank ${met.bankRatePct}%) · ${tr('Deposited','జమ')}: <b>${inr(met.totalDeposited)}</b>${met.kind === 'rd' ? ` (${met.paidInstallments}/${met.totalWeeks} wks)` : ''} · ${tr('Accrued Return','వడ్డీ రాబడి')}: <b style="color:var(--ok)">+${inr(met.accruedInterestNow)}</b> · ${tr('Maturity','మెచ్యూరిటీ')}: <b>${inr(met.maturityValue)}</b> on ${esc(met.maturityDate)}</div>`}
-            ${isClosed && dep.payoutDetails ? `<div style="font-size:11.5px;color:${isSettled ? 'var(--ok)' : 'var(--brass)'};margin-top:3px"><b>${isSettled ? tr('Settled & Deposited ✓','చెల్లించబడింది ✓') : tr('Settlement Payout (24-48h)','చెల్లింపు గమ్యం (24-48 గంటలు)')}:</b> ${inr(dep.finalPayout ?? met.payoutIfClosedToday)} → ${esc(adminDest)}${dep.payoutUtr ? ` · Ref: ${esc(dep.payoutUtr)}` : ''}</div>` : ''}
+            ${isClosed ? `<div style="font-size:11.5px;color:${isSettled ? 'var(--ok)' : 'var(--brass)'};margin-top:3px"><b>${isSettled ? tr('Settled & Deposited ✓','చెల్లించబడింది ✓') : tr('Closure Applied · Payout Scheduled (24-48h)','క్లోజర్ దరఖాస్తు · 24-48 గంటల్లో జమ')}:</b> ${inr(dep.finalPayout ?? met.payoutIfClosedToday)} → ${esc(adminDest || 'Registered Bank / UPI')}${dep.payoutUtr ? ` · Ref: ${esc(dep.payoutUtr)}` : ''}</div>` : ''}
           </div>
           <div class="row">
             <button class="ghost" onclick="printDepositCertificate('${esc(dep.id)}')">${isCertReady ? tr('Certificate PDF','సర్టిఫికెట్ PDF') : tr('Cert Locked (Verify First)','ధృవీకరణ తర్వాత PDF')}</button>
             ${isClosed ? `<button type="button" class="ghost" onclick="viewDepositClosureDetails('${esc(dep.id)}')">${tr('Settlement Status','సెటిల్‌మెంట్ వివరాలు')}</button>` : ''}
             ${!isClosed && met.totalDeposited > 0 ? (met.isLocked15d
               ? `<button type="button" class="ghost" style="color:var(--warn);border-color:var(--warn)" onclick="openCloseDepositM('${esc(dep.id)}')">${tr(`Locked 15d (${met.daysUntilUnlock}d left · ${met.unlockDate})`,`15 రోజుల లాక్ (${met.daysUntilUnlock} రోజులు)`)}</button>`
-              : `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${met.isMatured ? tr('Close Matured','మెచ్యూర్ క్లోజ్') : tr('Foreclose (-2% Fee)','ముందస్తు క్లోజ్')}</button>`) : ''}
+              : `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${met.isMatured ? tr('Claim Maturity (0% Fee)','మెచ్యూరిటీ క్లోజ్') : tr('Apply Foreclose (-2% Fee)','ముందస్తు క్లోజ్')}</button>`) : ''}
           </div>
         </div>`;
-      }).join('') : `<p class="mute" style="font-size:12.5px">${tr('No customer FD or RD deposits opened yet.','ఇంకా కస్టమర్ FD లేదా RD డిపాజిట్లు లేవు.')}</p>`}
+      }).join('') : emptyStateHtml({
+        compact: true,
+        tag: sq ? tr('NO MATCHES','ఖాతాలు లేవు') : tr('NO FD / RD ACCOUNTS','FD / RD ఖాతాలు లేవు'),
+        title: sq ? tr('No FD or RD accounts match your search','శోధనకు సరిపోయే డిపాజిట్లు లేవు') : tr('No Customer FD or RD Deposits Opened Yet','ఇంకా కస్టమర్ FD లేదా RD డిపాజిట్లు లేవు'),
+        desc: sq ? tr('Clear the search box to inspect all customer FD/RD accounts.','అన్ని ఖాతాలు చూడటానికి శోధన తొలగించండి.') : tr('Customer-opened Fixed Deposits and weekly RD accounts with live accrued returns appear here.','కస్టమర్లు ప్రారంభించిన FD & RD ఖాతాలు ఇక్కడ కనిపిస్తాయి.'),
+        actionsHtml: sq ? `<button class="ghost" onclick="window.fdQ='';draw()">${tr('Clear Search','శోధన తొలగించు')}</button>` : ''
+      })}
     </div>
   </div>`;
 }
@@ -13046,57 +13103,83 @@ function client(){
       </div>
 
       <div class="card">
-        <h3>${tr('My FD & RD Accounts & Official Certificates','నా FD & RD ఖాతాలు & సర్టిఫికెట్లు')} (${myDeps.length})</h3>
-        ${myDeps.length ? myDeps.map(dep => {
-          const mt = computeDepositMetricsClient(dep);
-          const effSt = mt.effectiveStatus || dep.status || 'pending_proof';
-          const isClosed = Boolean(mt.isClosed);
-          const isCertReady = ['active', 'matured', 'closed_matured', 'closed_early'].includes(effSt) && dep.certIssued !== false;
-          const depPendingProofs = myDepProofs.filter(x => x && x.depositId === dep.id && x.status === 'pending');
-          const proofStepDone = effSt === 'pending_verify' || depPendingProofs.length > 0 || isCertReady;
-          const stMeta = depositStatusBadgeMeta(dep, mt);
-          const cb = dep.closureBreakdown || {};
-          return `<div class="item" style="flex-wrap:wrap;gap:12px;padding:12px 14px;border-radius:8px;border:1px solid ${isClosed?'var(--line)':'var(--ok-border)'};margin-bottom:10px">
-            <div style="flex:1;min-width:240px">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <b>${esc(dep.certNo || dep.id)}</b>
-                <span class="chip">${esc(String(dep.type || dep.kind || 'fd').toUpperCase())} · ${esc(dep.planCode || dep.planId || '')}</span>
-                <span class="chip ${isClosed?'':'ok'}">${mt.ratePct}% p.a. (Bank ${mt.bankRatePct}%)</span>
-                <span class="chip ${stMeta.cls}">${esc(stMeta.label)}</span>
-                ${depPendingProofs.length > 0 && effSt === 'active' ? `<span class="chip warn">+${inr(depPendingProofs.reduce((s, x) => s + Number(x.amt || 0), 0))} ${tr('Pending Verify','ధృవీకరణలో')}</span>` : ''}
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+          <h3 style="margin:0">${tr('My FD & RD Accounts & Official Certificates','నా FD & RD ఖాతాలు & సర్టిఫికెట్లు')} (${myDeps.length})</h3>
+          ${(() => {
+            const cFlt = window.cDepFilter || 'all';
+            const actCnt = myDeps.filter(d => !['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes((computeDepositMetricsClient(d) || {}).effectiveStatus || d.status)).length;
+            const matCnt = myDeps.filter(d => { const mt = computeDepositMetricsClient(d); return mt && mt.effectiveStatus === 'matured'; }).length;
+            const clsCnt = myDeps.filter(d => ['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes(d.status)).length;
+            return `<div class="row" style="gap:6px;flex-wrap:wrap">
+              <button type="button" class="pill ${cFlt==='all'?'on':''}" onclick="window.cDepFilter='all';draw()">${tr('All','అన్నీ')} (${myDeps.length})</button>
+              <button type="button" class="pill ${cFlt==='active'?'on':''}" onclick="window.cDepFilter='active';draw()">${tr('Active','యాక్టివ్')} (${actCnt})</button>
+              <button type="button" class="pill ${cFlt==='matured'?'on':''}" onclick="window.cDepFilter='matured';draw()">${tr('Matured','మెచ్యూర్')} (${matCnt})</button>
+              <button type="button" class="pill ${cFlt==='closed'?'on':''}" onclick="window.cDepFilter='closed';draw()">${tr('Applied / Closed','క్లోజ్ అయినవి')} (${clsCnt})</button>
+            </div>`;
+          })()}
+        </div>
+        ${(() => {
+          const cFlt = window.cDepFilter || 'all';
+          const visDeps = myDeps.filter(dep => {
+            const mt = computeDepositMetricsClient(dep);
+            const effSt = (mt && mt.effectiveStatus) || dep.status || 'pending_proof';
+            const isCls = ['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes(effSt);
+            if (cFlt === 'active') return !isCls && effSt !== 'matured';
+            if (cFlt === 'matured') return effSt === 'matured';
+            if (cFlt === 'closed') return isCls;
+            return true;
+          });
+          if (!visDeps.length) {
+            return emptyStateHtml({
+              compact: true,
+              tag: cFlt !== 'all' ? tr('FILTER EMPTY', 'ఖాతాలు లేవు') : tr('NO DEPOSITS YET', 'డిపాజిట్లు లేవు'),
+              title: cFlt !== 'all' ? tr('No FD / RD accounts in this category', 'ఈ విభాగంలో FD/RD ఖాతాలు లేవు') : tr('Earn +1.0% to +1.5% Over Bank Rates with Gangaya FD & RD', 'గంగయ్య FD & RD తో బ్యాంకుల కంటే +1% నుండి +1.5% అధిక వడ్డీ'),
+              desc: cFlt !== 'all' ? tr('Switch back to All to inspect your active, matured, or settled deposit accounts.', 'అన్ని డిపాజిట్లు చూడటానికి అన్నీ ఎంచుకోండి.') : tr('Open a Fixed Deposit (7.5%-8.5% p.a.) or weekly RD (7.0%-8.0% p.a.), pay via official UPI QR & verify with Admin for your QR Certificate.', 'బ్యాంకుల కంటే +1%-1.5% ఎక్కువ వడ్డీతో FD లేదా RD ప్రారంభించి అడ్మిన్ ధృవీకరణ తర్వాత సర్టిఫికెట్ పొందండి.'),
+              actionsHtml: cFlt !== 'all' ? `<button type="button" class="ghost" onclick="window.cDepFilter='all';draw()">${tr('Show All Deposits','అన్నీ చూడు')}</button>` : `<button class="gold" onclick="openDepositM('${m.id}','fd')">+ ${tr('Open Fixed Deposit (FD)','FD ప్రారంభించు')}</button>`
+            });
+          }
+          return visDeps.map(dep => {
+            const mt = computeDepositMetricsClient(dep);
+            const effSt = mt.effectiveStatus || dep.status || 'pending_proof';
+            const isClosed = Boolean(mt.isClosed);
+            const isCertReady = ['active', 'matured', 'closed_matured', 'closed_early'].includes(effSt) && dep.certIssued !== false;
+            const depPendingProofs = myDepProofs.filter(x => x && x.depositId === dep.id && x.status === 'pending');
+            const stMeta = depositStatusBadgeMeta(dep, mt);
+            const cb = dep.closureBreakdown || {};
+            const pd = dep.payoutDetails || {};
+            const payoutDest = pd.label || pd.upiId || (pd.accNo ? `${pd.bankName || 'Bank'} A/C ****${String(pd.accNo).slice(-4)}` : 'Registered Bank / UPI');
+            return `<div class="item" style="flex-wrap:wrap;gap:12px;padding:12px 14px;border-radius:8px;border:1px solid ${isClosed?'var(--line)':'var(--ok-border)'};margin-bottom:10px">
+              <div style="flex:1;min-width:240px">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <b>${esc(dep.certNo || dep.id)}</b>
+                  <span class="chip">${esc(String(dep.type || dep.kind || 'fd').toUpperCase())} · ${esc(dep.planCode || dep.planId || '')}</span>
+                  <span class="chip ${isClosed?'':'ok'}">${mt.ratePct}% p.a. (Bank ${mt.bankRatePct}%)</span>
+                  <span class="chip ${stMeta.cls}">${esc(stMeta.label)}</span>
+                  ${depPendingProofs.length > 0 && effSt === 'active' ? `<span class="chip warn">+${inr(depPendingProofs.reduce((s, x) => s + Number(x.amt || 0), 0))} ${tr('Pending Verify','ధృవీకరణలో')}</span>` : ''}
+                </div>
+                ${renderDepositLifecycleStepperHtml(dep, mt, depPendingProofs.length > 0)}
+                ${isClosed ? `
+                  <div style="margin-top:6px;font-size:13px">${tr('Deposited','జమ')}: <b>${inr(cb.depositedRs ?? mt.totalDeposited)}</b> + ${tr('Closure Interest','వడ్డీ')}: <b style="color:var(--ok)">+${inr(cb.accruedInterestRs ?? mt.earlyInterest)}</b> - ${tr('Penalty','ఛార్జీ')}: <b style="color:var(--bad)">-${inr(cb.penaltyRs ?? dep.penaltyCharged ?? mt.penaltyRs)}</b> = ${tr('Final Payout','తుది మొత్తం')}: <b style="color:var(--brass)">${inr(cb.netPayoutRs ?? dep.finalPayout ?? mt.payoutIfClosedToday)}</b></div>
+                  <div style="font-size:11.5px;color:${dep.payoutStatus === 'settled' ? 'var(--ok)' : 'var(--brass)'};margin-top:4px"><b>${dep.payoutStatus === 'settled' ? tr('Settlement Deposited ✓','చెల్లింపు జమ చేయబడింది ✓') : tr('Closure Applied · Payout Scheduled (24–48 hrs)','క్లోజర్ దరఖాస్తు చేయబడింది · 24–48 గంటల్లో జమ')}:</b> ${inr(dep.finalPayout ?? mt.payoutIfClosedToday)} → ${esc(payoutDest)}${dep.payoutUtr ? ` · Ref: ${esc(dep.payoutUtr)}` : ''}</div>
+                ` : `
+                  <div style="margin-top:6px;font-size:13px">${tr('Deposited','జమ')}: <b>${inr(mt.totalDeposited)}</b>${mt.kind === 'rd' ? ` (${mt.paidInstallments}/${mt.totalWeeks} wks)` : ''} · ${tr('Accrued Return Now','ఇప్పటి వడ్డీ రాబడి')}: <b style="color:var(--ok)">+${inr(mt.accruedInterestNow)}</b> (${tr('Value','విలువ')} <b>${inr(mt.currentValueRs)}</b>) · ${tr('Maturity','మెచ్యూరిటీ')}: <b style="color:var(--brass)">${inr(mt.maturityValue)}</b> on <b>${esc(mt.maturityDate)}</b> (<span style="color:var(--ok)">+${inr(mt.bankExtraRs)} vs Bank</span>)</div>
+                  <div class="bar" style="margin:8px 0 4px"><i style="width:${mt.progressPct}%"></i></div>
+                  <div class="mute" style="font-size:11.5px">${mt.elapsedDays}/${mt.tenureDays} ${tr('days elapsed','రోజులు గడిచాయి')} · ${mt.isMatured?tr('Matured — Apply for Full Maturity Payout (0% Penalty) ✓','మెచ్యూరిటీ పూర్తయింది (0% ఛార్జీ) ✓'):mt.isLocked15d?tr(`15-Day Lock-In Active · Unlocks ${mt.unlockDate}`,`15 రోజుల లాక్ · ${mt.unlockDate} న తెరుచుకుంటుంది`):`${tr('Early Foreclosure Fee before maturity','ముందస్తు క్లోజ్ ఛార్జీ')}: ${mt.penaltyPct}% (${inr(mt.penaltyRs)})`}</div>
+                `}
               </div>
-              <div class="mute" style="font-size:11px;margin-top:5px">
-                <span style="color:var(--ok)">1. ${tr('Terms Agreed ✓','నిబంధనలు ✓')}</span> →
-                <span style="color:${proofStepDone?'var(--ok)':'var(--warn)'}">2. ${proofStepDone ? tr('Payment Proof Sent ✓','చెల్లింపు రుజువు ✓') : tr('Pay via QR & Proof','QR చెల్లింపు పెండింగ్')}</span> →
-                <span style="color:${isCertReady?'var(--ok)':'var(--mute)'}">3. ${isCertReady ? tr('Verified & Certificate Issued ✓','ధృవీకరించబడింది · సర్టిఫికెట్ జారీ ✓') : tr('Admin Verify -> Cert Locked','అడ్మిన్ ధృవీకరణ తర్వాత సర్టిఫికెట్')}</span>
+              <div class="row" style="gap:6px;flex-wrap:wrap">
+                ${(!isClosed && (!(dep.type === 'fd' && isCertReady))) ? `<button class="gold" onclick="openDepositProofM('${esc(dep.id)}')">${tr('Pay & Upload Proof','చెల్లింపు రుజువు')}</button>` : ''}
+                <button class="ghost" style="${isCertReady ? '' : 'opacity:0.65'}" onclick="printDepositCertificate('${esc(dep.id)}')">${isCertReady ? tr('Certificate PDF','సర్టిఫికెట్ PDF') : tr('Cert After Verify','ధృవీకరణ తర్వాత PDF')}</button>
+                ${isClosed ? `<button type="button" class="ghost" onclick="viewDepositClosureDetails('${esc(dep.id)}')">${tr('Settlement Status','సెటిల్‌మెంట్ వివరాలు')}</button>` : ''}
+                ${!isClosed && mt.totalDeposited > 0 ? (mt.isLocked15d
+                  ? `<button type="button" class="ghost" style="color:var(--warn);border-color:var(--warn)" onclick="openCloseDepositM('${esc(dep.id)}')">${tr(`Locked 15d (${mt.daysUntilUnlock}d left · ${mt.unlockDate})`,`15 రోజుల లాక్ (${mt.daysUntilUnlock} రోజులు)`)}</button>`
+                  : `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${mt.isMatured?tr('Apply Maturity Close (0% Fee)','మెచ్యూరిటీ క్లోజ్ కోరు'):tr('Apply Foreclose (-2%)','ముందస్తు క్లోజ్')}</button>`) : ''}
               </div>
-              ${isClosed ? `
-                <div style="margin-top:6px;font-size:13px">${tr('Deposited','జమ')}: <b>${inr(cb.depositedRs ?? mt.totalDeposited)}</b> + ${tr('Closure Interest','వడ్డీ')}: <b style="color:var(--ok)">+${inr(cb.accruedInterestRs ?? mt.earlyInterest)}</b> - ${tr('Penalty','ఛార్జీ')}: <b style="color:var(--bad)">-${inr(cb.penaltyRs ?? dep.penaltyCharged ?? mt.penaltyRs)}</b> = ${tr('Final Payout','తుది మొత్తం')}: <b style="color:var(--brass)">${inr(cb.netPayoutRs ?? dep.finalPayout ?? mt.payoutIfClosedToday)}</b></div>
-                ${dep.payoutDetails ? `<div style="font-size:11.5px;color:${dep.payoutStatus === 'settled' ? 'var(--ok)' : 'var(--brass)'};margin-top:4px"><b>${dep.payoutStatus === 'settled' ? tr('Settlement Deposited ✓','చెల్లింపు జమ చేయబడింది ✓') : tr('Payout Scheduled (24–48 hrs)','24–48 గంటల్లో జమ')}:</b> ${inr(dep.finalPayout ?? mt.payoutIfClosedToday)} → ${esc(dep.payoutDetails.label || dep.payoutDetails.upiId || dep.payoutDetails.accNo || '')}${dep.payoutUtr ? ` · Ref: ${esc(dep.payoutUtr)}` : ''}</div>` : ''}
-              ` : `
-                <div style="margin-top:6px;font-size:13px">${tr('Deposited','జమ')}: <b>${inr(mt.totalDeposited)}</b>${mt.kind === 'rd' ? ` (${mt.paidInstallments}/${mt.totalWeeks} wks)` : ''} · ${tr('Accrued Return Now','ఇప్పటి వడ్డీ రాబడి')}: <b style="color:var(--ok)">+${inr(mt.accruedInterestNow)}</b> (${tr('Value','విలువ')} <b>${inr(mt.currentValueRs)}</b>) · ${tr('Maturity','మెచ్యూరిటీ')}: <b style="color:var(--brass)">${inr(mt.maturityValue)}</b> on <b>${esc(mt.maturityDate)}</b> (<span style="color:var(--ok)">+${inr(mt.bankExtraRs)} vs Bank</span>)</div>
-                <div class="bar" style="margin:8px 0 4px"><i style="width:${mt.progressPct}%"></i></div>
-                <div class="mute" style="font-size:11.5px">${mt.elapsedDays}/${mt.tenureDays} ${tr('days elapsed','రోజులు గడిచాయి')} · ${mt.isMatured?tr('Matured (0% Closure Penalty) ✓','మెచ్యూరిటీ పూర్తయింది ✓'):mt.isLocked15d?tr(`15-Day Lock-In Active · Unlocks ${mt.unlockDate}`,`15 రోజుల లాక్ · ${mt.unlockDate} న తెరుచుకుంటుంది`):`${tr('Early Foreclosure Fee before maturity','ముందస్తు క్లోజ్ ఛార్జీ')}: ${mt.penaltyPct}% (${inr(mt.penaltyRs)})`}</div>
-              `}
-            </div>
-            <div class="row" style="gap:6px;flex-wrap:wrap">
-              ${(!isClosed && (!(dep.type === 'fd' && isCertReady))) ? `<button class="gold" onclick="openDepositProofM('${esc(dep.id)}')">${tr('Pay & Upload Proof','చెల్లింపు రుజువు')}</button>` : ''}
-              <button class="ghost" style="${isCertReady ? '' : 'opacity:0.65'}" onclick="printDepositCertificate('${esc(dep.id)}')">${isCertReady ? tr('Certificate PDF','సర్టిఫికెట్ PDF') : tr('Cert After Verify','ధృవీకరణ తర్వాత PDF')}</button>
-              ${isClosed ? `<button type="button" class="ghost" onclick="viewDepositClosureDetails('${esc(dep.id)}')">${tr('Settlement Status','సెటిల్‌మెంట్ వివరాలు')}</button>` : ''}
-              ${!isClosed && mt.totalDeposited > 0 ? (mt.isLocked15d
-                ? `<button type="button" class="ghost" style="color:var(--warn);border-color:var(--warn)" onclick="openCloseDepositM('${esc(dep.id)}')">${tr(`Locked 15d (${mt.daysUntilUnlock}d left · ${mt.unlockDate})`,`15 రోజుల లాక్ (${mt.daysUntilUnlock} రోజులు)`)}</button>`
-                : `<button class="ghost" style="color:var(--bad);border-color:var(--bad)" onclick="closeDepositClient('${esc(dep.id)}')">${mt.isMatured?tr('Close Matured','మెచ్యూర్ క్లోజ్'):tr('Foreclose (-2%)','ముందస్తు క్లోజ్')}</button>`) : ''}
-            </div>
-          </div>`;
-        }).join('') : emptyStateHtml({
-          compact: true,
-          tag: tr('NO DEPOSITS YET', 'డిపాజిట్లు లేవు'),
-          title: tr('Earn +1.0% to +1.5% Over Bank Rates with Gangaya FD & RD', 'గంగయ్య FD & RD తో బ్యాంకుల కంటే +1% నుండి +1.5% అధిక వడ్డీ'),
-          desc: tr('Open a Fixed Deposit (7.5%-8.5% p.a.) or weekly RD (7.0%-8.0% p.a.), pay via official UPI QR & verify with Admin for your QR Certificate.', 'బ్యాంకుల కంటే +1%-1.5% ఎక్కువ వడ్డీతో FD లేదా RD ప్రారంభించి అడ్మిన్ ధృవీకరణ తర్వాత సర్టిఫికెట్ పొందండి.'),
-          actionsHtml: `<button class="gold" onclick="openDepositM('${m.id}','fd')">+ ${tr('Open Fixed Deposit (FD)','FD ప్రారంభించు')}</button>`
-        })}
+            </div>`;
+          }).join('');
+        })()}
       </div>
-      ${myDepProofs.length ? `<div class="card"><h3>${tr('Deposit Proof Submissions','డిపాజిట్ చెల్లింపు రుజువులు')}</h3>${myDepProofs.map(dp => `<div class="item"><div><b>${inr(dp.amt)}</b> · UTR ${esc(dp.utr)}<div class="mute">${esc(dp.d||'')}</div></div><span class="chip ${dp.status==='verified'?'ok':dp.status==='rejected'?'bad-t':'warn'}">${esc(String(dp.status||'pending').toUpperCase())}</span></div>`).join('')}</div>` : ''}
+      <div class="card"><h3>${tr('Deposit Proof Submissions','డిపాజిట్ చెల్లింపు రుజువులు')} (${myDepProofs.length})</h3>${myDepProofs.length ? myDepProofs.map(dp => `<div class="item"><div><b>${inr(dp.amt)}</b> · UTR ${esc(dp.utr)} · <code>${esc(dp.certNo || dp.depositId || '')}</code><div class="mute">${esc(dp.d||'')}</div></div><span class="chip ${dp.status==='verified'?'ok':dp.status==='rejected'?'bad-t':'warn'}">${esc(String(dp.status||'pending').toUpperCase())}</span></div>`).join('') : emptyStateHtml({ compact: true, tag: tr('NO PROOFS YET', 'రుజువులు లేవు'), title: tr('No deposit payment proofs submitted yet', 'ఇంకా డిపాజిట్ చెల్లింపు రుజువులు లేవు'), desc: tr('Upload your 12-digit UTR screenshot while opening an FD/RD or clicking Pay & Upload Proof.', 'FD లేదా RD ప్రారంభించిన తర్వాత UPI రుజువు సమర్పించండి.') })}</div>
     </main>`;
   } else if (tab === 'agreement') {
     const agr = m.agreement || (m.consent ? {signed:true,ts:m.consent.ts} : null);
