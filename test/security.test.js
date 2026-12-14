@@ -1337,6 +1337,39 @@ async function run() {
     }
   }
 
+  console.log('X. Testing Evening Report Collector Activity Sharing...');
+  {
+    const dayKey = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    const colDb = {
+      villages: [{ id: 'v1', name: 'Guntur', day: 0 }],
+      members: [
+        { id: 'm1', name: 'Test Borrower', phone: '9000000001', vid: 'v1' },
+        { id: 'm2', name: 'Collector Added Member', phone: '9000000002', vid: 'v1', createdBy: 'Collector', ts: Date.now() }
+      ],
+      txns: [
+        { id: 'l1', mid: 'm1', type: 'loan', amt: 5000, repay: 6000, inst: 300, d: dayKey, ts: Date.now() - 20000 },
+        { id: 'p1', mid: 'm1', type: 'pay', amt: 600, mode: 'Cash', d: dayKey, by: 'Collector', ts: Date.now() - 10000 },
+        { id: 'p2', mid: 'm1', type: 'pay', amt: 300, mode: 'UPI', d: dayKey, by: 'Admin', ts: Date.now() - 5000 }
+      ],
+      rcpts: [{ id: 'r1', no: 'GF-COL-1', mid: 'm1', amt: 600, mode: 'Cash', d: dayKey, by: 'Collector' }],
+      pnotes: [{ id: 'pn1', mid: 'm2', amt: 4000, d: dayKey, createdBy: 'Collector', ts: Date.now() - 4000 }],
+      upiProofs: [],
+      auditLogs: [
+        { id: 'a1', ist: dayKey, actor: 'collector', action: 'collector_payment', targetId: 'm1', details: 'Collector Cash Rs 600', ts: Date.now() - 9000 },
+        { id: 'a2', ist: dayKey, actor: 'collector', action: 'collector_member_added', targetId: 'm2', details: 'Added Collector Added Member', ts: Date.now() - 8000 }
+      ]
+    };
+    const evRep = buildEveningReportEmail(colDb, dayKey, { checked: 1, autoVerified: 0, flagged: 0, autoRejected: 0 });
+    assert.ok(evRep.subject.includes('Collector:'), 'Evening report subject must highlight Collector collection total');
+    assert.ok(evRep.html.includes('Collector Field Activity Breakdown'), 'Evening report HTML must include Collector Field Activity Breakdown section');
+    assert.ok(evRep.html.includes('Test Borrower') && evRep.html.includes('Collector Added Member'), 'Evening report HTML must show Collector actions & members');
+    assert.strictEqual(evRep.summary.collectorSummary.collectedTotal, 600);
+    assert.strictEqual(evRep.summary.collectorSummary.cashTotal, 600);
+    assert.strictEqual(evRep.summary.collectorSummary.receiptsCount, 1);
+    assert.strictEqual(evRep.summary.collectorSummary.pnotesCount, 1);
+    assert.strictEqual(evRep.summary.collectorSummary.eventsCount, 4);
+  }
+
   console.log('[PASS] Admin receipt isolation, FD/RD workflow, ?verifyCert=, restructure, app status, Redis KV fallback & late-fee config verified.');
   console.log('ALL SECURITY & API CONTRACT TESTS PASSED! ✓');
 }

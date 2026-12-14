@@ -3502,6 +3502,9 @@ module.exports = async (req, res) => {
           if (!body._allowEmpty && Array.isArray(cloudDb.villages) && cloudDb.villages.length > 0 && (!Array.isArray(payloadToSave.villages) || payloadToSave.villages.length === 0)) {
             payloadToSave.villages = cloudDb.villages;
           }
+          const prevPnoteIds = new Set((cloudDb.pnotes || []).filter(Boolean).map((n) => n.id));
+          const prevReqIds = new Set((cloudDb.reqs || []).filter(Boolean).map((r) => r.id));
+          const prevMemIds = new Set((cloudDb.members || []).filter(Boolean).map((m) => m.id));
           payloadToSave.auditLogs = Array.isArray(cloudDb.auditLogs) ? cloudDb.auditLogs.slice() : [];
 
           const prevTxnMap = new Map((cloudDb.txns || []).filter(Boolean).map((t) => [t.id, t]));
@@ -3511,6 +3514,23 @@ module.exports = async (req, res) => {
           payloadToSave.reqs = mergeFinancialList(cloudDb.reqs, payloadToSave.reqs, 'reqs');
           payloadToSave.notifs = mergeFinancialList(cloudDb.notifs, payloadToSave.notifs, 'notifs');
           payloadToSave.pnotes = mergeFinancialList(cloudDb.pnotes, payloadToSave.pnotes, 'pnotes');
+          if (!isAdminRole) {
+            for (const pn of payloadToSave.pnotes) {
+              if (pn && pn.id && !prevPnoteIds.has(pn.id)) {
+                appendAuditLog(payloadToSave, { actor: 'Collector', ip: callerIp, action: 'collector_pnote_submitted', targetId: pn.id, details: `mid=${pn.mid || '-'} amt=${pn.amt || 0}` });
+              }
+            }
+            for (const rq of payloadToSave.reqs) {
+              if (rq && rq.id && !prevReqIds.has(rq.id)) {
+                appendAuditLog(payloadToSave, { actor: 'Collector', ip: callerIp, action: 'collector_loan_req_submitted', targetId: rq.id, details: `mid=${rq.mid || '-'} amt=${rq.amt || 0}` });
+              }
+            }
+            for (const nm of (Array.isArray(payloadToSave.members) ? payloadToSave.members : [])) {
+              if (nm && nm.id && !prevMemIds.has(nm.id)) {
+                appendAuditLog(payloadToSave, { actor: 'Collector', ip: callerIp, action: 'collector_member_added', targetId: nm.id, details: `${nm.name || '-'} (${nm.phone || '-'})` });
+              }
+            }
+          }
           payloadToSave.bugs = mergeFinancialList(cloudDb.bugs, payloadToSave.bugs, 'bugs');
           payloadToSave.deposits = mergeFinancialList(cloudDb.deposits, payloadToSave.deposits, 'deposits');
           payloadToSave.depositProofs = mergeFinancialList(cloudDb.depositProofs, payloadToSave.depositProofs, 'depositProofs');
