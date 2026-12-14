@@ -3865,10 +3865,7 @@ function login(){
         </label>
 
         <button id="c_login_btn" class="gold" style="width:100%;margin-top:8px;padding:12px;font-size:15px" onclick="cLogin()">${tr('Sign In to Account','ఖాతాలోకి ప్రవేశించండి')} ›</button>
-        <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
-          <button type="button" id="c_google_btn" class="ghost grow" style="font-size:12.5px" onclick="cGoogleLogin()"><b>G</b> · ${tr('Continue with Google','Google తో లాగిన్')}</button>
-          <button type="button" id="c_fb_email_btn" class="ghost grow" style="font-size:12.5px" onclick="openFirebaseEmailAuthM()">${tr('Email & Password','ఈమెయిల్ & పాస్‌వర్డ్')}</button>
-        </div>
+        <button type="button" id="c_google_btn" class="ghost" style="width:100%;margin-top:8px;padding:10px;font-size:13.5px" onclick="cGoogleLogin()"><b>G</b> · ${tr('Continue with Google','Google తో లాగిన్')}</button>
         <div class="row" style="margin-top:8px;gap:8px">
           <button type="button" class="ghost grow" style="font-size:12.5px" onclick="openApplicationForm()">+ ${tr('New Application & Email','కొత్త దరఖాస్తు / ఈమెయిల్')}</button>
           <button type="button" class="ghost" style="font-size:12.5px" onclick="openForgotPassModal()">${tr('Reset Password','పాస్‌వర్డ్ రీసెట్')}</button>
@@ -4717,15 +4714,31 @@ async function ensureFirebaseAuthClient() {
     } catch (e) {}
   }
   if (!cfg || !cfg.apiKey) {
-    throw new Error(tr('Firebase Web configuration is missing on server.', 'Firebase వెబ్ సెటప్ సర్వర్‌లో లేదు.'));
+    throw new Error(tr('Google sign-in configuration is missing on server.', 'Google లాగిన్ సెటప్ సర్వర్‌లో లేదు.'));
+  }
+  const initCfg = Object.assign({}, cfg);
+  if (typeof location !== 'undefined' && location.protocol === 'https:' && location.host && !/localhost|127\.0\.0\.1/i.test(location.hostname)) {
+    initCfg.authDomain = location.host;
   }
   await loadExternalScriptOnce('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js');
   await loadExternalScriptOnce('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js');
-  if (!window.firebase || !window.firebase.auth) throw new Error('Firebase Auth SDK unavailable');
+  if (!window.firebase || !window.firebase.auth) throw new Error('Google sign-in SDK unavailable');
   if (!window.firebase.apps || !window.firebase.apps.length) {
-    window.firebase.initializeApp(cfg);
+    window.firebase.initializeApp(initCfg);
   }
   return window.firebase.auth();
+}
+
+function formatGoogleAuthError(e, isAdmin) {
+  const code = (e && e.code) ? String(e.code) : '';
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return tr('Google sign-in was cancelled.', 'Google లాగిన్ రద్దు చేయబడింది.');
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return tr('This domain is not authorized for Google sign-in yet.', 'ఈ డొమైన్‌కు Google లాగిన్ అనుమతి ఇంకా చేర్చబడలేదు.');
+  }
+  const raw = String((e && e.message) || '').replace(/^Firebase:\s*/i, '').replace(/\s*\(auth\/[^)]+\)\.?$/i, '').trim();
+  return raw || (isAdmin ? tr('Admin Google sign-in failed', 'Google అడ్మిన్ లాగిన్ విఫలమైంది') : tr('Google sign-in failed', 'Google లాగిన్ విఫలమైంది'));
 }
 
 let _fbPrefetchStarted = false;
@@ -4773,25 +4786,35 @@ async function completeFirebaseCustomerSignIn(idToken, typedPhone) {
   }
   _custSessionVerified = true;
   if (data.custToken) setCustomerToken(data.custToken);
-  let m = (S.members || []).find((x) => x && (x.id === data.mid || x.phone === data.phone) && !x.arch);
+  const resolvedPhone = data.phone || '';
+  if (resolvedPhone) {
+    window.curPhone = resolvedPhone;
+    const phEl = $('#ph');
+    if (phEl) phEl.value = resolvedPhone;
+  }
+  let m = (S.members || []).find((x) => x && (x.id === data.mid || x.phone === resolvedPhone) && !x.arch);
   if (!m) {
-    m = { id: data.mid, name: data.name || 'Borrower', te: data.te || '', phone: data.phone, vid: data.vid || '', email: data.email || '', hasDob: Boolean(data.hasDob), activated: true };
+    m = { id: data.mid, name: data.name || 'Borrower', te: data.te || '', phone: resolvedPhone, vid: data.vid || '', email: data.email || '', hasDob: Boolean(data.hasDob), activated: true };
     S.members = Array.isArray(S.members) ? S.members : [];
     S.members.push(m);
   } else {
     if (data.name) m.name = data.name;
     if (data.te) m.te = data.te;
     if (data.secVer) m.secVer = data.secVer;
+    if (data.email && !m.email) m.email = data.email;
   }
+  tab = '';
+  window.cTab = 'loan';
   const v = vil(m.vid || data.vid);
-  await finishCustomerLogin(m, v, m.phone || data.phone);
+  await finishCustomerLogin(m, v, m.phone || resolvedPhone);
   toast(tr('Signed in cleanly ✓', 'లాగిన్ పూర్తయింది ✓'));
 }
 
 async function cGoogleLogin() {
   if (!$('#pc')?.checked) return $('#e') && ($('#e').textContent = tr('Please agree to the Privacy Policy to continue', 'కొనసాగడానికి గోప్యతా విధానానికి అంగీకరించండి'));
   const typedPhone = ($('#ph')?.value || '').trim();
-  const cleanPhone = /^\d{10}$/.test(typedPhone) ? typedPhone : '';
+  const cachedPhone = (readBootLoginCache() && readBootLoginCache().phone) || '';
+  const cleanPhone = (/^\d{10}$/.test(typedPhone) && typedPhone !== cachedPhone) ? typedPhone : '';
   return withBtnBusy('#c_google_btn', tr('Opening Google...', 'Google తెరుస్తోంది...'), async () => {
     let auth = null;
     let provider = null;
@@ -4811,9 +4834,7 @@ async function cGoogleLogin() {
         } catch (ex) {}
         return auth.signInWithRedirect(provider);
       }
-      const msg = (e && e.code === 'auth/unauthorized-domain')
-        ? tr('Domain not yet authorized in Firebase Console -> Authentication -> Settings -> Authorized domains.', 'Firebase Console లో ఈ డొమైన్ Authorized domains లో చేర్చబడలేదు.')
-        : ((e && e.message) || tr('Google sign-in failed', 'Google లాగిన్ విఫలమైంది'));
+      const msg = formatGoogleAuthError(e, false);
       if ($('#e')) $('#e').textContent = msg;
       else toast(msg);
     }
@@ -5112,9 +5133,7 @@ async function pkGoogleAdminLogin() {
         try { sessionStorage.setItem('gf_fb_redirect_role', 'a'); } catch (ex) {}
         return auth.signInWithRedirect(provider);
       }
-      const msg = (e && e.code === 'auth/unauthorized-domain')
-        ? tr('Add this Vercel domain under Firebase Console -> Authentication -> Settings -> Authorized domains.', 'Firebase Console -> Authorized domains లో ఈ డొమైన్ జోడించండి.')
-        : ((e && e.message) || tr('Admin Google sign-in failed', 'Google అడ్మిన్ లాగిన్ విఫలమైంది'));
+      const msg = formatGoogleAuthError(e, true);
       if ($('#e')) $('#e').textContent = msg;
       else toast(msg);
     }

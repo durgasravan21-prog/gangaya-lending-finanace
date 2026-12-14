@@ -1416,14 +1416,31 @@ async function run() {
       await dbHandler({ method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1' }, body: { action: 'customer_firebase_login', firebaseIdToken: 'mock_tok_stranger_1234567890' } }, strangerRes);
       assert.strictEqual(strangerRes.statusCode, 403, 'Unknown Gmail must not bypass borrower allowlist');
 
-      // 3) Matching borrower Gmail signs in cleanly 200
+      // 3) Matching borrower Gmail signs in cleanly 200 even if stale cached phone was passed
       global.__gfMockFirebaseIdLookup = async () => ({ ok: true, uid: 'u3', email: 'borrower.google@example.com', emailVerified: true, providers: ['google.com'] });
       const custOk = createMockRes();
-      await dbHandler({ method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1' }, body: { action: 'customer_firebase_login', firebaseIdToken: 'mock_tok_cust_ok_1234567890', dev: 'dev_test_fb' } }, custOk);
+      await dbHandler({ method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1' }, body: { action: 'customer_firebase_login', firebaseIdToken: 'mock_tok_cust_ok_1234567890', phone: '9999900000', dev: 'dev_test_fb' } }, custOk);
       assert.strictEqual(custOk.statusCode, 200);
       assert.strictEqual(custOk.body.ok, true);
       assert.strictEqual(custOk.body.mid, 'm_fb_test_1');
       assert.ok(custOk.body.custToken);
+
+      // 3b) Borrower whose email lives on applications maps cleanly to member and backfills email
+      const dbiApp = await storeMod.loadDb();
+      dbiApp.members = dbiApp.members || [];
+      if (!dbiApp.members.some((m) => m && m.id === 'm_fb_test_app')) {
+        dbiApp.members.push({ id: 'm_fb_test_app', name: 'App Email Borrower', phone: '9777766665', vid: 'v1', arch: false });
+      }
+      dbiApp.applications = dbiApp.applications || [];
+      if (!dbiApp.applications.some((a) => a && a.id === 'app_fb_test_1')) {
+        dbiApp.applications.push({ id: 'app_fb_test_1', name: 'App Email Borrower', phone: '9777766665', email: 'app.borrower@example.com', status: 'completed', ts: Date.now() });
+      }
+      await storeMod.saveDb(dbiApp);
+      global.__gfMockFirebaseIdLookup = async () => ({ ok: true, uid: 'u3b', email: 'app.borrower@example.com', emailVerified: true, providers: ['google.com'] });
+      const custAppOk = createMockRes();
+      await dbHandler({ method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1' }, body: { action: 'customer_firebase_login', firebaseIdToken: 'mock_tok_cust_app_1234567890', dev: 'dev_test_fb' } }, custAppOk);
+      assert.strictEqual(custAppOk.statusCode, 200);
+      assert.strictEqual(custAppOk.body.mid, 'm_fb_test_app');
 
       // 4) Admin Google Sign-In blocks unauthorized IP
       global.__gfMockFirebaseIdLookup = async () => ({ ok: true, uid: 'u_adm', email: 'gf.admin.test@example.com', emailVerified: true, providers: ['google.com'] });

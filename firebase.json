@@ -1,1 +1,21 @@
-{}
+{
+  "auth": {
+    "providers": {
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Gangaya Finance",
+        "supportEmail": "durgasravan21@gmail.com",
+        "authorizedRedirectUris": [
+          "https://gangaya-finance-lending.firebaseapp.com/__/auth/handler",
+          "https://gangaya-money-lending.vercel.app/__/auth/handler",
+          "https://gangayafinance.vercel.app/__/auth/handler",
+          "https://gangayamoneylending.vercel.app/__/auth/handler",
+          "https://fffffffffff-one.vercel.app/__/auth/handler",
+          "https://fffffffffff-durgasravan21-5868s-projects.vercel.app/__/auth/handler",
+          "https://fffffffffff-git-main-durgasravan21-5868s-projects.vercel.app/__/auth/handler",
+          "http://localhost"
+        ]
+      }
+    }
+  }
+}

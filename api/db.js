@@ -2093,25 +2093,44 @@ module.exports = async (req, res) => {
               error: `Please verify your email (${fbRes.email}) before signing in.`
             });
           }
-          const activeMatches = (db.members || []).filter((x) => (
-            x && !x.arch && String(x.email || '').trim().toLowerCase() === fbRes.email
+          const targetEmail = String(fbRes.email || '').trim().toLowerCase();
+          let activeMatches = (db.members || []).filter((x) => (
+            x && !x.arch && String(x.email || '').trim().toLowerCase() === targetEmail
           ));
+          if (!activeMatches.length && Array.isArray(db.applications)) {
+            const matchedApps = db.applications.filter((a) => a && String(a.email || '').trim().toLowerCase() === targetEmail && a.phone);
+            for (const app of matchedApps) {
+              const cand = (db.members || []).find((x) => x && !x.arch && x.phone === app.phone);
+              if (cand && !activeMatches.some((u) => u.id === cand.id)) {
+                if (!cand.email) cand.email = targetEmail;
+                activeMatches.push(cand);
+              }
+            }
+          }
           let m = null;
-          if (reqPhone) {
-            m = activeMatches.find((x) => x.phone === reqPhone) || null;
-          } else if (activeMatches.length === 1) {
+          if (activeMatches.length === 1) {
             m = activeMatches[0];
           } else if (activeMatches.length > 1) {
-            return res.status(400).json({
-              ok: false,
-              multipleAccounts: true,
-              error: 'Multiple borrower profiles share this Gmail. Enter your 10-digit mobile number first, then tap Google Sign-In.'
-            });
+            m = reqPhone ? (activeMatches.find((x) => x.phone === reqPhone) || null) : null;
+            if (!m) {
+              return res.status(400).json({
+                ok: false,
+                multipleAccounts: true,
+                error: 'Multiple borrower profiles share this Gmail. Enter your 10-digit mobile number first, then tap Google Sign-In.'
+              });
+            }
           }
           if (!m) {
+            const adminEmailCfg = String((db.settings && db.settings.adminEmail) || process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+            if (adminEmailCfg && targetEmail === adminEmailCfg) {
+              return res.status(403).json({
+                ok: false,
+                error: 'This Google account belongs to Admin. Open Admin Portal (/admin) to sign in to Admin Studio.'
+              });
+            }
             return res.status(403).json({
               ok: false,
-              error: `No active Gangaya Finance borrower profile matches ${fbRes.email}. Submit an Application or ask Admin to link this email.`
+              error: `No active Gangaya Finance borrower profile matches ${targetEmail}. Submit an Application or ask Admin to link this email.`
             });
           }
           if (m.blocked || (db.blockedPhones && db.blockedPhones[m.phone])) {
