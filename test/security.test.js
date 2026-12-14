@@ -1304,10 +1304,18 @@ async function run() {
     assert.strictEqual(storeMod.getDbBackendMode('2027-01-15'), 'both', 'Auto schedule from 2027-01-15 onwards must switch to Dual-Backend (both)');
     process.env.DB_BACKEND = 'firebase';
     assert.strictEqual(storeMod.getDbBackendMode(), 'firebase');
+    assert.strictEqual(storeMod.getPreferredReadSource('firebase', 0), 'firebase');
     process.env.DB_BACKEND = 'both';
     assert.strictEqual(storeMod.getDbBackendMode(), 'both');
+    assert.strictEqual(storeMod.getPreferredReadSource('both', 0), 'firebase');
+    assert.strictEqual(storeMod.getPreferredReadSource('both', 60000), 'firebase');
+    assert.strictEqual(storeMod.getPreferredReadSource('both', 120000), 'supabase');
     process.env.DB_BACKEND = 'supabase';
     assert.strictEqual(storeMod.getDbBackendMode(), 'supabase');
+    assert.strictEqual(storeMod.getPreferredReadSource('supabase', 0), 'supabase');
+
+    const gzBuf = require('zlib').gzipSync(Buffer.from('{"ok":true,"rev":42}'));
+    assert.strictEqual(fbStore.decodeCompressedBody({ 'content-encoding': 'gzip' }, [gzBuf]), '{"ok":true,"rev":42}');
     process.env.GF_LOCAL_TEST = prevLocalTestFlag || '1';
 
     const otpArr = [];
