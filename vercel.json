@@ -24,7 +24,16 @@
   ],
   "headers": [
     {
-      "source": "/(.*)",
+      "source": "/__(.*)",
+      "headers": [
+        {
+          "key": "Cross-Origin-Opener-Policy",
+          "value": "unsafe-none"
+        }
+      ]
+    },
+    {
+      "source": "/((?!__/).*)",
       "headers": [
         {
           "key": "Strict-Transport-Security",
