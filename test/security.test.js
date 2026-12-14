@@ -1081,6 +1081,8 @@ async function run() {
     assert.strictEqual(res.body.deposit.status, 'active');
     assert.strictEqual(res.body.deposit.certIssued, true, 'Official Certificate must become issued AFTER Admin verifies payment');
     assert.strictEqual(res.body.deposit.totalDeposited, 15000);
+    assert.strictEqual(res.body.depositProof.hasImg, true, 'verify_deposit_proof must preserve hasImg:true after media extraction');
+    assert.ok(res.body.metrics && res.body.metrics.effectiveStatus === 'active', 'verify_deposit_proof must return updated deposit metrics');
 
     // 3b) Same-browser dual-tab test: Customer submits RD proof WHILE Admin gf_staff_sess cookie is also present
     res = createMockRes();
@@ -1111,6 +1113,47 @@ async function run() {
     assert.ok(res.body.depositProof && res.body.depositProof.id, 'submit_deposit_proof must persist & return depositProof even when Admin cookie exists in same browser');
     const dbAfterDualTab = await loadLiveDbForIp({ fresh: true });
     assert.ok((dbAfterDualTab.depositProofs || []).some((dp) => dp && dp.depositId === rdDepId && dp.status === 'pending'), 'Dual-tab FD/RD proof must be saved in server depositProofs for Admin');
+
+    // 3c) Rejecting RD proof resets unactivated RD to pending_proof and notifies borrower
+    const rdPendingProof = (dbAfterDualTab.depositProofs || []).find((dp) => dp && dp.depositId === rdDepId && dp.status === 'pending');
+    assert.ok(rdPendingProof);
+    res = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-forwarded-for': allowedIpForAdmin, 'x-staff-token': admTokK },
+      body: { action: 'verify_deposit_proof', proofId: rdPendingProof.id, decision: 'reject' }
+    }, res);
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(res.body.depositProof.status, 'rejected');
+    assert.strictEqual(res.body.depositProof.hasImg, true, 'Rejected proof response must preserve hasImg:true');
+    assert.strictEqual(res.body.deposit.status, 'pending_proof', 'Rejecting sole pending proof must revert deposit status to pending_proof');
+
+    // 3d) Resubmitting & approving RD proof increments paidInstallments, totalDeposited, and activates RD
+    res = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-cust-token': custSessTok },
+      body: { action: 'submit_deposit_proof', depositId: rdDepId, amt: 500, utr: '998877665546', img: samplePngB64, custToken: custSessTok }
+    }, res);
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(res.body.deposit.status, 'pending_verify');
+    const rdProof2Id = res.body.depositProof.id;
+    res = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-forwarded-for': allowedIpForAdmin, 'x-staff-token': admTokK },
+      body: { action: 'verify_deposit_proof', proofId: rdProof2Id, decision: 'approve' }
+    }, res);
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(res.body.deposit.status, 'active');
+    assert.strictEqual(res.body.deposit.totalDeposited, 500);
+    assert.strictEqual(res.body.deposit.paidInstallments, 1);
+
+    // 3e) Firebase-only check: backendUsesFirebase/backendUsesSupabase in firebase mode
+    const storeCheckMod = require('../lib/store');
+    assert.strictEqual(storeCheckMod.backendUsesFirebase('firebase'), true);
+    assert.strictEqual(storeCheckMod.backendUsesSupabase('firebase'), false, 'Firebase-only mode must never call Supabase');
+    assert.strictEqual(storeCheckMod.getPreferredReadSource('firebase'), 'firebase');
 
     // Unsupported action must fail 400 (never silently succeed)
     res = createMockRes();

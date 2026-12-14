@@ -93,22 +93,30 @@ const lateInfo = computeLateFeeInfo(
 assert.strictEqual(lateInfo.enabled, true);
 assert.ok(lateInfo.overdueWeeks >= 2 && lateInfo.lateFeeRs > 0 && lateInfo.lateFeeRs <= 1000, 'Overdue loan must assess capped weekly late fee');
 
-const fdEarly = computeDepositMetrics({ planCode: 'FD-12M', type: 'fd', principal: 20000, startDate: '2026-10-01', activatedDate: '2026-10-01', maturityDate: '2027-10-01', totalDeposited: 20000 }, '2026-12-01');
+const fdEarly = computeDepositMetrics({ planCode: 'FD-12M', type: 'fd', principal: 20000, startDate: '2026-10-01', activatedDate: '2026-10-01', maturityDate: '2027-10-01', totalDeposited: 20000, status: 'active' }, '2026-12-01');
 assert.ok(fdEarly.ratePa > fdEarly.bankCompareRatePa, 'FD rate must beat outside bank rate');
 assert.ok(fdEarly.extraOverBankRs > 0 && fdEarly.expectedMaturityAmt > fdEarly.bankMaturityAmt, 'FD maturity payout must exceed outside banks');
 assert.strictEqual(fdEarly.isPremature, true);
+assert.strictEqual(fdEarly.effectiveStatus, 'active');
+assert.ok(fdEarly.accruedInterestNow > 0 && fdEarly.currentValueRs === 20000 + fdEarly.accruedInterestNow, 'Active FD must report live accruedInterestNow and currentValueRs');
 assert.strictEqual(fdEarly.isLocked15d, false, 'FD active > 15 days must be unlocked');
 assert.strictEqual(fdEarly.penaltyRs, 400, '2% premature closure charge on Rs.20,000 FD must equal Rs.400');
 assert.strictEqual(fdEarly.netPayoutRs, 20000 + fdEarly.earlyAccruedRs - 400, 'FD early settlement net payout must equal principal + reduced early interest - penalty');
 
-const fdLocked15d = computeDepositMetrics({ planCode: 'FD-12M', type: 'fd', principal: 20000, startDate: '2026-11-10', activatedDate: '2026-11-25', maturityDate: '2027-11-10', totalDeposited: 20000 }, '2026-12-01');
+const fdLocked15d = computeDepositMetrics({ planCode: 'FD-12M', type: 'fd', principal: 20000, startDate: '2026-11-10', activatedDate: '2026-11-25', maturityDate: '2027-11-10', totalDeposited: 20000, status: 'active' }, '2026-12-01');
 assert.strictEqual(fdLocked15d.isLocked15d, true, 'FD within 15 days of activatedDate must remain locked even if startDate was older');
 assert.strictEqual(fdLocked15d.daysUntilUnlock, 9);
 assert.strictEqual(fdLocked15d.unlockDate, '2026-12-10');
 
-const fdMatured = computeDepositMetrics({ planCode: 'FD-12M', type: 'fd', principal: 20000, startDate: '2025-10-01', maturityDate: '2026-10-01', totalDeposited: 20000 }, '2026-10-02');
+const fdMatured = computeDepositMetrics({ planCode: 'FD-12M', type: 'fd', principal: 20000, startDate: '2025-10-01', maturityDate: '2026-10-01', totalDeposited: 20000, status: 'active' }, '2026-10-02');
 assert.strictEqual(fdMatured.isPremature, false);
+assert.strictEqual(fdMatured.isMatured, true);
+assert.strictEqual(fdMatured.effectiveStatus, 'matured', 'Active FD reaching maturityDate must resolve effectiveStatus to matured');
 assert.strictEqual(fdMatured.penaltyRs, 0, 'Matured FD must carry 0% closure penalty');
 assert.strictEqual(fdMatured.netPayoutRs, fdMatured.expectedMaturityAmt);
+
+const rdPartial = computeDepositMetrics({ planCode: 'RD-20W', type: 'rd', installmentAmt: 500, paidInstallments: 2, totalDeposited: 1000, startDate: '2026-10-01', activatedDate: '2026-10-01', maturityDate: '2027-02-18', status: 'active' }, '2026-12-01');
+assert.strictEqual(rdPartial.ratePct, 7);
+assert.ok(rdPartial.accruedInterestNow > 0 && rdPartial.maturedValueForPaid > 1000 && rdPartial.expectedMaturityAmt > 10000, 'RD must compute partial accrued return, paid-basis maturity, and full planned maturity');
 
 console.log('ALL LEDGER MATH & PAISE TESTS PASSED! ✓');
