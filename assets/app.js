@@ -722,6 +722,9 @@ function syncGateFromServerResponse(data) {
     g.pendingIpRequests = data.pendingIpRequests.slice();
     if (typeof S === 'object' && S) S.ipRequests = data.pendingIpRequests.slice();
   }
+  if (data.firebaseWebConfig && typeof window !== 'undefined') {
+    window.__fbWebConfig = data.firebaseWebConfig;
+  }
 }
 function isServerGateChecked() { return _isTestMode ? Boolean(window.adminIpGate && window.adminIpGate.checked) : _serverGate.checked; }
 function isServerIpAllowed() { return _isTestMode ? Boolean(window.adminIpGate && window.adminIpGate.allowed) : _serverGate.allowed; }
@@ -1174,6 +1177,9 @@ async function loadServerDB(manual){
     net.loadError = null;
     net.lastSyncAt = Date.now();
     window.__initialBootDone = true;
+    if (data && data.firebaseWebConfig && typeof window !== 'undefined') {
+      window.__fbWebConfig = data.firebaseWebConfig;
+    }
 
     const prevAlertSnap = {
       reqs: (S.reqs || []).filter(r => r.status === 'pending' || r.status === 'waiting').length,
@@ -3836,6 +3842,10 @@ function login(){
         </label>
 
         <button id="c_login_btn" class="gold" style="width:100%;margin-top:8px;padding:12px;font-size:15px" onclick="cLogin()">${tr('Sign In to Account','ఖాతాలోకి ప్రవేశించండి')} ›</button>
+        <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+          <button type="button" id="c_google_btn" class="ghost grow" style="font-size:12.5px" onclick="cGoogleLogin()"><b>G</b> · ${tr('Continue with Google','Google తో లాగిన్')}</button>
+          <button type="button" id="c_fb_email_btn" class="ghost grow" style="font-size:12.5px" onclick="openFirebaseEmailAuthM()">${tr('Email & Password','ఈమెయిల్ & పాస్‌వర్డ్')}</button>
+        </div>
         <div class="row" style="margin-top:8px;gap:8px">
           <button type="button" class="ghost grow" style="font-size:12.5px" onclick="openApplicationForm()">+ ${tr('New Application & Email','కొత్త దరఖాస్తు / ఈమెయిల్')}</button>
           <button type="button" class="ghost" style="font-size:12.5px" onclick="openForgotPassModal()">${tr('Reset Password','పాస్‌వర్డ్ రీసెట్')}</button>
@@ -4656,6 +4666,148 @@ async function finishCustomerLogin(m, v, p) {
   draw();
 }
 
+function loadExternalScriptOnce(src) {
+  return new Promise((resolve, reject) => {
+    if (document.querySelector('script[src="' + src + '"]')) return resolve();
+    const s = document.createElement('script');
+    s.src = src;
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error('Could not load Firebase Auth SDK'));
+    document.head.appendChild(s);
+  });
+}
+
+async function ensureFirebaseAuthClient() {
+  let cfg = (typeof window !== 'undefined' && window.__fbWebConfig) ? window.__fbWebConfig : null;
+  if ((!cfg || !cfg.apiKey) && typeof safeFetch === 'function') {
+    try {
+      const r = await safeFetch('/api/admin-gate', { method: 'GET', credentials: 'same-origin' });
+      const d = await safeJson(r);
+      if (d && d.firebaseWebConfig && d.firebaseWebConfig.apiKey) {
+        cfg = d.firebaseWebConfig;
+        if (typeof window !== 'undefined') window.__fbWebConfig = cfg;
+      }
+    } catch (e) {}
+  }
+  if (!cfg || !cfg.apiKey) {
+    throw new Error(tr('Firebase Web configuration is missing on server.', 'Firebase వెబ్ సెటప్ సర్వర్‌లో లేదు.'));
+  }
+  await loadExternalScriptOnce('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js');
+  await loadExternalScriptOnce('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js');
+  if (!window.firebase || !window.firebase.auth) throw new Error('Firebase Auth SDK unavailable');
+  if (!window.firebase.apps || !window.firebase.apps.length) {
+    window.firebase.initializeApp(cfg);
+  }
+  return window.firebase.auth();
+}
+
+async function completeFirebaseCustomerSignIn(idToken, typedPhone) {
+  const res = await safeFetch('/api/db', {
+    method: 'POST',
+    credentials: 'same-origin',
+    _actionKey: 'customer_firebase_login',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'customer_firebase_login', firebaseIdToken: idToken, phone: typedPhone || '', dev })
+  });
+  const data = await safeJson(res);
+  if (!res || !res.ok || !data || !data.ok) {
+    throw new Error((data && data.error) || tr('Google / Firebase sign-in rejected', 'లాగిన్ విఫలమైంది'));
+  }
+  _custSessionVerified = true;
+  if (data.custToken) setCustomerToken(data.custToken);
+  let m = (S.members || []).find((x) => x && (x.id === data.mid || x.phone === data.phone) && !x.arch);
+  if (!m) {
+    m = { id: data.mid, name: data.name || 'Borrower', te: data.te || '', phone: data.phone, vid: data.vid || '', email: data.email || '', hasDob: Boolean(data.hasDob), activated: true };
+    S.members = Array.isArray(S.members) ? S.members : [];
+    S.members.push(m);
+  } else {
+    if (data.name) m.name = data.name;
+    if (data.te) m.te = data.te;
+    if (data.secVer) m.secVer = data.secVer;
+  }
+  const v = vil(m.vid || data.vid);
+  await finishCustomerLogin(m, v, m.phone || data.phone);
+  toast(tr('Signed in cleanly ✓', 'లాగిన్ పూర్తయింది ✓'));
+}
+
+async function cGoogleLogin() {
+  if (!$('#pc')?.checked) return $('#e') && ($('#e').textContent = tr('Please agree to the Privacy Policy to continue', 'కొనసాగడానికి గోప్యతా విధానానికి అంగీకరించండి'));
+  const typedPhone = ($('#ph')?.value || '').trim();
+  return withBtnBusy('#c_google_btn', tr('Opening Google...', 'Google తెరుస్తోంది...'), async () => {
+    try {
+      if ($('#e')) $('#e').textContent = '';
+      const auth = await ensureFirebaseAuthClient();
+      const provider = new window.firebase.auth.GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const cred = await auth.signInWithPopup(provider);
+      const idToken = await cred.user.getIdToken();
+      await completeFirebaseCustomerSignIn(idToken, /^\d{10}$/.test(typedPhone) ? typedPhone : '');
+    } catch (e) {
+      const msg = (e && e.code === 'auth/unauthorized-domain')
+        ? tr('Domain not yet authorized in Firebase Console -> Authentication -> Settings -> Authorized domains.', 'Firebase Console లో ఈ డొమైన్ Authorized domains లో చేర్చబడలేదు.')
+        : ((e && e.message) || tr('Google sign-in failed', 'Google లాగిన్ విఫలమైంది'));
+      if ($('#e')) $('#e').textContent = msg;
+      else toast(msg);
+    }
+  });
+}
+
+function openFirebaseEmailAuthM() {
+  openM(`<h3>${tr('Sign in with Email & Password','ఈమెయిల్ & పాస్‌వర్డ్ లాగిన్')}</h3>
+    <p class="mute" style="line-height:1.5">${tr('Use the verified email linked to your Gangaya Finance borrower profile. New accounts receive a free Firebase verification email on first sign-up.','మీ రుణగ్రహీత ఖాతాకు లింక్ అయిన ఈమెయిల్ & పాస్‌వర్డ్ ఉపయోగించండి.')}</p>
+    <label for="fb_auth_email">${tr('Registered Email Address','నమోదైన ఈమెయిల్')}</label>
+    <input id="fb_auth_email" type="email" placeholder="user@example.com" autocomplete="email">
+    <label for="fb_auth_pass">${tr('Password (6+ chars)','పాస్‌వర్డ్ (6+ అక్షరాలు)')}</label>
+    <input id="fb_auth_pass" type="password" placeholder="••••••" onkeydown="if(event.key==='Enter')submitFirebaseEmailAuth('signin')">
+    <div class="err" id="fb_auth_err"></div>
+    <div class="row" style="margin-top:12px;flex-wrap:wrap;gap:8px">
+      <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
+      <button type="button" id="fb_signup_btn" class="ghost" onclick="submitFirebaseEmailAuth('signup')">${tr('Create & Verify','కొత్త ఖాతా')}</button>
+      <button type="button" id="fb_signin_btn" class="gold grow" onclick="submitFirebaseEmailAuth('signin')">${tr('Sign In ✓','లాగిన్ ✓')}</button>
+    </div>`);
+}
+
+async function submitFirebaseEmailAuth(mode) {
+  const email = ($('#fb_auth_email')?.value || '').trim();
+  const pass = ($('#fb_auth_pass')?.value || '').trim();
+  const errEl = $('#fb_auth_err');
+  if (errEl) errEl.textContent = '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (errEl) errEl.textContent = tr('Enter a valid email address', 'సరైన ఈమెయిల్ నమోదు చేయండి');
+    return;
+  }
+  if (pass.length < 6) {
+    if (errEl) errEl.textContent = tr('Password must be at least 6 characters', 'పాస్‌వర్డ్ కనీసం 6 అక్షరాలు ఉండాలి');
+    return;
+  }
+  const btnSel = mode === 'signup' ? '#fb_signup_btn' : '#fb_signin_btn';
+  await withBtnBusy(btnSel, tr('Authenticating...', 'ధృవీకరిస్తోంది...'), async () => {
+    try {
+      const auth = await ensureFirebaseAuthClient();
+      if (mode === 'signup') {
+        const cred = await auth.createUserWithEmailAndPassword(email, pass);
+        if (cred && cred.user && !cred.user.emailVerified) {
+          await cred.user.sendEmailVerification();
+        }
+        toast(tr('Verification email sent! Click the link in your Inbox, then Sign In ✓', 'ధృవీకరణ ఈమెయిల్ పంపబడింది! లింక్ క్లిక్ చేసి లాగిన్ అవ్వండి ✓'));
+        return;
+      }
+      const cred = await auth.signInWithEmailAndPassword(email, pass);
+      if (cred && cred.user && !cred.user.emailVerified) {
+        await cred.user.sendEmailVerification().catch(() => {});
+        throw new Error(tr('Email not verified yet. Check your Inbox for the Firebase verification link.', 'ఈమెయిల్ ఇంకా ధృవీకరించబడలేదు. మీ ఇన్‌బాక్స్ చూడండి.'));
+      }
+      const idToken = await cred.user.getIdToken(true);
+      const typedPhone = ($('#ph')?.value || '').trim();
+      await completeFirebaseCustomerSignIn(idToken, /^\d{10}$/.test(typedPhone) ? typedPhone : '');
+      closeM();
+    } catch (e) {
+      if (errEl) errEl.textContent = (e && e.message) ? String(e.message) : tr('Email authentication failed', 'ఈమెయిల్ లాగిన్ విఫలమైంది');
+    }
+  });
+}
+
 let fails=0;
 let attemptLog=[];
 try{
@@ -4751,6 +4903,9 @@ function passkey(){
         <button id="pk_btn_f" class="ghost grow" onclick="pkGo('f')">${tr('Collector login','కలెక్టర్ లాగిన్')}</button>
         <button id="pk_btn_a" class="gold grow" onclick="pkGo('a')">${tr('Unlock Admin','అడ్మిన్ అన్‌లాక్')}</button>
       </div>
+      <div class="row" style="margin-top:8px">
+        <button type="button" id="pk_google_btn" class="ghost grow" onclick="pkGoogleAdminLogin()"><b>G</b> · ${tr('Sign in with Google (Admin)','Google తో అడ్మిన్ లాగిన్')}</button>
+      </div>
       <div class="row" style="margin-top:12px">
         <button class="ghost grow" onclick="goHomeClean(false)">← ${tr('Borrower Portal','రుణగ్రహీత పోర్టల్')}</button>
       </div>
@@ -4840,6 +4995,51 @@ async function pkGo(r){
       return ($('#e').textContent = tr('Server authentication required. Check connection.', 'సర్వర్ ధృవీకరణ అవసరం. నెట్‌వర్క్ తనిఖీ చేయండి.'));
     }
   }
+  });
+}
+
+async function pkGoogleAdminLogin() {
+  return withBtnBusy('#pk_google_btn', tr('Opening Google...', 'Google తెరుస్తోంది...'), async () => {
+    try {
+      if ($('#e')) $('#e').textContent = '';
+      if (typeof checkAdminIpGate === 'function' && !isServerGateChecked()) {
+        await checkAdminIpGate(true);
+        if (!isServerIpAllowed()) { draw(); return; }
+      }
+      const auth = await ensureFirebaseAuthClient();
+      const provider = new window.firebase.auth.GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const cred = await auth.signInWithPopup(provider);
+      const idToken = await cred.user.getIdToken();
+      const res = await safeFetch('/api/admin-gate', {
+        method: 'POST',
+        credentials: 'same-origin',
+        _actionKey: 'verify_google_admin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'verify_google_admin', firebaseIdToken: idToken })
+      });
+      const gateData = await safeJson(res);
+      if (!res || !res.ok || !gateData || !gateData.ok || gateData.ipBlocked) {
+        if (gateData && gateData.ipBlocked) {
+          syncGateFromServerResponse({ allowed: false, authenticatedRole: null, ip: gateData.ip || '' });
+          toast(gateData.error || tr('Admin IP verification failed', 'అడ్మిన్ IP తనిఖీ విఫలమైంది'));
+          draw();
+          return;
+        }
+        const msg = (gateData && gateData.error) || tr('Google account not authorized for Admin', 'ఈ Google ఖాతాకు అడ్మిన్ అనుమతి లేదు');
+        if ($('#e')) $('#e').textContent = msg;
+        else toast(msg);
+        return;
+      }
+      _loginCaptcha = null;
+      finishStaffLogin(gateData, 'a');
+    } catch (e) {
+      const msg = (e && e.code === 'auth/unauthorized-domain')
+        ? tr('Add this Vercel domain under Firebase Console -> Authentication -> Settings -> Authorized domains.', 'Firebase Console -> Authorized domains లో ఈ డొమైన్ జోడించండి.')
+        : ((e && e.message) || tr('Admin Google sign-in failed', 'Google అడ్మిన్ లాగిన్ విఫలమైంది'));
+      if ($('#e')) $('#e').textContent = msg;
+      else toast(msg);
+    }
   });
 }
 
@@ -13777,7 +13977,7 @@ const _uiExports = {
   applyBroadcastTemplate, applyFromHomeCalc, applyL, approveApplicationLocal, approvePNote,
   apv, apvM, archM, askExistingApplicants, askKhataAiStream, autoCalcPNoteWeekly, blockPhonePrompt,
   bugR, bugReopen, bugS, buildQrSvg, bulkSendReminders, cLogin, calcAppPreview, calcDynamicLoanOfferClient, calcNewLoanPreview,
-  calcRepayPreview, cancelReq, checkAdminIpGate, checkCustomerPhone, checkGatewayStatus, clearBootLoginCache, closeDepositClient,
+  calcRepayPreview, cancelReq, cGoogleLogin, checkAdminIpGate, checkCustomerPhone, checkGatewayStatus, clearBootLoginCache, closeDepositClient,
   clearKycSigPad, closeAdminNoticeAdmin, closeFieldRequestAdmin, closeM, compressProofImage, confirmBlockDevice, confirmGatewayOrderAdmin, confirmRequestSignDocs, consumeEmailPortalToken, copyRem, copyTextSafe,
   debounceInput, deleteAnnouncement, deleteCustomField, deleteSavedPNote, disb, dismissOfflineMode, dlP,
   downloadBackup, downloadQrCard, draw, duplicateSavedPNote, editLoanM, editMM,
@@ -13786,9 +13986,9 @@ const _uiExports = {
   kycReuploadPrompt, lng, loadAiAssistantModule, loadSavedPNote, lodge, manageAdminIp, manualBlockSubmit,
   markAdminNotifsSeen, markNotifsRead, markPhoneAppInstalled, markSupportSeen, mem, onVListScroll, openAboutModal, openAgreementM,
   openAmortModal, openApplicationForm, openBlockDeviceM, openChangePassM, openClientCalculatorM, openClientHelpdesk, openClientNotices, openCloseDepositM,
-  openCookieModal, openCustomFieldsManager, openCustomNoticeryForm, openDepositM, openDepositProofM, openFairModal, openFeatureSpotlight,
+  openCookieModal, openCustomFieldsManager, openCustomNoticeryForm, openDepositM, openDepositProofM, openFairModal, openFeatureSpotlight, openFirebaseEmailAuthM,
   openForgotPassModal, openGatewayM, openGuarantorM, openOnSiteQrCollectM, openPNoteForMember, openPassbookM, openPhoneInstallM, openPrivacyModal,
-  openQuickJumpM, openRequiredFieldsPrompt, openRestructureM, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, previewUrgencyImgFile,
+  openQuickJumpM, openRequiredFieldsPrompt, openRestructureM, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, pkGoogleAdminLogin, previewUrgencyImgFile,
   printAgreementDoc, printDepositCertificate, printGatewayReceipt, printMonthlyTable, printNocDoc, printPassbookDoc, printPromissoryNoteById,
   printPromissoryNoteDoc, printReceiptDoc, printTrustCertificate,
   processDpdpRequest, publishAnnouncement, readPNoteFromDom, refreshLocks, refreshLoginCaptcha,
@@ -13802,7 +14002,7 @@ const _uiExports = {
   sendRem, sendTestAdminEmail, setA, setAppStatusAdmin, setCollectorPasskey, setHomePlanCat, setListPage, setMemVillage,
   setPNoteActionPreset, setPayStep, setRemFilter, setRemVillage, setSearchQ, settleDepositPayoutAdmin, shareDueSummary,
   shareR, showR, showDepositClosedPayoutModal, submitAdmin2faCode, submitAdminNoticeAck, submitApplicationForm, submitClientDeposit, submitClientRestructure, submitCreateFieldRequestAdmin, submitCustomerLoginOtp, submitDepositProofClient,
-  submitDirectAdminNoticeAdmin, submitDpdpRequest, submitForgotPass, submitPendingFieldRequest, submitReplacementLinkRequest, submitResetTokenPassword, submitUrgencyLoan, switchCollectorView,
+  submitDirectAdminNoticeAdmin, submitDpdpRequest, submitFirebaseEmailAuth, submitForgotPass, submitPendingFieldRequest, submitReplacementLinkRequest, submitResetTokenPassword, submitUrgencyLoan, switchCollectorView,
   switchGatewayQrMode, switchPNoteTermMode, syncOfflinePaymentQueue, thm, toast, toggleA11y, toggleAdmin2faSetting, toggleAdminDemoPortal, toggleAnnouncement,
   toggleBroadcastField, toggleBroadcastMember, toggleCustomField, toggleCustomerDeviceLock, toggleCustomerOtpSetting,
   toggleEpView, toggleFaq, toggleFcPayoutMode, togglePNoteSelectAndRedraw, toggleShowAllList, triggerPwaInstall, unblockDevice, unblockPhone,

@@ -17,6 +17,7 @@ const { DEMO_PHONE, isDemoPortalOpen, clearDemoSandbox } = require('../lib/demoA
 const { z } = require('../lib/validate');
 const { captureException } = require('../lib/monitor');
 const { startRequestTrace } = require('../lib/otel');
+const { getFirebaseWebConfig, verifyFirebaseIdToken } = require('../lib/firebaseAuth');
 
 function isIpAllowed(db, ip) {
   const settings = (db && db.settings) || {};
@@ -87,6 +88,7 @@ module.exports = async (req, res) => {
         hasDedicatedCollectorKey: Boolean((db.settings && db.settings.collectorPassHash) || COLLECTOR_PASS_HASH),
         admin2faEnabled: Boolean(db.settings && db.settings.admin2faEnabled),
         customerOtpEnabled: !(db.settings && db.settings.customerOtpEnabled === false),
+        firebaseWebConfig: getFirebaseWebConfig() || undefined,
         demoPortalEnabled: revealIps ? isDemoPortalOpen(db) : undefined,
         demoOpenedAt: revealIps ? Number((db.settings && db.settings.demoOpenedAt) || 0) : undefined,
         demoPhone: revealIps ? DEMO_PHONE : undefined,
@@ -278,6 +280,38 @@ module.exports = async (req, res) => {
         appendAuditLog(db, { actor: role === 'f' ? 'collector' : 'admin', ip: callerIp, action: 'staff_login', details: `Verified ${role === 'f' ? 'Collector' : 'Admin'} passkey` });
         await saveDb(db);
         return res.status(200).json({ ok: true, ip: callerIp, allowed, staffToken, role });
+      }
+
+      if (act === 'verify_google_admin') {
+        const rl = await checkRateLimitAsync(`passkey:${callerIp || 'local'}`, 15, 5 * 60 * 1000);
+        if (!rl.allowed) {
+          res.setHeader('Retry-After', String(rl.retryAfterSec));
+          return res.status(429).json({ ok: false, error: `Too many sign-in attempts. Wait ${rl.retryAfterSec}s.` });
+        }
+        if (!allowed) {
+          clearHttpOnlySessionCookie(res, 'gf_staff_sess', req);
+          return res.status(403).json({ ok: false, ipBlocked: true, ip: callerIp, error: 'Admin Google sign-in blocked from unauthorized IP' });
+        }
+        const fbRes = await verifyFirebaseIdToken(body.firebaseIdToken);
+        if (!fbRes.ok || !fbRes.email) {
+          return res.status(403).json({ ok: false, error: fbRes.error || 'Google authentication verification failed' });
+        }
+        if (!fbRes.emailVerified) {
+          return res.status(403).json({ ok: false, error: 'Verified email required for Admin access.' });
+        }
+        const cfgEmail = String((db.settings && db.settings.adminEmail) || '').trim().toLowerCase();
+        const defEmail = String(DEFAULT_ADMIN_EMAIL || '').trim().toLowerCase();
+        const envGoogle = String(process.env.ADMIN_GOOGLE_EMAIL || '').trim().toLowerCase();
+        const allowedEmails = [cfgEmail, defEmail, envGoogle].filter(Boolean);
+        if (!allowedEmails.includes(fbRes.email)) {
+          return res.status(403).json({ ok: false, error: `Google account (${fbRes.email}) is not authorized as Gangaya Finance Admin.` });
+        }
+        const staffToken = signActionToken({ act: 'staff_session', role: 'a', ip: callerIp }, 12 * 3600 * 1000);
+        touchSessionActivity(db, staffToken);
+        setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, 12 * 3600, req);
+        appendAuditLog(db, { actor: 'admin', ip: callerIp, action: 'staff_login_google', details: `Verified Admin Google sign-in (${fbRes.email})` });
+        await saveDb(db);
+        return res.status(200).json({ ok: true, ip: callerIp, allowed, staffToken, role: 'a', googleEmail: fbRes.email });
       }
 
       if (act === 'resend_2fa') {

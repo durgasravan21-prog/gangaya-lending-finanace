@@ -36,6 +36,7 @@ const {
 } = require('../lib/ledgerMath');
 const { captureException } = require('../lib/monitor');
 const portalLinkHandler = require('../lib/portalLinkHandler');
+const { getFirebaseWebConfig, verifyFirebaseIdToken } = require('../lib/firebaseAuth');
 
 function sanitizeImageData(src) {
   return sanitizeImageUpload(src, 2 * 1024 * 1024);
@@ -554,6 +555,7 @@ function sanitizeDbForResponse(db, opts) {
     dpdpRequests: isAdminOnly && Array.isArray(db.dpdpRequests) ? db.dpdpRequests : [],
     lastMonthlyReportKey: db.lastMonthlyReportKey || '',
     lastEveningReportKey: db.lastEveningReportKey || '',
+    firebaseWebConfig: getFirebaseWebConfig() || undefined,
     settings: redactSettings()
   };
 }
@@ -2065,6 +2067,85 @@ module.exports = async (req, res) => {
             te: m.te,
             hasDob: Boolean(m.dob),
             activated: Boolean(m.activated)
+          });
+        }
+
+        if (body.action === 'customer_firebase_login' || body.action === 'customer_google_login') {
+          const rl = await checkRateLimitAsync(`cust_login:${callerIp}`, 25, 5 * 60 * 1000);
+          if (!rl.allowed) {
+            res.setHeader('Retry-After', String(rl.retryAfterSec));
+            return res.status(429).json({ ok: false, error: `Too many login attempts. Please wait ${rl.retryAfterSec}s.` });
+          }
+          const devId = String(body.dev || '').trim();
+          const reqPhone = String(body.phone || '').trim();
+          const db = await loadDb();
+          if (devId && db.blocked && db.blocked[devId]) {
+            return res.status(403).json({ ok: false, blocked: true, error: 'Device permanently blocked by Administrator' });
+          }
+          const fbRes = await verifyFirebaseIdToken(body.firebaseIdToken);
+          if (!fbRes.ok || !fbRes.email) {
+            return res.status(403).json({ ok: false, error: fbRes.error || 'Firebase sign-in verification failed' });
+          }
+          if (!fbRes.emailVerified) {
+            return res.status(403).json({
+              ok: false,
+              needsEmailVerification: true,
+              error: `Please verify your email (${fbRes.email}) before signing in.`
+            });
+          }
+          const activeMatches = (db.members || []).filter((x) => (
+            x && !x.arch && String(x.email || '').trim().toLowerCase() === fbRes.email
+          ));
+          let m = null;
+          if (reqPhone) {
+            m = activeMatches.find((x) => x.phone === reqPhone) || null;
+          } else if (activeMatches.length === 1) {
+            m = activeMatches[0];
+          } else if (activeMatches.length > 1) {
+            return res.status(400).json({
+              ok: false,
+              multipleAccounts: true,
+              error: 'Multiple borrower profiles share this Gmail. Enter your 10-digit mobile number first, then tap Google Sign-In.'
+            });
+          }
+          if (!m) {
+            return res.status(403).json({
+              ok: false,
+              error: `No active Gangaya Finance borrower profile matches ${fbRes.email}. Submit an Application or ask Admin to link this email.`
+            });
+          }
+          if (m.blocked || (db.blockedPhones && db.blockedPhones[m.phone])) {
+            return res.status(403).json({ ok: false, blocked: true, error: 'Account blocked by Administrator' });
+          }
+          if (m.deviceLock && Array.isArray(m.trustedDevices) && m.trustedDevices.length > 0 && devId && !m.trustedDevices.includes(devId)) {
+            return res.status(403).json({ ok: false, deviceLocked: true, error: 'Account locked to your trusted phone. Ask Admin / Collector to unlock new device.' });
+          }
+          m.secVer = m.secVer || 1;
+          if (!m.emailVerified) m.emailVerified = true;
+          if (!m.activated) m.activated = true;
+          const provLabel = (fbRes.providers && fbRes.providers.includes('google.com')) ? 'Google Sign-In' : 'Firebase Email Auth';
+          appendAuditLog(db, {
+            actor: m.name || m.id,
+            ip: callerIp,
+            action: 'customer_login_firebase',
+            targetId: m.id,
+            details: `Borrower authenticated via ${provLabel} (${fbRes.email})`
+          });
+          const custToken = issueCustomerToken(m, db);
+          await saveDb(db);
+          setHttpOnlySessionCookie(res, 'gf_cust_sess', custToken, 30 * 86400, req);
+          return res.status(200).json({
+            ok: true,
+            custToken,
+            secVer: m.secVer,
+            mid: m.id,
+            phone: m.phone,
+            name: m.name,
+            te: m.te,
+            vid: m.vid || '',
+            hasDob: Boolean(m.dob),
+            activated: Boolean(m.activated),
+            email: fbRes.email
           });
         }
 

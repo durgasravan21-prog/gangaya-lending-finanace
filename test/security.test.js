@@ -1370,6 +1370,84 @@ async function run() {
     assert.strictEqual(evRep.summary.collectorSummary.eventsCount, 4);
   }
 
+  console.log('Y. Testing Firebase Google Sign-In & Email/Password Auth...');
+  {
+    const storeMod = require('../lib/store');
+    const prevKey = process.env.FIREBASE_WEB_API_KEY;
+    const prevProj = process.env.FIREBASE_PROJECT_ID;
+    const prevMock = global.__gfMockFirebaseIdLookup;
+    try {
+      process.env.FIREBASE_WEB_API_KEY = 'AIzaSyTestFirebaseKey999';
+      process.env.FIREBASE_PROJECT_ID = 'gangaya-finance-lending';
+
+      const dbi = await storeMod.loadDb();
+      dbi.settings = dbi.settings || {};
+      dbi.settings.allowedAdminIps = ['127.0.0.1'];
+      dbi.settings.adminIpLock = true;
+      dbi.settings.adminEmail = 'gf.admin.test@example.com';
+      dbi.members = dbi.members || [];
+      if (!dbi.members.some((m) => m && m.id === 'm_fb_test_1')) {
+        dbi.members.push({ id: 'm_fb_test_1', name: 'Google Borrower', phone: '9888877776', email: 'borrower.google@example.com', vid: 'v1', arch: false });
+      }
+      await storeMod.saveDb(dbi);
+
+      // GET /api/admin-gate exposes public firebaseWebConfig
+      const gateGet = createMockRes();
+      await adminGate({ method: 'GET', headers: { 'x-forwarded-for': '127.0.0.1' } }, gateGet);
+      assert.strictEqual(gateGet.statusCode, 200);
+      assert.strictEqual(gateGet.body.firebaseWebConfig && gateGet.body.firebaseWebConfig.projectId, 'gangaya-finance-lending');
+
+      // 1) Customer unverified Email/Password login rejected 403
+      global.__gfMockFirebaseIdLookup = async () => ({ ok: true, uid: 'u1', email: 'borrower.google@example.com', emailVerified: false, providers: ['password'] });
+      const unverifiedRes = createMockRes();
+      await dbHandler({ method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1' }, body: { action: 'customer_firebase_login', firebaseIdToken: 'mock_tok_12345678901234567890' } }, unverifiedRes);
+      assert.strictEqual(unverifiedRes.statusCode, 403, 'Unverified email must be blocked from customer_firebase_login');
+
+      // 2) Unknown Google user rejected 403
+      global.__gfMockFirebaseIdLookup = async () => ({ ok: true, uid: 'u2', email: 'stranger@example.com', emailVerified: true, providers: ['google.com'] });
+      const strangerRes = createMockRes();
+      await dbHandler({ method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1' }, body: { action: 'customer_firebase_login', firebaseIdToken: 'mock_tok_stranger_1234567890' } }, strangerRes);
+      assert.strictEqual(strangerRes.statusCode, 403, 'Unknown Gmail must not bypass borrower allowlist');
+
+      // 3) Matching borrower Gmail signs in cleanly 200
+      global.__gfMockFirebaseIdLookup = async () => ({ ok: true, uid: 'u3', email: 'borrower.google@example.com', emailVerified: true, providers: ['google.com'] });
+      const custOk = createMockRes();
+      await dbHandler({ method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1' }, body: { action: 'customer_firebase_login', firebaseIdToken: 'mock_tok_cust_ok_1234567890', dev: 'dev_test_fb' } }, custOk);
+      assert.strictEqual(custOk.statusCode, 200);
+      assert.strictEqual(custOk.body.ok, true);
+      assert.strictEqual(custOk.body.mid, 'm_fb_test_1');
+      assert.ok(custOk.body.custToken);
+
+      // 4) Admin Google Sign-In blocks unauthorized IP
+      global.__gfMockFirebaseIdLookup = async () => ({ ok: true, uid: 'u_adm', email: 'gf.admin.test@example.com', emailVerified: true, providers: ['google.com'] });
+      const badIpAdm = createMockRes();
+      await adminGate({ method: 'POST', headers: { 'x-forwarded-for': '8.8.4.4' }, body: { action: 'verify_google_admin', firebaseIdToken: 'mock_tok_adm_1234567890' } }, badIpAdm);
+      assert.strictEqual(badIpAdm.statusCode, 403);
+      assert.strictEqual(badIpAdm.body.ipBlocked, true);
+
+      // 5) Admin Google Sign-In blocks unauthorized Google email even from allowed IP
+      global.__gfMockFirebaseIdLookup = async () => ({ ok: true, uid: 'u_bad_adm', email: 'notadmin@example.com', emailVerified: true, providers: ['google.com'] });
+      const badEmailAdm = createMockRes();
+      await adminGate({ method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1' }, body: { action: 'verify_google_admin', firebaseIdToken: 'mock_tok_adm_bad_1234567890' } }, badEmailAdm);
+      assert.strictEqual(badEmailAdm.statusCode, 403);
+
+      // 6) Valid Admin Gmail from allowed IP succeeds
+      global.__gfMockFirebaseIdLookup = async () => ({ ok: true, uid: 'u_adm', email: 'gf.admin.test@example.com', emailVerified: true, providers: ['google.com'] });
+      const goodAdm = createMockRes();
+      await adminGate({ method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1' }, body: { action: 'verify_google_admin', firebaseIdToken: 'mock_tok_adm_ok_1234567890' } }, goodAdm);
+      assert.strictEqual(goodAdm.statusCode, 200);
+      assert.strictEqual(goodAdm.body.ok, true);
+      assert.strictEqual(goodAdm.body.role, 'a');
+      assert.ok(goodAdm.body.staffToken);
+    } finally {
+      if (prevKey === undefined) delete process.env.FIREBASE_WEB_API_KEY;
+      else process.env.FIREBASE_WEB_API_KEY = prevKey;
+      if (prevProj === undefined) delete process.env.FIREBASE_PROJECT_ID;
+      else process.env.FIREBASE_PROJECT_ID = prevProj;
+      global.__gfMockFirebaseIdLookup = prevMock;
+    }
+  }
+
   console.log('[PASS] Admin receipt isolation, FD/RD workflow, ?verifyCert=, restructure, app status, Redis KV fallback & late-fee config verified.');
   console.log('ALL SECURITY & API CONTRACT TESTS PASSED! ✓');
 }
