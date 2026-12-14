@@ -724,6 +724,7 @@ function syncGateFromServerResponse(data) {
   }
   if (data.firebaseWebConfig && typeof window !== 'undefined') {
     window.__fbWebConfig = data.firebaseWebConfig;
+    if (!_isTestMode && typeof prefetchFirebaseAuthSdk === 'function') prefetchFirebaseAuthSdk();
   }
 }
 function isServerGateChecked() { return _isTestMode ? Boolean(window.adminIpGate && window.adminIpGate.checked) : _serverGate.checked; }
@@ -1179,6 +1180,7 @@ async function loadServerDB(manual){
     window.__initialBootDone = true;
     if (data && data.firebaseWebConfig && typeof window !== 'undefined') {
       window.__fbWebConfig = data.firebaseWebConfig;
+      if (!_isTestMode && typeof prefetchFirebaseAuthSdk === 'function') prefetchFirebaseAuthSdk();
     }
 
     const prevAlertSnap = {
@@ -4679,6 +4681,9 @@ function loadExternalScriptOnce(src) {
 }
 
 async function ensureFirebaseAuthClient() {
+  if (typeof window !== 'undefined' && window.firebase && window.firebase.auth && window.firebase.apps && window.firebase.apps.length) {
+    return window.firebase.auth();
+  }
   let cfg = (typeof window !== 'undefined' && window.__fbWebConfig) ? window.__fbWebConfig : null;
   if ((!cfg || !cfg.apiKey) && typeof safeFetch === 'function') {
     try {
@@ -4700,6 +4705,37 @@ async function ensureFirebaseAuthClient() {
     window.firebase.initializeApp(cfg);
   }
   return window.firebase.auth();
+}
+
+let _fbPrefetchStarted = false;
+function prefetchFirebaseAuthSdk() {
+  if (_isTestMode || typeof window === 'undefined' || typeof document === 'undefined' || _fbPrefetchStarted) return;
+  if (typeof U !== 'undefined' && (U.role === 'a' || U.role === 'f' || U.role === 'c')) return;
+  const cfg = window.__fbWebConfig;
+  if (!cfg || !cfg.apiKey) return;
+  _fbPrefetchStarted = true;
+  ensureFirebaseAuthClient().then((auth) => completeFirebaseRedirectIfPending(auth)).catch(() => { _fbPrefetchStarted = false; });
+}
+
+async function completeFirebaseRedirectIfPending(auth) {
+  let pendingRole = '';
+  try { pendingRole = sessionStorage.getItem('gf_fb_redirect_role') || ''; } catch (e) {}
+  if (!pendingRole || !auth || typeof auth.getRedirectResult !== 'function') return;
+  try { sessionStorage.removeItem('gf_fb_redirect_role'); } catch (e) {}
+  try {
+    const res = await auth.getRedirectResult();
+    if (!res || !res.user) return;
+    const idToken = await res.user.getIdToken();
+    if (pendingRole === 'a') {
+      await completeFirebaseAdminSignIn(idToken);
+    } else {
+      let typedPhone = '';
+      try { typedPhone = sessionStorage.getItem('gf_fb_redirect_phone') || ''; sessionStorage.removeItem('gf_fb_redirect_phone'); } catch (e) {}
+      await completeFirebaseCustomerSignIn(idToken, typedPhone);
+    }
+  } catch (e) {
+    toast((e && e.message) || tr('Google redirect sign-in failed', 'Google లాగిన్ విఫలమైంది'));
+  }
 }
 
 async function completeFirebaseCustomerSignIn(idToken, typedPhone) {
@@ -4734,16 +4770,26 @@ async function completeFirebaseCustomerSignIn(idToken, typedPhone) {
 async function cGoogleLogin() {
   if (!$('#pc')?.checked) return $('#e') && ($('#e').textContent = tr('Please agree to the Privacy Policy to continue', 'కొనసాగడానికి గోప్యతా విధానానికి అంగీకరించండి'));
   const typedPhone = ($('#ph')?.value || '').trim();
+  const cleanPhone = /^\d{10}$/.test(typedPhone) ? typedPhone : '';
   return withBtnBusy('#c_google_btn', tr('Opening Google...', 'Google తెరుస్తోంది...'), async () => {
+    let auth = null;
+    let provider = null;
     try {
       if ($('#e')) $('#e').textContent = '';
-      const auth = await ensureFirebaseAuthClient();
-      const provider = new window.firebase.auth.GoogleAuthProvider();
+      auth = await ensureFirebaseAuthClient();
+      provider = new window.firebase.auth.GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
       const cred = await auth.signInWithPopup(provider);
       const idToken = await cred.user.getIdToken();
-      await completeFirebaseCustomerSignIn(idToken, /^\d{10}$/.test(typedPhone) ? typedPhone : '');
+      await completeFirebaseCustomerSignIn(idToken, cleanPhone);
     } catch (e) {
+      if (e && (e.code === 'auth/popup-blocked' || e.code === 'auth/operation-not-supported-in-this-environment') && auth && provider) {
+        try {
+          sessionStorage.setItem('gf_fb_redirect_role', 'c');
+          if (cleanPhone) sessionStorage.setItem('gf_fb_redirect_phone', cleanPhone);
+        } catch (ex) {}
+        return auth.signInWithRedirect(provider);
+      }
       const msg = (e && e.code === 'auth/unauthorized-domain')
         ? tr('Domain not yet authorized in Firebase Console -> Authentication -> Settings -> Authorized domains.', 'Firebase Console లో ఈ డొమైన్ Authorized domains లో చేర్చబడలేదు.')
         : ((e && e.message) || tr('Google sign-in failed', 'Google లాగిన్ విఫలమైంది'));
@@ -4998,42 +5044,53 @@ async function pkGo(r){
   });
 }
 
+async function completeFirebaseAdminSignIn(idToken) {
+  const res = await safeFetch('/api/admin-gate', {
+    method: 'POST',
+    credentials: 'same-origin',
+    _actionKey: 'verify_google_admin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'verify_google_admin', firebaseIdToken: idToken })
+  });
+  const gateData = await safeJson(res);
+  if (!res || !res.ok || !gateData || !gateData.ok || gateData.ipBlocked) {
+    if (gateData && gateData.ipBlocked) {
+      syncGateFromServerResponse({ allowed: false, authenticatedRole: null, ip: gateData.ip || '' });
+      toast(gateData.error || tr('Admin IP verification failed', 'అడ్మిన్ IP తనిఖీ విఫలమైంది'));
+      draw();
+      return false;
+    }
+    const msg = (gateData && gateData.error) || tr('Google account not authorized for Admin', 'ఈ Google ఖాతాకు అడ్మిన్ అనుమతి లేదు');
+    if ($('#e')) $('#e').textContent = msg;
+    else toast(msg);
+    return false;
+  }
+  _loginCaptcha = null;
+  finishStaffLogin(gateData, 'a');
+  return true;
+}
+
 async function pkGoogleAdminLogin() {
   return withBtnBusy('#pk_google_btn', tr('Opening Google...', 'Google తెరుస్తోంది...'), async () => {
+    let auth = null;
+    let provider = null;
     try {
       if ($('#e')) $('#e').textContent = '';
       if (typeof checkAdminIpGate === 'function' && !isServerGateChecked()) {
         await checkAdminIpGate(true);
         if (!isServerIpAllowed()) { draw(); return; }
       }
-      const auth = await ensureFirebaseAuthClient();
-      const provider = new window.firebase.auth.GoogleAuthProvider();
+      auth = await ensureFirebaseAuthClient();
+      provider = new window.firebase.auth.GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
       const cred = await auth.signInWithPopup(provider);
       const idToken = await cred.user.getIdToken();
-      const res = await safeFetch('/api/admin-gate', {
-        method: 'POST',
-        credentials: 'same-origin',
-        _actionKey: 'verify_google_admin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'verify_google_admin', firebaseIdToken: idToken })
-      });
-      const gateData = await safeJson(res);
-      if (!res || !res.ok || !gateData || !gateData.ok || gateData.ipBlocked) {
-        if (gateData && gateData.ipBlocked) {
-          syncGateFromServerResponse({ allowed: false, authenticatedRole: null, ip: gateData.ip || '' });
-          toast(gateData.error || tr('Admin IP verification failed', 'అడ్మిన్ IP తనిఖీ విఫలమైంది'));
-          draw();
-          return;
-        }
-        const msg = (gateData && gateData.error) || tr('Google account not authorized for Admin', 'ఈ Google ఖాతాకు అడ్మిన్ అనుమతి లేదు');
-        if ($('#e')) $('#e').textContent = msg;
-        else toast(msg);
-        return;
-      }
-      _loginCaptcha = null;
-      finishStaffLogin(gateData, 'a');
+      await completeFirebaseAdminSignIn(idToken);
     } catch (e) {
+      if (e && (e.code === 'auth/popup-blocked' || e.code === 'auth/operation-not-supported-in-this-environment') && auth && provider) {
+        try { sessionStorage.setItem('gf_fb_redirect_role', 'a'); } catch (ex) {}
+        return auth.signInWithRedirect(provider);
+      }
       const msg = (e && e.code === 'auth/unauthorized-domain')
         ? tr('Add this Vercel domain under Firebase Console -> Authentication -> Settings -> Authorized domains.', 'Firebase Console -> Authorized domains లో ఈ డొమైన్ జోడించండి.')
         : ((e && e.message) || tr('Admin Google sign-in failed', 'Google అడ్మిన్ లాగిన్ విఫలమైంది'));
