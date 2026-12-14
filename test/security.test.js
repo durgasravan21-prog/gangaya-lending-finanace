@@ -1298,6 +1298,10 @@ async function run() {
 
     const prevLocalTestFlag = process.env.GF_LOCAL_TEST;
     delete process.env.GF_LOCAL_TEST;
+    delete process.env.DB_BACKEND;
+    assert.strictEqual(storeMod.getDbBackendMode('2026-12-14'), 'firebase', 'Auto schedule before 2027-01-15 must route 100% to Firebase');
+    assert.strictEqual(storeMod.getDbBackendMode('2027-01-14'), 'firebase', 'Auto schedule on 2027-01-14 must still use Firebase only');
+    assert.strictEqual(storeMod.getDbBackendMode('2027-01-15'), 'both', 'Auto schedule from 2027-01-15 onwards must switch to Dual-Backend (both)');
     process.env.DB_BACKEND = 'firebase';
     assert.strictEqual(storeMod.getDbBackendMode(), 'firebase');
     process.env.DB_BACKEND = 'both';
