@@ -1688,6 +1688,26 @@ async function run() {
 
     const missRes = await checkDoc('passbook:nonexistent_member_xyz');
     assert.strictEqual(missRes.statusCode, 404);
+
+    // v60: Verify Admin /api/db receives gatewayOrders & unread GangayaPay proof item when customer notifies Admin
+    dbi.gatewayOrders = Array.isArray(dbi.gatewayOrders) ? dbi.gatewayOrders : [];
+    dbi.gatewayOrders.push({
+      orderId: 'GPAY-SEC-V60',
+      mid: targetM.id,
+      amt: 1000,
+      status: 'AWAITING_ADMIN_BANK_CONFIRM',
+      gatewayApp: 'PhonePe',
+      adminConfirmRequestedAt: Date.now()
+    });
+    await storeMod.saveDb(dbi);
+    const admTokenV60 = signActionToken({ act: 'staff_session', role: 'a', app: 1 }, 3600 * 1000);
+    const admDbResV60 = createMockRes();
+    await dbHandler({ method: 'GET', headers: { 'x-staff-token': admTokenV60 }, query: { lite: '1' } }, admDbResV60);
+    assert.strictEqual(admDbResV60.statusCode, 200);
+    assert.ok(Array.isArray(admDbResV60.body.gatewayOrders) && admDbResV60.body.gatewayOrders.some((o) => o && o.orderId === 'GPAY-SEC-V60'), 'Admin /api/db must receive pending AWAITING_ADMIN_BANK_CONFIRM gatewayOrders');
+    const pubDbResV60 = createMockRes();
+    await dbHandler({ method: 'GET', headers: {}, query: { lite: '1', pub: '1' } }, pubDbResV60);
+    assert.strictEqual(Boolean(pubDbResV60.body.gatewayOrders && pubDbResV60.body.gatewayOrders.length), false, 'Public /api/db must NEVER expose gatewayOrders');
   }
 
   console.log('[PASS] Admin receipt isolation, FD/RD workflow, ?verifyCert=, restructure, app status, Redis KV fallback & late-fee config verified.');

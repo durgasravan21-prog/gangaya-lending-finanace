@@ -287,7 +287,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v59',
+      appVer: 'v60',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -331,7 +331,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v59', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v60', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -372,7 +372,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v59',
+      appVer: 'v60',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -513,7 +513,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v59',
+    appVer: 'v60',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -559,6 +559,7 @@ function sanitizeDbForResponse(db, opts) {
       return c;
     }),
     restructureReqs: Array.isArray(db.restructureReqs) ? db.restructureReqs : [],
+    gatewayOrders: isAdminOnly && Array.isArray(db.gatewayOrders) ? db.gatewayOrders.filter((o) => o && o.status === 'AWAITING_ADMIN_BANK_CONFIRM').slice(0, 60) : [],
     guarantorHistory: (db.guarantorHistory && typeof db.guarantorHistory === 'object' && !Array.isArray(db.guarantorHistory)) ? db.guarantorHistory : {},
     pnotes: Array.isArray(db.pnotes) ? db.pnotes : [],
     announcements: Array.isArray(db.announcements) ? db.announcements : [],
@@ -1202,7 +1203,8 @@ module.exports = async (req, res) => {
       if (docType === 'pay') {
         const cleanRef = refRaw.trim();
         const rcpt = (db.rcpts || []).find((r) => r && (String(r.id || '').toUpperCase() === cleanRef.toUpperCase() || String(r.orderId || '').toUpperCase() === cleanRef.toUpperCase()));
-        const ord = (db.pgwOrders || []).find((o) => o && (String(o.orderId || '').toUpperCase() === cleanRef.toUpperCase() || String(o.submissionReceiptNo || '').toUpperCase() === cleanRef.toUpperCase()));
+        const gwList = [...(Array.isArray(db.gatewayOrders) ? db.gatewayOrders : []), ...(Array.isArray(db.pgwOrders) ? db.pgwOrders : [])];
+        const ord = gwList.find((o) => o && (String(o.orderId || '').toUpperCase() === cleanRef.toUpperCase() || String(o.submissionReceiptNo || '').toUpperCase() === cleanRef.toUpperCase() || String(o.receiptId || '').toUpperCase() === cleanRef.toUpperCase()));
         if (!rcpt && !ord) return res.status(404).json({ ok: false, error: 'Gateway payment receipt not found' });
         const mid = (rcpt && rcpt.mid) || (ord && ord.mid);
         const m = mid ? (db.members || []).find((x) => x && x.id === mid) : null;

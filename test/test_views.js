@@ -972,5 +972,31 @@ assert.ok(v59Prints[4].written.includes('#vd-report-'), 'Monthly Report PDF must
 assert.ok(v59Prints[5].written.includes('BORROWER KYC') && v59Prints[5].written.includes('XXXX-XXXX-4327') && v59Prints[5].written.includes('#vd-agr-'), 'PnStudio Firm Loan Agreement PDF must include Borrower KYC details & Live QR scanner');
 assert.ok(context.__pbVerifyHtmlOut.includes('Official Passbook &amp; Statement Verification') || context.__pbVerifyHtmlOut.includes('Official Passbook'), 'verifyDocView must render Passbook live verifier view cleanly');
 
+// v60: Verify GangayaPay Admin in-app notification banner & Notifications tab buttons
+vm.runInContext(`
+  const gwM = S.members[0];
+  U = { role: 'a', owner: true, phone: '9000000000' };
+  S.proofs = (S.proofs || []).concat([{
+    id: 'pf_gw_v60',
+    mid: gwM.id,
+    amt: 2949,
+    utr: '',
+    noUtrMode: true,
+    admSeen: false,
+    d: '2026-12-15',
+    status: 'pending',
+    ts: Date.now() + 90000,
+    gateway: 'gangaya_direct_confirm',
+    gatewayApp: 'PhonePe',
+    gatewayOrderId: 'GPAY-V60TEST1'
+  }]);
+  tab = 'fa';
+  __v60StaffFa = staff();
+  tab = 'nf';
+  __v60StaffNf = staff();
+`, context);
+assert.ok(context.__v60StaffFa.includes('GANGAYAPAY BANK CONFIRMATION ALERT') && context.__v60StaffFa.includes('GPAY-V60TEST1') && context.__v60StaffFa.includes('confirmGatewayOrderAdmin'), 'Admin Dashboard must render prominent GangayaPay Bank Confirmation Alert banner with 1-click confirm');
+assert.ok(context.__v60StaffNf.includes('GangayaPay Alert') && context.__v60StaffNf.includes('GPAY-V60TEST1') && context.__v60StaffNf.includes('confirmGatewayOrderAdmin'), 'Admin Notifications Center (#nf) must include GangayaPay alerts with inline Confirm Received button');
+
 console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

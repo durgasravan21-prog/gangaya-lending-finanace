@@ -139,7 +139,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v59';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v60';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1417,6 +1417,7 @@ async function loadServerDB(manual){
           return (old && !p.img && old.img) ? Object.assign({}, p, { img: old.img }) : p;
         });
         S.restructureReqs = mergeUnique(S.restructureReqs || [], (data.restructureReqs || []).filter(x => !isDemoLeakItem(x)));
+        if (Array.isArray(data.gatewayOrders)) S.gatewayOrders = data.gatewayOrders.filter(x => x && !isDemoLeakItem(x));
         if (data.kycHistory && typeof data.kycHistory === 'object') {
           S.kycHistory = Object.assign({}, S.kycHistory || {}, data.kycHistory);
         }
@@ -1461,7 +1462,7 @@ async function loadServerDB(manual){
       }
     }
     window.__firstSyncDone = true;
-    if (wasBootedBefore && typeof triggerDeviceNotification === 'function' && typeof U !== 'undefined') {
+    if (wasBootedBefore && typeof U !== 'undefined') {
       if (U.role === 'a' || U.role === 'f') {
         const nr = (S.reqs || []).filter(r => r.status === 'pending' || r.status === 'waiting').length - prevAlertSnap.reqs;
         const np = (S.proofs || []).filter(p => p.status === 'pending').length - prevAlertSnap.proofs;
@@ -1471,15 +1472,17 @@ async function loadServerDB(manual){
         const nb = (S.bugs || []).filter(b => b.status === 'open').length - prevAlertSnap.bugs;
         const notes = [];
         if (nr > 0) notes.push(`${nr} new loan request(s)`);
-        if (np > 0) notes.push(`${np} new UPI proof(s)`);
+        if (np > 0) notes.push(`${np} new GangayaPay / UPI confirmation(s)`);
         if (ndp > 0) notes.push(`${ndp} new FD/RD receipt(s)`);
         if (nk > 0) notes.push(`${nk} KYC/Xerox upload(s)`);
         if (npn > 0) notes.push(`${npn} Promissory Note(s) for review`);
         if (nb > 0) notes.push(`${nb} issue report(s)`);
         if (notes.length) {
-          triggerDeviceNotification('Gangaya Finance · New Alert', notes.join(', '), 'https://gangaya-money-lending.vercel.app/admin#ac');
+          if (typeof chime === 'function') chime();
+          if (typeof toast === 'function') toast(tr('New Admin Alert: ', 'కొత్త అడ్మిన్ అలర్ట్: ') + notes.join(', '));
+          if (typeof triggerDeviceNotification === 'function') triggerDeviceNotification('Gangaya Finance · New Alert', notes.join(', '), 'https://gangaya-money-lending.vercel.app/admin#ac');
         }
-      } else if (U.role === 'c') {
+      } else if (U.role === 'c' && typeof triggerDeviceNotification === 'function') {
         const curMem = (S.members || []).find(x => x.phone === U.phone);
         const curUnread = (S.notifs || []).filter(n => curMem && n.mid === curMem.id && !n.read);
         if (curUnread.length > prevAlertSnap.unreadClient && curUnread.length > 0) {
@@ -2326,6 +2329,54 @@ function getAdminNotifsSeenTs() {
 function getAdminNotificationsFeed() {
   const seenTs = getAdminNotifsSeenTs();
   const items = [];
+  const proofOrders = new Set();
+  (S.proofs || []).forEach(p => {
+    if (!p) return;
+    const m = mem(p.mid);
+    const ts = Number(p.ts || p.updatedAt || 0);
+    const isGw = Boolean(p.gatewayOrderId || p.noUtrMode || p.gateway === 'gangaya_direct_confirm');
+    if (p.gatewayOrderId) proofOrders.add(p.gatewayOrderId);
+    const stTxt = String(p.status || 'pending').toUpperCase();
+    items.push({
+      id: 'pf_' + (p.id || ts),
+      kind: 'borrower',
+      mid: p.mid || '',
+      proofId: p.id || '',
+      gatewayOrderId: p.gatewayOrderId || '',
+      isPending: p.status === 'pending' || p.status === 'waiting',
+      hasProofImg: Boolean(p.img || p.hasImg),
+      who: m ? nm(m) : tr('Borrower', 'రుణగ్రహీత'),
+      phone: m ? (m.phone || '') : '',
+      title: isGw
+        ? `${tr('GangayaPay Payment', 'GangayaPay చెల్లింపు')} · ${inr(p.amt)} (${esc(p.gatewayApp || 'UPI App')}) · Order ${p.gatewayOrderId || p.id} — ${p.status === 'pending' ? tr('Check Bank / SMS & Confirm', 'బ్యాంకు SMS చూసి నిర్ధారించండి') : stTxt}`
+        : `${tr('UPI Proof', 'UPI రుజువు')} · ${inr(p.amt)} · UTR ${p.utr || '-'} (${stTxt})`,
+      tag: isGw ? tr('GangayaPay Alert', 'GangayaPay అలర్ట్') : tr('UPI Proof', 'UPI రుజువు'),
+      ts,
+      unread: !p.admSeen && (p.status === 'pending' || p.status === 'waiting') && ts > seenTs,
+      goTab: 'ac'
+    });
+  });
+  (S.gatewayOrders || []).forEach(o => {
+    if (!o || o.status !== 'AWAITING_ADMIN_BANK_CONFIRM' || proofOrders.has(o.orderId)) return;
+    const m = mem(o.mid);
+    const ts = Number(o.adminConfirmRequestedAt || o.ts || 0);
+    items.push({
+      id: 'gwo_' + (o.orderId || ts),
+      kind: 'borrower',
+      mid: o.mid || '',
+      proofId: '',
+      gatewayOrderId: o.orderId || '',
+      isPending: true,
+      hasProofImg: false,
+      who: m ? nm(m) : tr('Borrower', 'రుణగ్రహీత'),
+      phone: m ? (m.phone || '') : '',
+      title: `${tr('GangayaPay Payment', 'GangayaPay చెల్లింపు')} · ${inr(o.amt)} (${esc(o.gatewayApp || 'UPI App')}) · Order ${o.orderId} — ${tr('Check Bank / SMS & Confirm', 'బ్యాంకు SMS చూసి నిర్ధారించండి')}`,
+      tag: tr('GangayaPay Alert', 'GangayaPay అలర్ట్'),
+      ts,
+      unread: ts > seenTs,
+      goTab: 'ac'
+    });
+  });
   (S.depositProofs || []).forEach(dp => {
     if (!dp) return;
     const m = mem(dp.mid);
@@ -2421,6 +2472,7 @@ function markAdminNotifsSeen(forceRedraw) {
   if (nextTs > prevTs) {
     S.settings.adminNotifLastSeenTs = nextTs;
     (S.depositProofs || []).forEach(dp => { if (dp) dp.admSeen = true; });
+    (S.proofs || []).forEach(p => { if (p) p.admSeen = true; });
     (S.notifs || []).forEach(n => { if (n) n.admSeen = true; });
     if (typeof window !== 'undefined' && !_isTestMode) save();
   }
@@ -3229,7 +3281,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v59')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v60')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -6186,6 +6238,54 @@ function getPendingIpRequests() {
   return src.filter(r => r && r.status === 'pending' && r.ip);
 }
 
+function getPendingGatewayConfirmsList() {
+  const fromProofs = (S.proofs || []).filter(p => p && (p.status === 'pending' || p.status === 'waiting') && (p.gatewayOrderId || p.noUtrMode || p.gateway === 'gangaya_direct_confirm'));
+  const seenOrders = new Set(fromProofs.map(p => p.gatewayOrderId).filter(Boolean));
+  const extraOrders = (S.gatewayOrders || []).filter(o => o && o.status === 'AWAITING_ADMIN_BANK_CONFIRM' && !seenOrders.has(o.orderId)).map(o => ({
+    id: '',
+    mid: o.mid,
+    amt: Number(o.amt || 0),
+    gatewayApp: o.gatewayApp || 'UPI App',
+    gatewayOrderId: o.orderId,
+    noUtrMode: true,
+    ts: Number(o.adminConfirmRequestedAt || 0)
+  }));
+  return fromProofs.concat(extraOrders);
+}
+
+function renderPendingGatewayConfirmBanner() {
+  if (typeof U === 'undefined' || U.role !== 'a') return '';
+  const list = getPendingGatewayConfirmsList();
+  if (!list.length) return '';
+  return `<div class="card" style="border:2px solid #E50914;border-left:5px solid #E50914;background:rgba(229,9,20,0.09);padding:14px 16px">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+      <div>
+        <span class="chip bad-t">${list.length} ${tr('GANGAYAPAY BANK CONFIRMATION ALERT','GANGAYAPAY బ్యాంకు నిర్ధారణ అలర్ట్')}</span>
+        <h3 style="margin:6px 0 0;font-size:16px">${tr('Borrower Paid via GangayaPay UPI · Check Bank / SMS & Confirm','రుణగ్రహీత GangayaPay ద్వారా చెల్లించారు · బ్యాంకు SMS చూసి నిర్ధారించండి')}</h3>
+      </div>
+      <button type="button" class="ghost" style="padding:5px 10px;font-size:12px" onclick="retryCloudSync(true)">↻ ${tr('Refresh','రీఫ్రెష్')}</button>
+    </div>
+    ${list.map(p => {
+      const m = mem(p.mid);
+      const oid = p.gatewayOrderId || '';
+      return `<div class="item" style="background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin-top:6px;flex-wrap:wrap;gap:10px">
+        <div>
+          <b>${esc(nm(m))}</b> ${m && m.phone ? `<span class="mute">· ${esc(m.phone)}</span>` : ''} · <b style="color:var(--ok);font-size:16px">${inr(p.amt)}</b>
+          <span class="chip warn" style="font-size:10px;margin-left:4px">${esc(p.gatewayApp || 'UPI')}</span>
+          <div class="mute" style="font-size:11.5px;margin-top:2px">Order: <code>${esc(oid || p.id)}</code>${p.ts ? ' · ' + new Date(p.ts).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST' : ''}</div>
+        </div>
+        <div class="row" style="gap:6px">
+          ${oid
+            ? `<button type="button" class="gold" onclick="confirmGatewayOrderAdmin('${esc(oid)}','${esc(p.id || '')}')">${tr('Confirm Received in Bank ✓','బ్యాంకులో జమ అయినట్లు నిర్ధారించు ✓')}</button>
+               <button type="button" class="bad" onclick="rejectGatewayOrderAdmin('${esc(oid)}','${esc(p.id || '')}')">${tr('Not Received','రాలేదు')}</button>`
+            : `<button type="button" class="gold" onclick="appP('${esc(p.id)}')">${tr('Verify & Credit ✓','ఆమోదించు ✓')}</button>
+               <button type="button" class="bad" onclick="rejPM('${esc(p.id)}')">${tr('Reject','తిరస్కరించు')}</button>`}
+        </div>
+      </div>`;
+    }).join('')}
+  </div>`;
+}
+
 function renderPendingIpRequestsBanner() {
   if (typeof U === 'undefined' || U.role !== 'a') return '';
   const reqs = getPendingIpRequests();
@@ -6427,6 +6527,7 @@ function staff(){
           <div class="mute" style="font-size:12.5px">${VER} · <a class="lk" href="javascript:void(0)" onclick="hardRefreshApp()">${tr('Refresh','రీఫ్రెష్')}</a></div>
         </div>
         ${lockBanner}
+        ${adm ? renderPendingGatewayConfirmBanner() : ''}
         ${adm ? renderPendingIpRequestsBanner() : ''}
         ${adm && tab === 'fa' ? renderAdminDemoControlCard() : ''}
         ${adm && tab === 'fa' ? `<div class="card" style="padding:12px 16px;border-left:4px solid var(--ok);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:0"><div><span class="chip ok" style="margin-right:6px">${tr('BANKING & SAVINGS DESK','బ్యాంకింగ్ & పొదుపు డెస్క్')}</span><b>${tr('FD/RD Desk & Restructures','FD/RD పొదుపు & రీస్ట్రక్చర్')}</b><span class="mute" style="font-size:12.5px;margin-left:8px">${(S.deposits||[]).length} ${tr('FD/RD accounts','FD/RD ఖాతాలు')} · ${(S.depositProofs||[]).filter(x=>x&&x.status==='pending').length} ${tr('pending deposit proof(s)','పెండింగ్ రుజువులు')} · ${(S.restructureReqs||[]).filter(x=>x&&x.status==='pending').length} ${tr('restructure request(s)','పొడిగింపు అభ్యర్థనలు')}</span></div><div class="row" style="gap:6px"><button class="gold" style="padding:6px 12px;font-size:12px" onclick="go('fd')">${tr('FD / RD Receipts →','FD / RD రసీదులు →')}</button><button class="ghost" style="padding:6px 12px;font-size:12px" onclick="go('ac')">${tr('Verify Desk →','ధృవీకరణ డెస్క్ →')}</button><button class="ghost" style="padding:6px 12px;font-size:12px" onclick="go('nl')">${tr('Apps & Restructures →','పొడిగింపులు →')}</button></div></div>` : ''}
@@ -6545,11 +6646,14 @@ function renderAdminActionCenter(wf) {
     cards.push(`<div class="nf-wf-qcard" style="border-top:3px solid var(--brass)">
       <div class="nf-wf-qhead"><span>${tr('UPI Payment Proofs','UPI చెల్లింపు రుజువులు')} (${wf.proofs.length})</span><a class="lk" href="#ac" onclick="event.preventDefault();go('ac')">${tr('Open All','అన్నీ చూడు')} →</a></div>
       ${wf.proofs.slice(0,3).map(p => `<div class="nf-wf-qrow">
-        <div><b>${esc(nm(mem(p.mid)))}</b> · <span style="color:var(--ok);font-weight:700">${inr(p.amt)}</span><div class="mute" style="font-size:11px">UTR: ${esc(p.utr || '-')} · ${esc(p.d || '')}</div></div>
+        <div><b>${esc(nm(mem(p.mid)))}</b> · <span style="color:var(--ok);font-weight:700">${inr(p.amt)}</span> ${p.gatewayOrderId ? `<span class="chip warn" style="font-size:10px">${esc(p.gatewayApp || 'UPI')} · GangayaPay</span>` : ''}<div class="mute" style="font-size:11px">${p.gatewayOrderId ? `Order: ${esc(p.gatewayOrderId)} · ${tr('Check Bank SMS','బ్యాంకు SMS చూడండి')}` : `UTR: ${esc(p.utr || '-')}`} · ${esc(p.d || '')}</div></div>
         <div class="row" style="gap:4px">
-          <button class="ghost" style="padding:4px 8px;font-size:11.5px" onclick="viewP('${p.id}')">${tr('Proof','రుజువు')}</button>
-          <button class="gold" style="padding:4px 8px;font-size:11.5px" onclick="appP('${p.id}')">${tr('Verify ✓','ఆమోదించు ✓')}</button>
-          <button class="ghost" style="padding:4px 8px;font-size:11.5px;color:var(--bad);border-color:var(--bad)" onclick="rejPM('${p.id}')">✕</button>
+          ${(p.img || p.hasImg) ? `<button class="ghost" style="padding:4px 8px;font-size:11.5px" onclick="viewP('${p.id}')">${tr('Proof','రుజువు')}</button>` : ''}
+          ${p.gatewayOrderId
+            ? `<button class="gold" style="padding:4px 8px;font-size:11.5px" onclick="confirmGatewayOrderAdmin('${esc(p.gatewayOrderId)}','${p.id}')">${tr('Confirm ✓','నిర్ధారించు ✓')}</button>
+               <button class="ghost" style="padding:4px 8px;font-size:11.5px;color:var(--bad);border-color:var(--bad)" onclick="rejectGatewayOrderAdmin('${esc(p.gatewayOrderId)}','${p.id}')">✕</button>`
+            : `<button class="gold" style="padding:4px 8px;font-size:11.5px" onclick="appP('${p.id}')">${tr('Verify ✓','ఆమోదించు ✓')}</button>
+               <button class="ghost" style="padding:4px 8px;font-size:11.5px;color:var(--bad);border-color:var(--bad)" onclick="rejPM('${p.id}')">✕</button>`}
         </div>
       </div>`).join('')}
     </div>`);
@@ -11846,6 +11950,8 @@ function vNf(){
         <div class="mute" style="font-size:11.5px;margin-top:2px">${it.ts ? new Date(it.ts).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '-'}</div>
       </div>
       <div class="row" style="gap:6px;flex-shrink:0">
+        ${it.isPending && it.gatewayOrderId ? `<button type="button" class="gold" style="font-size:11.5px;padding:4px 9px" onclick="confirmGatewayOrderAdmin('${esc(it.gatewayOrderId)}','${esc(it.proofId||'')}')">${tr('Confirm Received ✓','నిర్ధారించు ✓')}</button><button type="button" class="bad" style="font-size:11.5px;padding:4px 9px" onclick="rejectGatewayOrderAdmin('${esc(it.gatewayOrderId)}','${esc(it.proofId||'')}')">${tr('Not Received','రాలేదు')}</button>` : ''}
+        ${it.isPending && !it.gatewayOrderId && it.proofId ? `${it.hasProofImg ? `<button type="button" class="ghost" style="font-size:11.5px;padding:4px 9px" onclick="viewP('${esc(it.proofId)}')">${tr('Proof','రుజువు')}</button>` : ''}<button type="button" class="gold" style="font-size:11.5px;padding:4px 9px" onclick="appP('${esc(it.proofId)}')">${tr('Verify ✓','ఆమోదించు ✓')}</button>` : ''}
         ${it.mid ? `<button type="button" class="ghost" style="font-size:11.5px;padding:4px 9px" onclick="window.suM='${esc(it.mid)}';go('su')">${tr('Chat','చాట్')}</button>` : ''}
         ${it.mid ? `<button type="button" class="ghost" style="font-size:11.5px;padding:4px 9px" onclick="viewCustomerDetailsM('${esc(it.mid)}')">${tr('Details','వివరాలు')}</button>` : ''}
         ${!it.mid && it.goTab ? `<button type="button" class="ghost" style="font-size:11.5px;padding:4px 9px" onclick="go('${esc(it.goTab)}')">${tr('Open','తెరువు')}</button>` : ''}
@@ -14845,8 +14951,21 @@ if (typeof window !== 'undefined' && !_isTestMode) {
     setTimeout(_prefetchModules, 1400);
   }
 }
-setInterval(()=>{if(typeof fetch==='function'&&typeof document!=='undefined'&&!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c'))loadServerDB(false);},240000);
-if(typeof document!=='undefined'&&document.addEventListener){document.addEventListener('visibilitychange',()=>{if(!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c')&&window.appNet&&(Date.now()-(window.appNet.lastSyncAt||0)>=90000))loadServerDB(false);});}
+if (typeof window !== 'undefined' && !_isTestMode) {
+  setInterval(() => {
+    if (typeof fetch !== 'function' || typeof document === 'undefined' || document.hidden || typeof U === 'undefined' || !U.role) return;
+    if (U.role === 'a') {
+      loadServerDB(false);
+    }
+  }, 12000);
+  setInterval(() => {
+    if (typeof fetch !== 'function' || typeof document === 'undefined' || document.hidden || typeof U === 'undefined') return;
+    if (U.role === 'f' || U.role === 'c') {
+      loadServerDB(false);
+    }
+  }, 240000);
+}
+if(typeof document!=='undefined'&&document.addEventListener){document.addEventListener('visibilitychange',()=>{if(!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c')&&window.appNet&&(Date.now()-(window.appNet.lastSyncAt||0)>=(U.role==='a'?8000:90000)))loadServerDB(false);});}
 
 // Seal only explicit safe UI handlers onto global namespace; keep S, U, setU, tab, _staffToken completely private
 const _uiExports = {
