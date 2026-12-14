@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v53';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v54';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2204,10 +2204,14 @@ const openM=(h,opts)=>{
   if(!d)return;
   if(!_dlgCancelBound && typeof d.addEventListener==='function'){
     _dlgCancelBound=true;
-    d.addEventListener('cancel',(ev)=>{if(_modalLocked)ev.preventDefault();});
+    d.addEventListener('cancel',(ev)=>{ ev.preventDefault(); });
   }
   _modalLocked=Boolean(opts&&opts.locked);
-  d.innerHTML=h;
+  const hasCloseCross = />\s*(?:✕|&times;)\s*<\/button>/i.test(String(h || '')) || /aria-label=["']Close/i.test(String(h || ''));
+  const topCloseBar = (!_modalLocked && !hasCloseCross)
+    ? `<div style="display:flex;justify-content:flex-end;margin:-4px -2px 4px 0"><button type="button" class="ghost" onclick="closeM()" aria-label="Close modal" style="padding:3px 9px;font-size:12px;line-height:1.2">✕</button></div>`
+    : '';
+  d.innerHTML = topCloseBar + h;
   if(!d.open&&typeof d.showModal==='function')d.showModal();
 },closeM=(force)=>{
   if(_modalLocked && !force)return;
@@ -2944,7 +2948,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v53')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v54')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -4192,7 +4196,7 @@ function getCustomerAuthFieldsHtml(p){
         <label for="np">${tr('Create Strong Password *','బలమైన పాస్‌వర్డ్ సెట్ చేయండి *')}</label>
         <input id="np" type="password" maxlength="64" placeholder="${tr('e.g. Khata@2026!','ఉదా. Khata@2026!')}" data-live="1">
         <label for="cp">${tr('Confirm Strong Password *','పాస్‌వర్డ్ నిర్ధారించండి *')}</label>
-        <input id="cp" type="password" maxlength="64" placeholder="${tr('Re-enter strong password','మళ్లీ నమోదు చేయండి')}" data-live="1" onkeydown="if(event.key==='Enter')cLogin()">
+        <input id="cp" type="password" maxlength="64" placeholder="${tr('Re-enter strong password','మళ్లీ నమోదు చేయండి')}" data-live="1">
       </div>
     `;
   }
@@ -4200,7 +4204,7 @@ function getCustomerAuthFieldsHtml(p){
     <div style="margin:12px 0">
       <div class="mute" style="margin-bottom:6px">${tr('Password Protected Account','పాస్‌వర్డ్ రక్షిత ఖాతా')}${acct.deviceLock ? ` · <span style="color:var(--ok);font-weight:700">${tr('Device Locked ✓','పరికర లాక్ ✓')}</span>` : ''}${acct.activated ? ` · <span style="color:var(--ok);font-weight:700">${tr('Activated ✓','యాక్టివేట్ ✓')}</span>` : ''}</div>
       <label for="pw">${tr('Password / PIN','పాస్‌వర్డ్ / పిన్')}</label>
-      <input id="pw" type="password" maxlength="64" placeholder="${tr('Enter your Password / PIN','మీ పాస్‌వర్డ్ / పిన్ నమోదు చేయండి')}" data-live="1" onkeydown="if(event.key==='Enter')cLogin()">
+      <input id="pw" type="password" maxlength="64" placeholder="${tr('Enter your Password / PIN','మీ పాస్‌వర్డ్ / పిన్ నమోదు చేయండి')}" data-live="1">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px">
         <span class="mute" style="font-size:11.5px">${tr('5 wrong attempts lock device.','5 తప్పు ప్రయత్నాలకు పరికరం లాక్ అవుతుంది.')}</span>
         <a class="lk" style="font-size:12px" href="javascript:void(0)" onclick="openForgotPassModal('${esc(p)}')">${tr('Forgot password? Email reset link →','పాస్‌వర్డ్ మర్చిపోయారా? రీసెట్ లింక్ →')}</a>
@@ -4984,7 +4988,7 @@ function passkey(){
         ${(typeof window !== 'undefined' && window.adminIpGate && window.adminIpGate.checked) ? `<span class="chip ${window.adminIpGate.lockEnabled?'ok':''}" style="font-size:11px">${window.adminIpGate.lockEnabled ? tr('IP Verified','IP తనిఖీ అయింది') : tr('IP Lock Off','IP లాక్ ఆఫ్')}${window.adminIpGate.ip ? ' · ' + esc(window.adminIpGate.ip) : ''}</span>` : ''}
       </div>
       <p class="mute">${tr('Enter management passkey (Admin or Collector).','నిర్వహణ పాస్‌కీ నమోదు చేయండి (అడ్మిన్ లేదా కలెక్టర్).')}</p>
-      <input id="pk" type="password" inputmode="numeric" maxlength="64" autocomplete="off" data-live="1" onkeydown="if(event.key==='Enter')pkGo('a')">
+      <input id="pk" type="password" inputmode="numeric" maxlength="64" autocomplete="off" data-live="1">
       ${renderLoginCaptchaBox('pk')}
       <div class="err" id="e"></div>
       <div class="row" style="margin-top:10px">
@@ -5346,51 +5350,70 @@ const out=async(opts)=>{
   }
 };
 
-/* 15-Minute Inactivity Auto-Logout Watchdog (All Roles: Borrower, Collector & Admin) */
-const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
-let _lastActivityTs = Date.now();
+/* Keep Phone / Browser / PWA sessions active across background & restarts (no 15-min auto-logout) */
 let _lastActivityPingTs = 0;
-let _idleWarned = false;
-function noteUserActivity() {
-  _lastActivityTs = Date.now();
-  _idleWarned = false;
-}
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !window.__idleMonitorBound && typeof safeFetch === 'function') {
   window.__idleMonitorBound = true;
-  ['pointerdown', 'keydown', 'touchstart', 'click', 'input'].forEach((evt) => {
-    document.addEventListener(evt, noteUserActivity, { passive: true });
-  });
-  let _scrollThrottle = 0;
-  window.addEventListener('scroll', () => {
-    const now = Date.now();
-    if (now - _scrollThrottle > 5000) { _scrollThrottle = now; noteUserActivity(); }
-  }, { passive: true });
-  const checkIdleNow = () => {
+  const pingSessionQuiet = () => {
     if (typeof U === 'undefined' || !U || !U.role) return;
-    const idleMs = Date.now() - _lastActivityTs;
-    if (idleMs >= IDLE_TIMEOUT_MS) {
-      out({ reason: 'inactivity' });
+    if ((Date.now() - _lastActivityPingTs) < 25 * 60 * 1000) return;
+    _lastActivityPingTs = Date.now();
+    safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({ action: 'ping_activity' }, getApiAuthPayload()))
+    }).catch(() => {});
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') pingSessionQuiet();
+  });
+}
+
+/* Global Enter-Key Form Navigation: move to next field smoothly, submit on last field */
+if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !window.__enterNavBound) {
+  window.__enterNavBound = true;
+  document.addEventListener('keydown', (e) => {
+    if (!e || e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+    const el = e.target;
+    if (!el || !el.tagName) return;
+    if (e.defaultPrevented || (typeof el.hasAttribute === 'function' && el.hasAttribute('onkeydown'))) return;
+    const tag = String(el.tagName || '').toUpperCase();
+    if (tag !== 'INPUT' && tag !== 'SELECT') return;
+    const tType = String(el.type || '').toLowerCase();
+    if (['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'hidden'].includes(tType)) return;
+    if (el.id && /^(q|mem_q|rem_q|su_q|lg_q|rc_q|fa_q)$/i.test(el.id)) return;
+    if (el.id === 'ph' && typeof checkCustomerPhone === 'function') {
+      const pv = String(el.value || '').trim();
+      if (pv.length === 10) checkCustomerPhone(pv);
+    }
+    const rowScope = typeof el.closest === 'function' ? el.closest('.item') : null;
+    const scope = rowScope || (typeof el.closest === 'function' ? el.closest('#dlg, form, .nf-auth-dock, .card.auth, .card') : null);
+    if (!scope) return;
+    const rawList = Array.from(scope.querySelectorAll('input, select, textarea'));
+    const controls = rawList.filter((c) => {
+      if (!c || c.disabled || c.readOnly) return false;
+      const ct = String(c.type || '').toLowerCase();
+      if (['hidden', 'checkbox', 'radio', 'button', 'submit', 'reset', 'file'].includes(ct)) return false;
+      if (typeof c.getClientRects === 'function' && scope.id !== 'dlg' && c.getClientRects().length === 0) return false;
+      return true;
+    });
+    const idx = controls.indexOf(el);
+    if (idx >= 0 && idx < controls.length - 1) {
+      e.preventDefault();
+      const nextEl = controls[idx + 1];
+      try { nextEl.focus(); } catch (ex) {}
+      try { if (typeof nextEl.scrollIntoView === 'function') nextEl.scrollIntoView({ block: 'nearest' }); } catch (ex) {}
       return;
     }
-    if (idleMs >= IDLE_TIMEOUT_MS - 60000 && !_idleWarned) {
-      _idleWarned = true;
-      toast(tr('Inactive for 14 min — auto sign-out in 1 minute for security.', '14 నిమిషాలు నిష్క్రియంగా ఉన్నారు — మరో 1 నిమిషంలో ఆటో లాగౌట్ అవుతుంది.'));
+    const canAutoSubmit = Boolean(rowScope || scope.id === 'dlg' || scope.tagName === 'FORM' || (scope.classList && (scope.classList.contains('nf-auth-dock') || scope.classList.contains('auth'))));
+    if (!canAutoSubmit) return;
+    const btn = scope.querySelector('button[type="submit"]:not([disabled]), button.gold:not([disabled]), button.pri:not([disabled])')
+      || (rowScope ? rowScope.querySelector('button:not([disabled])') : null);
+    if (btn && typeof btn.click === 'function') {
+      e.preventDefault();
+      btn.click();
     }
-    if (idleMs < 120000 && (Date.now() - _lastActivityPingTs) >= 4 * 60 * 1000) {
-      _lastActivityPingTs = Date.now();
-      safeFetch('/api/db', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(Object.assign({ action: 'ping_activity' }, getApiAuthPayload()))
-      }).then((r) => {
-        if (r && r.status === 401) out({ reason: 'inactivity' });
-      }).catch(() => {});
-    }
-  };
-  setInterval(checkIdleNow, 15000);
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') checkIdleNow();
   });
 }
 
