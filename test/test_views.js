@@ -760,6 +760,25 @@ assert.ok(context.depPendModalHtml.includes('CERTIFICATE NOT YET ISSUED'), 'Unve
 assert.ok(context.depOpenModalHtml.includes('dp_terms_chk') && context.depOpenModalHtml.includes('FORECLOSURE POLICY'), 'Open FD modal must show full Terms & Foreclosure Policy + dp_terms_chk upfront');
 assert.ok(context.depProofUploadModalHtml.includes('id="dpf_img_prev"') && context.dpSubmitSrc.includes('_dpProofPromise'), 'FD/RD payment receipt upload must render preview & await async image compression');
 assert.ok(context.faHtml.includes('FD/RD Desk & Restructures'), 'Admin main dashboard highlights must show FD/RD Desk & Restructures card');
+vm.runInContext(`
+  S.guarantorHistory = S.guarantorHistory || {};
+  S.guarantorHistory[__cm.id] = [{ version: 1, name: 'Lakshmi Devi', phone: '9888877770', relation: 'Spouse', address: 'Main Road', loanAmt: 10000, d: '2026-12-10', updatedBy: 'Borrower' }];
+  const al = (S.txns || []).find(t => t && t.mid === __cm.id && t.type === 'loan');
+  S.restructureReqs = [{ id: 'rst_locked_1', mid: __cm.id, loanId: (al && al.id) || '', loanAmt: 10000, extraWeeks: 6, holidayWeeks: 2, newEndDate: '2027-06-15', holidayUntilDate: '2026-12-28', status: 'approved', d: '2026-12-10' }];
+  if (al) { al.restructuredAt = Date.now(); al.restructureLocked = true; al.dueEndDate = '2027-06-15'; al.holidayUntilDate = '2026-12-28'; }
+  window.__localMutSeq = (window.__localMutSeq || 0) + 1;
+  window.cTab = 'loan';
+  U = { role: 'c', phone: __cm.phone };
+  clLockedLoanHtml = client();
+  openRestructureM(__cm.id);
+  restLockedModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');
+  U = { role: 'a', owner: true };
+  openGuarantorM(__cm.id);
+  grModalHtml = String((document.querySelector('#dlg') && document.querySelector('#dlg').innerHTML) || '');
+`, context);
+assert.ok(context.clLockedLoanHtml.includes('Restructure Locked (1/1)') && context.clLockedLoanHtml.includes('2027-06-15'), 'Client My Khata must display updated End Date and Restructure Locked (1/1) state');
+assert.ok(context.restLockedModalHtml.includes('RESTRUCTURE APPLIED & LOCKED (1/1 PER LOAN)') && context.restLockedModalHtml.includes('2027-06-15'), 'Locked restructure modal must block re-submission and show updated dates');
+assert.ok(context.grModalHtml.includes('Saved Co-Borrower History') && context.grModalHtml.includes('Lakshmi Devi'), 'Guarantor modal must display saved Co-Borrower history');
 vm.runInContext(`U = { role: null, phone: null }; homeHtml = login(); openFeatureSpotlight(1);`, context);
 assert.ok(context.homeHtml.includes('id="savings-rail"') && context.homeHtml.includes('FD-12M') && context.homeHtml.includes('8.25%') && context.homeHtml.includes('DYNAMIC LOYALTY TIER DISCOUNTS') && context.homeHtml.includes('2% Early Close Fee'), 'Public Home Page must showcase FD/RD Plans (+1%-1.5% over banks), Dynamic Loyalty Tiers, and Early Closure terms');
 assert.ok(lastModalEl.innerHTML.includes('7.5%-8.5%'), 'Home Feature Spotlight #2 must explain +1%-1.5% FD/RD savings and verified certificates');

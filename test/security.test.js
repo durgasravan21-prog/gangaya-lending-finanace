@@ -1227,15 +1227,41 @@ async function run() {
     const dbSettled = await loadLiveDbForIp({ fresh: true });
     assert.ok((dbSettled.notifs || []).some((n) => n && n.mid === testCust.id && String(n.en || '').includes('UTR9988776655')), 'settle_deposit_payout must notify borrower with UTR reference');
 
-    // 5) Customer requests Loan Restructuring & Admin approves it
+    // 5) Customer saves Co-Borrower / Guarantor (updates + archives versioned history) & Admin views history
     res = createMockRes();
     await dbHandler({
       method: 'POST',
       headers: { 'x-cust-token': custSessTok },
-      body: { action: 'request_restructure', restructureType: 'tenure_extension', extraWeeks: 6, reason: 'Crop harvest delay hardship extension request', custToken: custSessTok }
+      body: { action: 'save_guarantor', mid: testCust.id, guarantor: { name: 'Rama Rao', phone: '9888877771', relation: 'Spouse', address: 'Main St' }, custToken: custSessTok }
+    }, res);
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(res.body.guarantor.name, 'Rama Rao');
+    assert.strictEqual(res.body.guarantorHistory.length, 1);
+
+    res = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-cust-token': custSessTok },
+      body: { action: 'save_guarantor', mid: testCust.id, guarantor: { name: 'Suresh Babu', phone: '9888877772', relation: 'Brother', address: 'East St' }, custToken: custSessTok }
+    }, res);
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(res.body.guarantor.name, 'Suresh Babu');
+    assert.strictEqual(res.body.guarantorHistory.length, 2, 'Updating co-borrower must preserve full guarantorHistory audit log');
+
+    const admDbG = createMockRes();
+    await dbHandler({ method: 'GET', headers: { 'x-forwarded-for': allowedIpForAdmin, 'x-staff-token': admTokK }, query: { lite: '1' } }, admDbG);
+    assert.ok(Array.isArray(admDbG.body.guarantorHistory && admDbG.body.guarantorHistory[testCust.id]) && admDbG.body.guarantorHistory[testCust.id].length === 2, 'Admin panel GET must include borrower guarantorHistory');
+
+    // 5b) Customer requests Loan Restructuring (1 per loan amount) -> Admin approves -> Dates update & loan locks
+    res = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-cust-token': custSessTok },
+      body: { action: 'request_restructure', restructureType: 'payment_holiday', extraWeeks: 6, holidayWeeks: 2, reason: 'Crop harvest delay hardship extension request', custToken: custSessTok }
     }, res);
     assert.strictEqual(res.statusCode, 200);
     const rrId = res.body.restructureReq.id;
+    assert.ok(res.body.restructureReq.newEndDate && res.body.restructureReq.holidayUntilDate, 'request_restructure must compute newEndDate and holidayUntilDate');
 
     res = createMockRes();
     await dbHandler({
@@ -1245,6 +1271,17 @@ async function run() {
     }, res);
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(res.body.restructureReq.status, 'approved');
+    assert.strictEqual(res.body.restructureReq.lockedUntilEnd, true);
+    assert.ok(res.body.loanTxn && res.body.loanTxn.restructureLocked === true && res.body.loanTxn.dueEndDate, 'resolve_restructure must update loan dueEndDate, holidayUntilDate & lock loan');
+
+    // Second restructure request on the SAME active loan must be rejected 409
+    res = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-cust-token': custSessTok },
+      body: { action: 'request_restructure', restructureType: 'tenure_extension', extraWeeks: 4, reason: 'Trying second restructure on same loan', custToken: custSessTok }
+    }, res);
+    assert.strictEqual(res.statusCode, 409, 'Second restructure request on the same active loan must be rejected 409');
 
     // 6) Admin updates application tracking status to under_review & saves Late Fee config
     res = createMockRes();
@@ -1272,6 +1309,7 @@ async function run() {
     cleanupDb.deposits = (cleanupDb.deposits || []).filter((d) => d.mid !== testCust.id);
     cleanupDb.depositProofs = (cleanupDb.depositProofs || []).filter((p) => p.mid !== testCust.id);
     cleanupDb.restructureReqs = (cleanupDb.restructureReqs || []).filter((r) => r.mid !== testCust.id);
+    if (cleanupDb.guarantorHistory) delete cleanupDb.guarantorHistory[testCust.id];
     cleanupDb.applications = (cleanupDb.applications || []).filter((a) => a.id !== 'app_track_1');
     if (cleanupDb.settings) {
       if (prevLateFeeCfg) cleanupDb.settings.lateFeeConfig = prevLateFeeCfg;

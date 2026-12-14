@@ -93,6 +93,15 @@ const lateInfo = computeLateFeeInfo(
 assert.strictEqual(lateInfo.enabled, true);
 assert.ok(lateInfo.overdueWeeks >= 2 && lateInfo.lateFeeRs > 0 && lateInfo.lateFeeRs <= 1000, 'Overdue loan must assess capped weekly late fee');
 
+const latePausedHoliday = computeLateFeeInfo(
+  { d: '2026-10-01', amt: 10000, repay: 12000, inst: 600, tenure: 26, holidayWeeks: 2, holidayUntilDate: '2026-12-10' },
+  { dueRs: 9000, paid: 3000, activeInstRs: 600 },
+  { lateFeeConfig: { enabled: true, graceDays: 3, feePerWeekRs: 50, maxCapPct: 10 } },
+  '2026-12-01'
+);
+assert.strictEqual(latePausedHoliday.isHolidayPaused, true);
+assert.strictEqual(latePausedHoliday.lateFeeRs, 0, 'Late fee must stay Rs. 0 while approved payment holiday is active');
+
 const fdEarly = computeDepositMetrics({ planCode: 'FD-12M', type: 'fd', principal: 20000, startDate: '2026-10-01', activatedDate: '2026-10-01', maturityDate: '2027-10-01', totalDeposited: 20000, status: 'active' }, '2026-12-01');
 assert.ok(fdEarly.ratePa > fdEarly.bankCompareRatePa, 'FD rate must beat outside bank rate');
 assert.ok(fdEarly.extraOverBankRs > 0 && fdEarly.expectedMaturityAmt > fdEarly.bankMaturityAmt, 'FD maturity payout must exceed outside banks');

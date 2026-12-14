@@ -285,7 +285,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v55',
+      appVer: 'v56',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -302,6 +302,7 @@ function sanitizeDbForResponse(db, opts) {
       rcpts: [],
       kyc: {},
       kycHistory: {},
+      guarantorHistory: {},
       pnotes: [],
       deposits: [],
       depositProofs: [],
@@ -328,7 +329,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v55', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v56', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -369,7 +370,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v55',
+      appVer: 'v56',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -423,6 +424,10 @@ function sanitizeDbForResponse(db, opts) {
           return c;
         }),
       restructureReqs: (Array.isArray(db.restructureReqs) ? db.restructureReqs : []).filter((rr) => rr && rr.mid === mid),
+      guarantorHistory: (() => {
+        const gH = (db.guarantorHistory && Array.isArray(db.guarantorHistory[mid])) ? db.guarantorHistory[mid] : [];
+        return gH.length ? { [mid]: gH } : {};
+      })(),
       pnotes: (Array.isArray(db.pnotes) ? db.pnotes : []).filter((pn) => pn && pn.mid === mid),
       announcements: Array.isArray(db.announcements)
         ? db.announcements.filter((a) => a && a.active !== false && (a.vid === 'all' || a.vid === custMember.vid))
@@ -506,7 +511,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v55',
+    appVer: 'v56',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -552,6 +557,7 @@ function sanitizeDbForResponse(db, opts) {
       return c;
     }),
     restructureReqs: Array.isArray(db.restructureReqs) ? db.restructureReqs : [],
+    guarantorHistory: (db.guarantorHistory && typeof db.guarantorHistory === 'object' && !Array.isArray(db.guarantorHistory)) ? db.guarantorHistory : {},
     pnotes: Array.isArray(db.pnotes) ? db.pnotes : [],
     announcements: Array.isArray(db.announcements) ? db.announcements : [],
     customFields: Array.isArray(db.customFields) ? db.customFields : [],
@@ -697,6 +703,51 @@ function verifyCustomerWriteAuth(auth, cloudDb) {
   return target;
 }
 
+function recordMemberGuarantor(cloudDb, member, rawG, actorLabel) {
+  if (!cloudDb || !member || !rawG || typeof rawG !== 'object') return null;
+  const gName = String(rawG.name || '').trim().slice(0, 80);
+  if (!gName) return null;
+  const rawPh = String(rawG.phone || '').trim().replace(/\D+/g, '').slice(-10);
+  const gPhone = /^\d{10}$/.test(rawPh) ? rawPh : '';
+  const now = Date.now();
+  const nextG = {
+    name: gName,
+    relation: String(rawG.relation || 'Co-Borrower').trim().slice(0, 40),
+    phone: gPhone,
+    address: String(rawG.address || '').trim().slice(0, 200),
+    idNo: String(rawG.idNo || '').trim().slice(0, 32),
+    asset: String(rawG.asset || '').trim().slice(0, 120),
+    updatedAt: now,
+    updatedBy: String(actorLabel || 'Borrower').slice(0, 40)
+  };
+  member.guarantor = nextG;
+  member.updatedAt = now;
+  cloudDb.guarantorHistory = (cloudDb.guarantorHistory && typeof cloudDb.guarantorHistory === 'object' && !Array.isArray(cloudDb.guarantorHistory))
+    ? cloudDb.guarantorHistory
+    : {};
+  const hist = Array.isArray(cloudDb.guarantorHistory[member.id]) ? cloudDb.guarantorHistory[member.id] : [];
+  const last = hist.length ? hist[hist.length - 1] : null;
+  const changed = !last
+    || String(last.name || '') !== nextG.name
+    || String(last.phone || '') !== nextG.phone
+    || String(last.relation || '') !== nextG.relation
+    || String(last.address || '') !== nextG.address
+    || String(last.idNo || '') !== nextG.idNo
+    || String(last.asset || '') !== nextG.asset;
+  const activeLoan = (cloudDb.txns || []).filter((t) => t && t.mid === member.id && t.type === 'loan').slice(-1)[0] || null;
+  if (changed) {
+    hist.push(Object.assign({
+      version: hist.length + 1,
+      loanId: activeLoan ? String(activeLoan.id || '') : '',
+      loanAmt: activeLoan ? Number(activeLoan.amt || 0) : 0,
+      d: istDate(),
+      ts: now
+    }, nextG));
+    cloudDb.guarantorHistory[member.id] = hist.slice(-25);
+  }
+  return { guarantor: nextG, history: cloudDb.guarantorHistory[member.id] || [] };
+}
+
 function applyScopedCustomerUpdate(cloudDb, member, incoming, callerIp) {
   const mid = member.id;
   const incMem = Array.isArray(incoming.members) ? incoming.members.find((m) => m && m.id === mid) : null;
@@ -717,20 +768,11 @@ function applyScopedCustomerUpdate(cloudDb, member, incoming, callerIp) {
       };
     }
     if (incMem.guarantor && typeof incMem.guarantor === 'object') {
-      const g = incMem.guarantor;
-      const gName = String(g.name || '').trim().slice(0, 80);
-      if (gName) {
-        member.guarantor = {
-          name: gName,
-          relation: String(g.relation || 'Co-Borrower').trim().slice(0, 40),
-          phone: /^\d{10}$/.test(String(g.phone || '').trim()) ? String(g.phone).trim() : '',
-          address: String(g.address || '').trim().slice(0, 200),
-          idNo: String(g.idNo || '').trim().slice(0, 32),
-          asset: String(g.asset || '').trim().slice(0, 120),
-          updatedAt: Date.now()
-        };
-      }
+      recordMemberGuarantor(cloudDb, member, incMem.guarantor, member.name || 'Borrower');
     }
+  }
+  if (incoming && incoming.guarantor && typeof incoming.guarantor === 'object') {
+    recordMemberGuarantor(cloudDb, member, incoming.guarantor, member.name || 'Borrower');
   }
 
   if (Array.isArray(incoming.proofs)) {
@@ -1202,6 +1244,7 @@ module.exports = async (req, res) => {
         'submit_deposit_proof',
         'close_deposit',
         'request_restructure',
+        'save_guarantor',
         ''
       ]);
       const postAct = String((body && body.action) || '').trim();
@@ -2930,7 +2973,7 @@ module.exports = async (req, res) => {
             if (!isDemoPortalOpen(cloudDb)) {
               return res.status(403).json({ ok: false, demoClosed: true, error: 'Demo inspection account is closed by Admin.' });
             }
-            if (['create_deposit', 'submit_deposit_proof', 'close_deposit', 'request_restructure'].includes(String(body.action || ''))) {
+            if (['create_deposit', 'submit_deposit_proof', 'close_deposit', 'request_restructure', 'save_guarantor'].includes(String(body.action || ''))) {
               const demoRes = await applyDemoBankingAction(cloudDb, String(body.action), body);
               return res.status(demoRes.status).json(demoRes.body);
             }
@@ -3165,26 +3208,70 @@ module.exports = async (req, res) => {
             return res.status(200).json({ ok: true, cloud: Boolean(cSaveRes.cloud), _rev: cSaveRes._rev, deposit: dep, metrics });
           }
 
+          if (body.action === 'save_guarantor') {
+            const rawG = (body.guarantor && typeof body.guarantor === 'object') ? body.guarantor : body;
+            const gName = String(rawG.name || '').trim().slice(0, 80);
+            const gPhone = String(rawG.phone || '').trim().replace(/\D+/g, '').slice(-10);
+            if (gName.length < 2) return res.status(400).json({ ok: false, error: 'Enter co-borrower / guarantor full name' });
+            if (!/^[6-9]\d{9}$/.test(gPhone)) return res.status(400).json({ ok: false, error: 'Enter valid 10-digit co-borrower / guarantor mobile number' });
+            const savedG = recordMemberGuarantor(cloudDb, custMember, Object.assign({}, rawG, { name: gName, phone: gPhone }), custMember.name || 'Borrower');
+            appendAuditLog(cloudDb, { actor: custMember.name || custMember.id, ip: callerIp, action: 'guarantor_saved', targetId: custMember.id, details: `${gName} (${gPhone})` });
+            const gSave = await saveDb(cloudDb);
+            return res.status(200).json({ ok: true, cloud: Boolean(gSave.cloud), _rev: gSave._rev, guarantor: savedG.guarantor, guarantorHistory: savedG.history });
+          }
+
           if (body.action === 'request_restructure') {
             const bal = computeBorrowerBalancesPaise(cloudDb, custMember.id);
             if (bal.dueRs <= 0) return res.status(400).json({ ok: false, error: 'No active loan balance to restructure' });
+            const activeLoans = (cloudDb.txns || []).filter((t) => t && t.mid === custMember.id && t.type === 'loan').sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+            const latestLoan = activeLoans.length ? activeLoans[activeLoans.length - 1] : null;
+            if (!latestLoan) return res.status(400).json({ ok: false, error: 'No active loan record found' });
             cloudDb.restructureReqs = Array.isArray(cloudDb.restructureReqs) ? cloudDb.restructureReqs : [];
-            const hasPending = cloudDb.restructureReqs.some((r) => r && r.mid === custMember.id && r.status === 'pending');
-            if (hasPending) return res.status(409).json({ ok: false, error: 'A loan restructure request is already pending Admin review' });
+            const matchingReqs = cloudDb.restructureReqs.filter((r) => r && r.mid === custMember.id && (
+              (latestLoan.id && r.loanId === latestLoan.id) || (!r.loanId && (!latestLoan.d || !r.d || r.d >= latestLoan.d))
+            ));
+            if (matchingReqs.some((r) => r.status === 'pending')) {
+              return res.status(409).json({ ok: false, error: 'A loan restructure request is already pending Admin review' });
+            }
+            if (Boolean(latestLoan.restructuredAt || latestLoan.restructureLocked) || matchingReqs.some((r) => r.status === 'approved')) {
+              return res.status(409).json({ ok: false, error: 'Only one restructure is allowed per active loan amount. Next restructure unlocks only on a fresh loan after closure.' });
+            }
+            const today = istDate();
+            const extraWeeks = Math.max(2, Math.min(24, Math.round(Number(body.extraWeeks || 6))));
+            const holidayWeeks = Math.max(0, Math.min(4, Math.round(Number(body.holidayWeeks || 0))));
+            const oldTenure = Math.max(4, Number(latestLoan.tenure || 20));
+            const oldInst = Math.max(50, Number(latestLoan.inst || bal.activeInstRs || 500));
+            const oldEndDate = String(latestLoan.dueEndDate || addDaysToIsoDate(latestLoan.d || today, oldTenure * 7)).slice(0, 10);
+            const newEndDate = addDaysToIsoDate(latestLoan.d || today, (oldTenure + extraWeeks) * 7);
+            const holidayUntilDate = holidayWeeks > 0 ? addDaysToIsoDate(today, holidayWeeks * 7) : '';
+            const nextDueDate = holidayUntilDate || addDaysToIsoDate(today, 7);
+            const newRemWeeks = Math.max(2, (bal.remWeeks || 4) + extraWeeks);
+            const requestedInst = Math.max(50, Math.ceil(bal.dueRs / newRemWeeks));
             const rr = {
               id: 'rst_' + crypto.randomBytes(4).toString('hex'),
               mid: custMember.id,
-              restructureType: String(body.restructureType || 'tenure_extension').trim().slice(0, 40),
-              extraWeeks: Math.max(2, Math.min(24, Math.round(Number(body.extraWeeks || 6)))),
+              loanId: String(latestLoan.id || ''),
+              loanAmt: Number(latestLoan.amt || 0),
+              loanRepay: Number(latestLoan.repay || latestLoan.amt || 0),
+              loanDate: String(latestLoan.d || today),
+              restructureType: holidayWeeks > 0 ? 'payment_holiday' : String(body.restructureType || 'tenure_extension').trim().slice(0, 40),
+              extraWeeks,
+              holidayWeeks,
+              previousEndDate: oldEndDate,
+              newEndDate,
+              holidayUntilDate,
+              nextDueDate,
               reason: String(body.reason || 'Financial hardship / seasonal request').trim().slice(0, 240),
               currentDue: bal.dueRs,
+              currentInst: oldInst,
+              requestedInst,
               status: 'pending',
-              d: istDate(),
+              d: today,
               ts: Date.now(),
               updatedAt: Date.now()
             };
             cloudDb.restructureReqs.unshift(rr);
-            appendAuditLog(cloudDb, { actor: custMember.name || custMember.id, ip: callerIp, action: 'restructure_requested', targetId: rr.id, details: `${rr.restructureType} +${rr.extraWeeks}w` });
+            appendAuditLog(cloudDb, { actor: custMember.name || custMember.id, ip: callerIp, action: 'restructure_requested', targetId: rr.id, details: `${rr.restructureType} +${rr.extraWeeks}w dueEnd=${newEndDate}` });
             const rSave = await saveDb(cloudDb);
             return res.status(200).json({ ok: true, cloud: Boolean(rSave.cloud), _rev: rSave._rev, restructureReq: rr });
           }
@@ -3496,40 +3583,99 @@ module.exports = async (req, res) => {
           return res.status(200).json({ ok: true, cloud: Boolean(sRes.cloud), _rev: sRes._rev, deposit: dep, metrics: computeDepositMetrics(dep, istDate()) });
         }
 
+        if (isStaffWrite && body.action === 'save_guarantor') {
+          const targetMid = String(body.mid || '').trim();
+          const m = (cloudDb.members || []).find((x) => x && x.id === targetMid && !x.arch);
+          if (!m) return res.status(404).json({ ok: false, error: 'Member not found' });
+          const rawG = (body.guarantor && typeof body.guarantor === 'object') ? body.guarantor : body;
+          const gName = String(rawG.name || '').trim().slice(0, 80);
+          const gPhone = String(rawG.phone || '').trim().replace(/\D+/g, '').slice(-10);
+          if (gName.length < 2) return res.status(400).json({ ok: false, error: 'Enter co-borrower / guarantor full name' });
+          if (!/^[6-9]\d{9}$/.test(gPhone)) return res.status(400).json({ ok: false, error: 'Enter valid 10-digit co-borrower / guarantor mobile number' });
+          const actorRole = isAdminRole ? 'Admin' : 'Collector';
+          const savedG = recordMemberGuarantor(cloudDb, m, Object.assign({}, rawG, { name: gName, phone: gPhone }), actorRole);
+          appendAuditLog(cloudDb, { actor: actorRole, ip: callerIp, action: 'guarantor_saved', targetId: m.id, details: `${gName} (${gPhone})` });
+          const gSave = await saveDb(cloudDb);
+          return res.status(200).json({ ok: true, cloud: Boolean(gSave.cloud), _rev: gSave._rev, guarantor: savedG.guarantor, guarantorHistory: savedG.history });
+        }
+
         if (isStaffWrite && isAdminRole && body.action === 'resolve_restructure') {
           cloudDb.restructureReqs = Array.isArray(cloudDb.restructureReqs) ? cloudDb.restructureReqs : [];
           const rr = cloudDb.restructureReqs.find((x) => x && x.id === String(body.requestId || ''));
           if (!rr) return res.status(404).json({ ok: false, error: 'Restructure request not found' });
+          if (rr.status && rr.status !== 'pending') {
+            return res.status(400).json({ ok: false, error: `Restructure request is already ${rr.status}` });
+          }
           const approve = body.decision !== 'reject';
+          const today = istDate();
           const now = Date.now();
-          rr.status = approve ? 'approved' : 'rejected';
-          rr.resolvedAt = now;
-          rr.adminNote = String(body.note || '').trim().slice(0, 180);
+          let updatedLoanTxn = null;
           if (approve) {
             const bal = computeBorrowerBalancesPaise(cloudDb, rr.mid);
-            const activeLoans = (cloudDb.txns || []).filter((t) => t && t.mid === rr.mid && t.type === 'loan');
-            const latestLoan = activeLoans[activeLoans.length - 1];
-            if (latestLoan && bal.dueRs > 0) {
-              const oldWeeks = Number(latestLoan.tenure || 20);
-              const extra = Math.max(2, Math.min(24, Number(rr.extraWeeks || 6)));
-              const newRemWeeks = Math.max(2, (bal.remWeeks || 4) + extra);
-              const newInst = Math.max(100, Math.ceil(bal.dueRs / newRemWeeks));
-              latestLoan.tenure = oldWeeks + extra;
-              latestLoan.inst = newInst;
-              latestLoan.restructuredAt = now;
-              latestLoan.restructureType = rr.restructureType;
-              latestLoan.updatedAt = now;
+            const activeLoans = (cloudDb.txns || []).filter((t) => t && t.mid === rr.mid && t.type === 'loan').sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+            const latestLoan = (rr.loanId && activeLoans.find((t) => t.id === rr.loanId)) || activeLoans[activeLoans.length - 1];
+            if (!latestLoan || bal.dueRs <= 0) {
+              return res.status(400).json({ ok: false, error: 'No active unpaid loan found for restructure approval' });
             }
+            if (Boolean(latestLoan.restructuredAt || latestLoan.restructureLocked)) {
+              return res.status(409).json({ ok: false, error: 'This loan already used its 1 allowed restructure and is locked until cleared.' });
+            }
+            const oldTenure = Math.max(4, Number(latestLoan.tenure || 20));
+            const oldInst = Math.max(50, Number(latestLoan.inst || bal.activeInstRs || 500));
+            const extra = Math.max(2, Math.min(24, Number(rr.extraWeeks || 6)));
+            const holidayWks = Math.max(0, Math.min(4, Number(rr.holidayWeeks || 0)));
+            const oldEndDate = String(latestLoan.dueEndDate || rr.previousEndDate || addDaysToIsoDate(latestLoan.d || today, oldTenure * 7)).slice(0, 10);
+            const newTenure = oldTenure + extra;
+            const newEndDate = addDaysToIsoDate(latestLoan.d || today, newTenure * 7);
+            const holidayUntilDate = holidayWks > 0 ? addDaysToIsoDate(today, holidayWks * 7) : '';
+            const nextDueDate = holidayUntilDate || addDaysToIsoDate(today, 7);
+            const newRemWeeks = Math.max(2, (bal.remWeeks || 4) + extra);
+            const newInst = Math.max(100, Math.ceil(bal.dueRs / newRemWeeks));
+            latestLoan.originalTenure = latestLoan.originalTenure || oldTenure;
+            latestLoan.originalInst = latestLoan.originalInst || oldInst;
+            latestLoan.originalEndDate = latestLoan.originalEndDate || oldEndDate;
+            latestLoan.tenure = newTenure;
+            latestLoan.inst = newInst;
+            latestLoan.dueEndDate = newEndDate;
+            latestLoan.restructureDate = today;
+            latestLoan.restructuredAt = now;
+            latestLoan.restructureType = rr.restructureType || 'tenure_extension';
+            latestLoan.restructureReqId = rr.id;
+            latestLoan.restructureLocked = true;
+            latestLoan.holidayWeeks = holidayWks;
+            if (holidayUntilDate) latestLoan.holidayUntilDate = holidayUntilDate;
+            latestLoan.nextDueDate = nextDueDate;
+            latestLoan.updatedAt = now;
+            updatedLoanTxn = latestLoan;
+
+            rr.loanId = String(latestLoan.id || rr.loanId || '');
+            rr.loanAmt = Number(latestLoan.amt || rr.loanAmt || 0);
+            rr.previousEndDate = oldEndDate;
+            rr.newEndDate = newEndDate;
+            rr.holidayUntilDate = holidayUntilDate;
+            rr.nextDueDate = nextDueDate;
+            rr.appliedInst = newInst;
+            rr.appliedTenure = newTenure;
+            rr.lockedUntilEnd = true;
+            rr.status = 'approved';
+            rr.resolvedAt = now;
+            rr.updatedAt = now;
+            rr.adminNote = String(body.note || '').trim().slice(0, 180);
+
             cloudDb.notifs = Array.isArray(cloudDb.notifs) ? cloudDb.notifs : [];
             cloudDb.notifs.push({
               id: crypto.randomBytes(4).toString('hex'),
               mid: rr.mid,
               ts: now,
               read: false,
-              en: `Loan Restructure Approved ✓ Extended by +${rr.extraWeeks} weeks (${rr.restructureType}). Updated weekly schedule active in My Khata.`,
-              te: `రుణ పునర్వ్యవస్థీకరణ ఆమోదించబడింది ✓ అదనపు +${rr.extraWeeks} వారాలు జోడించబడ్డాయి.`
+              en: `Loan Restructure Approved ✓ Extended by +${extra} wks (${inr(newInst)}/wk). New Loan End Date: ${newEndDate}${holidayUntilDate ? ` · Payment holiday active until ${holidayUntilDate}` : ''}. Locked (1/1 used for this loan).`,
+              te: `రుణ పునర్వ్యవస్థీకరణ ఆమోదించబడింది ✓ కొత్త వాయిదా: ${inr(newInst)}/వా · కొత్త ముగింపు తేదీ: ${newEndDate}.`
             });
           } else {
+            rr.status = 'rejected';
+            rr.resolvedAt = now;
+            rr.updatedAt = now;
+            rr.adminNote = String(body.note || '').trim().slice(0, 180);
             cloudDb.notifs = Array.isArray(cloudDb.notifs) ? cloudDb.notifs : [];
             cloudDb.notifs.push({
               id: crypto.randomBytes(4).toString('hex'),
@@ -3540,9 +3686,9 @@ module.exports = async (req, res) => {
               te: `రుణ పునర్వ్యవస్థీకరణ అభ్యర్థన తిరస్కరించబడింది.`
             });
           }
-          appendAuditLog(cloudDb, { actor: 'Admin', ip: callerIp, action: approve ? 'restructure_approved' : 'restructure_rejected', targetId: rr.id, details: `mid=${rr.mid} +${rr.extraWeeks}w` });
+          appendAuditLog(cloudDb, { actor: 'Admin', ip: callerIp, action: approve ? 'restructure_approved' : 'restructure_rejected', targetId: rr.id, details: `mid=${rr.mid} +${rr.extraWeeks}w newEnd=${rr.newEndDate || '-'}` });
           const sRes = await saveDb(cloudDb);
-          return res.status(200).json({ ok: true, cloud: Boolean(sRes.cloud), _rev: sRes._rev, restructureReq: rr });
+          return res.status(200).json({ ok: true, cloud: Boolean(sRes.cloud), _rev: sRes._rev, restructureReq: rr, loanTxn: updatedLoanTxn, txns: updatedLoanTxn ? [updatedLoanTxn] : undefined });
         }
 
         if (isStaffWrite && isAdminRole && body.action === 'update_application_status') {
@@ -3699,6 +3845,7 @@ module.exports = async (req, res) => {
           payloadToSave.depositProofs = mergeFinancialList(cloudDb.depositProofs, payloadToSave.depositProofs, 'depositProofs');
           payloadToSave.restructureReqs = mergeFinancialList(cloudDb.restructureReqs, payloadToSave.restructureReqs, 'restructureReqs');
           payloadToSave.kycHistory = (cloudDb.kycHistory && typeof cloudDb.kycHistory === 'object') ? Object.assign({}, cloudDb.kycHistory, (payloadToSave.kycHistory && typeof payloadToSave.kycHistory === 'object') ? payloadToSave.kycHistory : {}) : (payloadToSave.kycHistory || {});
+          payloadToSave.guarantorHistory = (cloudDb.guarantorHistory && typeof cloudDb.guarantorHistory === 'object') ? Object.assign({}, cloudDb.guarantorHistory, (payloadToSave.guarantorHistory && typeof payloadToSave.guarantorHistory === 'object') ? payloadToSave.guarantorHistory : {}) : (payloadToSave.guarantorHistory || {});
           if (!isAdminRole) {
             payloadToSave.kyc = (cloudDb.kyc && typeof cloudDb.kyc === 'object') ? Object.assign({}, cloudDb.kyc) : {};
           } else if (!body._allowEmpty && cloudDb.kyc && typeof cloudDb.kyc === 'object') {

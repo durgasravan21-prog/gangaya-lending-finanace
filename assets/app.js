@@ -116,7 +116,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v55';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v56';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -129,7 +129,7 @@ const dow=()=>new Date().toLocaleDateString('en-US',{weekday:'long',timeZone:'As
 const DAYS={Sunday:'ఆదివారం',Monday:'సోమవారం',Tuesday:'మంగళవారం',Wednesday:'బుధవారం',Thursday:'గురువారం',Friday:'శుక్రవారం',Saturday:'శనివారం'};
 const day=d=>tr(d,DAYS[d]);
 const uid=()=>Math.random().toString(36).slice(2,10);
-const emptyDB=()=>({villages:[],members:[],txns:[],proofs:[],notifs:[],locks:{},blocked:{},blockedPhones:{},reqs:[],chats:{},bugs:[],rcpts:[],kyc:{},kycHistory:{},pnotes:[],applications:[],announcements:[],customFields:[],fieldRequests:[],adminNotices:[],pendingFieldRequests:[],pendingAdminNotices:[],mailLogs:[],deposits:[],depositProofs:[],restructureReqs:[]});
+const emptyDB=()=>({villages:[],members:[],txns:[],proofs:[],notifs:[],locks:{},blocked:{},blockedPhones:{},reqs:[],chats:{},bugs:[],rcpts:[],kyc:{},kycHistory:{},guarantorHistory:{},pnotes:[],applications:[],announcements:[],customFields:[],fieldRequests:[],adminNotices:[],pendingFieldRequests:[],pendingAdminNotices:[],mailLogs:[],deposits:[],depositProofs:[],restructureReqs:[]});
 const isDemoLeakItem=x=>Boolean(x&&(x.isDemo||x.isDemoAccount||x.isReadOnlyDemo||String(x.id||'').startsWith('DEMO-')||String(x.id||'').startsWith('demo_')||String(x.mid||'').startsWith('demo_')||String(x.tid||'').startsWith('demo_')||String(x.vid||'').startsWith('demo_')));
 function scrubDemoLeakFromDb(db){
   if(!db||typeof db!=='object'||db.isDemoAccount||db.isReadOnlyDemo)return db;
@@ -138,10 +138,11 @@ function scrubDemoLeakFromDb(db){
   });
   if(db.kyc&&typeof db.kyc==='object'){Object.keys(db.kyc).forEach(k=>{if(String(k).startsWith('demo_'))delete db.kyc[k];});}
   if(db.kycHistory&&typeof db.kycHistory==='object'){Object.keys(db.kycHistory).forEach(k=>{if(String(k).startsWith('demo_'))delete db.kycHistory[k];});}
+  if(db.guarantorHistory&&typeof db.guarantorHistory==='object'){Object.keys(db.guarantorHistory).forEach(k=>{if(String(k).startsWith('demo_'))delete db.guarantorHistory[k];});}
   return db;
 }
 let S;try{S=JSON.parse(localStorage.getItem('g_db'))}catch(e){}if(!S)S=emptyDB();
-S.locks=S.locks||{};S.blocked=S.blocked||{};S.blockedPhones=S.blockedPhones||{};S.pnotes=S.pnotes||[];S.applications=S.applications||[];S.announcements=S.announcements||[];S.customFields=S.customFields||[];S.fieldRequests=S.fieldRequests||[];S.adminNotices=S.adminNotices||[];S.pendingFieldRequests=S.pendingFieldRequests||[];S.pendingAdminNotices=S.pendingAdminNotices||[];S.mailLogs=S.mailLogs||[];S.deposits=S.deposits||[];S.depositProofs=S.depositProofs||[];S.restructureReqs=S.restructureReqs||[];S.kycHistory=S.kycHistory||{};
+S.locks=S.locks||{};S.blocked=S.blocked||{};S.blockedPhones=S.blockedPhones||{};S.pnotes=S.pnotes||[];S.applications=S.applications||[];S.announcements=S.announcements||[];S.customFields=S.customFields||[];S.fieldRequests=S.fieldRequests||[];S.adminNotices=S.adminNotices||[];S.pendingFieldRequests=S.pendingFieldRequests||[];S.pendingAdminNotices=S.pendingAdminNotices||[];S.mailLogs=S.mailLogs||[];S.deposits=S.deposits||[];S.depositProofs=S.depositProofs||[];S.restructureReqs=S.restructureReqs||[];S.kycHistory=S.kycHistory||{};S.guarantorHistory=S.guarantorHistory||{};
 
 // Purge legacy mock data and any leaked demo receipts/records from browser cache
 const fakeIds=['m101','m102','m103','m1','m2','m3','m4','v1','v2','v3'];
@@ -1311,6 +1312,7 @@ async function loadServerDB(manual){
           if (Array.isArray(data.depositProofs)) S.depositProofs = data.depositProofs;
           if (Array.isArray(data.restructureReqs)) S.restructureReqs = data.restructureReqs;
           if (data.kycHistory && typeof data.kycHistory === 'object') S.kycHistory = data.kycHistory;
+          if (data.guarantorHistory && typeof data.guarantorHistory === 'object') S.guarantorHistory = data.guarantorHistory;
           if (Array.isArray(data.announcements)) S.announcements = data.announcements;
           if (Array.isArray(data.customFields)) S.customFields = data.customFields;
           S.pendingFieldRequests = Array.isArray(data.pendingFieldRequests) ? data.pendingFieldRequests : [];
@@ -1360,6 +1362,9 @@ async function loadServerDB(manual){
         S.restructureReqs = mergeUnique(S.restructureReqs || [], (data.restructureReqs || []).filter(x => !isDemoLeakItem(x)));
         if (data.kycHistory && typeof data.kycHistory === 'object') {
           S.kycHistory = Object.assign({}, S.kycHistory || {}, data.kycHistory);
+        }
+        if (data.guarantorHistory && typeof data.guarantorHistory === 'object') {
+          S.guarantorHistory = Object.assign({}, S.guarantorHistory || {}, data.guarantorHistory);
         }
         S.settings = Object.assign({}, S.settings || {}, data.settings || {});
         const nextKyc = Object.assign({}, S.kyc || {});
@@ -1625,7 +1630,7 @@ function loanCycle(m) {
   const lRepay = activeLoan.repay || lAmt;
   const lInst = (activeLoan.inst && activeLoan.inst > 0) ? activeLoan.inst : Math.max(1, Math.round(lRepay / 20));
   const rawTotalInst = Math.ceil(lRepay / lInst);
-  const totalInst = Math.min(52, Math.max(1, rawTotalInst));
+  const totalInst = Math.min(80, Math.max(1, rawTotalInst));
   const paidCount = Math.min(totalInst, Math.floor(activePaid / lInst));
   const remInst = Math.max(0, Math.ceil(netDue / lInst));
 
@@ -1789,20 +1794,55 @@ function computeLateFeeClient(m) {
   const weeklyFee = Math.max(0, Math.min(2000, Number(cfg.feePerWeekRs ?? cfg.weeklyFee ?? 50)));
   const maxPct = Math.max(0, Math.min(30, Number(cfg.maxCapPct ?? cfg.maxPct ?? 10)));
   const d = m ? due(m) : 0;
-  const c = m ? loanCycle(m) : { isClosed: true, amt: 0, inst: 0 };
+  const c = m ? loanCycle(m) : { isClosed: true, amt: 0, inst: 0, activeLoan: null };
   if (!enabled || !m || d <= 0 || c.isClosed) {
     return { enabled, overdueDays: 0, overdueWeeks: 0, lateFee: 0, netWithLateFee: d, graceDays, weeklyFee, maxPct };
+  }
+  const activeLoan = c.activeLoan || {};
+  const todayYmd = ist();
+  const holidayUntil = String(activeLoan.holidayUntilDate || '').slice(0, 10);
+  if (holidayUntil && todayYmd <= holidayUntil) {
+    return { enabled, overdueDays: 0, overdueWeeks: 0, lateFee: 0, netWithLateFee: d, graceDays, weeklyFee, maxPct, isHolidayPaused: true, holidayUntilDate: holidayUntil };
   }
   const pays = (S.txns || []).filter(t => t.mid === m.id && t.type === 'pay').sort((a, b) => (a.ts || 0) - (b.ts || 0));
   const loans = (S.txns || []).filter(t => t.mid === m.id && t.type === 'loan').sort((a, b) => (a.ts || 0) - (b.ts || 0));
   const lastPayTs = pays.length ? (pays[pays.length - 1].ts || Date.now()) : (loans.length ? (loans[loans.length - 1].ts || Date.now()) : Date.now());
   const daysSince = Math.max(0, Math.floor((Date.now() - lastPayTs) / 86400000));
-  const dueCycleDays = 7 + graceDays;
+  const holidayWeeks = Math.max(0, Math.min(4, Number(activeLoan.holidayWeeks || 0)));
+  const dueCycleDays = 7 + graceDays + (pays.length === 0 ? holidayWeeks * 7 : 0);
   const overdueDays = Math.max(0, daysSince - dueCycleDays);
   const overdueWeeks = overdueDays > 0 ? Math.ceil(overdueDays / 7) : 0;
   const capRs = Math.round(((c.amt || 0) * maxPct) / 100);
   const lateFee = Math.min(capRs || (weeklyFee * 4), overdueWeeks * weeklyFee);
   return { enabled, overdueDays, overdueWeeks, lateFee, netWithLateFee: d + lateFee, graceDays, weeklyFee, maxPct };
+}
+function getGuarantorHistoryList(mid) {
+  if (!mid) return [];
+  const arr = (S.guarantorHistory && Array.isArray(S.guarantorHistory[mid])) ? S.guarantorHistory[mid] : [];
+  if (arr.length) return arr;
+  const m = mem(mid);
+  if (m && m.guarantor && m.guarantor.name) {
+    return [Object.assign({ version: 1, d: m.guarantor.updatedAt ? new Date(m.guarantor.updatedAt).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) : ist() }, m.guarantor)];
+  }
+  return [];
+}
+function getActiveLoanRestructureLock(m) {
+  if (!m) return { activeLoan: null, reqs: [], pendingReq: null, approvedReq: null, isLocked: false, endDate: '', holidayUntilDate: '', nextDueDate: '' };
+  const c = loanCycle(m);
+  const al = (!c.isClosed && c.activeLoan) ? c.activeLoan : null;
+  const allReqs = (S.restructureReqs || []).filter(r => r && r.mid === m.id);
+  const loanReqs = al
+    ? allReqs.filter(r => (al.id && r.loanId === al.id) || (!r.loanId && (!al.d || !r.d || r.d >= al.d)))
+    : allReqs;
+  const pendingReq = loanReqs.find(r => r.status === 'pending') || null;
+  const approvedReq = loanReqs.slice().reverse().find(r => r.status === 'approved') || null;
+  const isLocked = Boolean(al && (al.restructuredAt || al.restructureLocked || approvedReq));
+  const endDate = al
+    ? String(al.dueEndDate || (approvedReq && approvedReq.newEndDate) || addDaysIsoClient(al.d || ist(), (al.tenure || 20) * 7)).slice(0, 10)
+    : '';
+  const holidayUntilDate = al ? String(al.holidayUntilDate || (approvedReq && approvedReq.holidayUntilDate) || '').slice(0, 10) : '';
+  const nextDueDate = al ? String(al.nextDueDate || (approvedReq && approvedReq.nextDueDate) || '').slice(0, 10) : '';
+  return { activeLoan: al, reqs: loanReqs, pendingReq, approvedReq, isLocked, endDate, holidayUntilDate, nextDueDate };
 }
 function computeDepositMetricsClient(dep) {
   if (!dep) return null;
@@ -3006,7 +3046,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v55')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v56')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -7578,7 +7618,7 @@ const incTxt = m.income ? inr(m.income) + '/mo' : '';
 const addrTxt = m.address || (k && k.addr) || '';
 return `<div class="item" style="flex-wrap:wrap;gap:10px"><div style="flex:1;min-width:250px"><b>${esc(nm(m))}</b> <span class="mute">· ${esc(vl(vil(m.vid)))} · ${esc(m.phone)}</span> ${m.email?`<span class="chip ok" style="font-size:11px">${esc(m.email)}</span>`:`<span class="chip warn" style="font-size:11px">${tr('App & Email Missing','దరఖాస్తు & ఈమెయిల్ లేదు')}</span>`} ${isBlk?`<span class="chip bad-t">${tr('Blocked','బ్లాక్')}</span>`:''} ${m.deviceLock?`<span class="chip ok">${tr('Device Lock ON','పరికర లాక్ ఆన్')}</span>`:''} ${kVerified?`<span class="chip ok">${tr('Docs Locked ✓','డాక్స్ లాక్ ✓')}</span>`:kSubmitted?`<span class="chip warn">${tr('Verify Docs','డాక్స్ పరిశీలన')}</span>`:kReq?`<span class="chip bad-t">${tr('Sign Requested','సంతకం కోరబడింది')}</span>`:`<span class="chip">${tr('Docs Pending','డాక్స్ లేవు')}</span>`} ${renderCustomDataTags(m.customData)}
 <div class="mute" style="font-size:12px;margin-top:3px"><b>DOB:</b> ${dobTxt} · <b>${tr('Occupation','వృత్తి')}:</b> ${occTxt}${incTxt?' ('+incTxt+')':''} · <b>Aadhaar:</b> ${aadTxt}${addrTxt?' · <b>'+tr('Addr','చిరునామా')+':</b> '+esc(addrTxt):''}</div>
-<div class="mute" style="font-size:11.5px;margin-top:2px">${(m.pass||m.hasPass)?tr('PIN: Set ✓','పిన్: సెట్ చేయబడింది ✓'):tr('PIN: Not set','పిన్: ఇంకా సెట్ చేయలేదు')}${m.appSubmitted?' · '+tr('App Submitted ✓','దరఖాస్తు సమర్పించబడింది ✓'):''}${m.lastLogin&&m.lastLogin.ts?' · '+tr('Last Login:','చివరి లాగిన్:')+' '+new Date(m.lastLogin.ts).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata'}):''}</div></div>
+<div class="mute" style="font-size:11.5px;margin-top:2px">${(m.pass||m.hasPass)?tr('PIN: Set ✓','పిన్: సెట్ చేయబడింది ✓'):tr('PIN: Not set','పిన్: ఇంకా సెట్ చేయలేదు')}${m.appSubmitted?' · '+tr('App Submitted ✓','దరఖాస్తు సమర్పించబడింది ✓'):''}${m.lastLogin&&m.lastLogin.ts?' · '+tr('Last Login:','చివరి లాగిన్:')+' '+new Date(m.lastLogin.ts).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata'}):''}${m.guarantor&&m.guarantor.name?` · <b style="color:var(--ok)">Co-Borrower:</b> ${esc(m.guarantor.name)} (${esc(m.guarantor.phone||'-')})${getGuarantorHistoryList(m.id).length>1?` [${getGuarantorHistoryList(m.id).length} hist]`:''}`:''}</div></div>
 <div class="row">
   <button class="gold" onclick="viewCustomerDetailsM('${m.id}')" title="${tr('View Full Customer Profile & KYC Records','పూర్తి కస్టమర్ వివరాలు & KYC రికార్డులు చూడండి')}">${tr('Details & KYC','వివరాలు & KYC')}</button>
   <button class="ghost" onclick="resetMemberPass('${m.id}')" title="Reset Customer PIN">${tr('Reset PIN','పిన్ రీసెట్')}</button>
@@ -7858,7 +7898,7 @@ const P = S.reqs.slice().sort((a, b) => {
 });
 const appsCard = adm ? `<div class="card" style="margin-bottom:14px;border-top:3px solid var(--ok)"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px"><h3 style="margin:0">${tr('Customer Applications & Status Tracking','కస్టమర్ దరఖాస్తులు & స్టేటస్ ట్రాకింగ్')}</h3><span class="chip ${APPS.some(a=>a.status==='pending'||a.status==='under_review')?'warn':'ok'}">${APPS.filter(a=>a.status==='pending'||a.status==='under_review').length} ${tr('Pending / Review','పెండింగ్ / సమీక్ష')}</span></div>${APPS.length ? APPS.map(app => `<div class="item" style="flex-wrap:wrap;gap:10px"><div><b>${esc(app.name)}</b> · ${esc(app.phone)} · <span class="chip" style="font-size:11px">${esc(app.email||'-')}</span> <span class="chip ${app.status==='approved'||app.status==='completed'?'ok':app.status==='rejected'?'bad-t':'warn'}" style="font-size:11px">${esc((app.status||'pending').replace('_',' ').toUpperCase())}</span><div class="mute" style="margin-top:3px">${esc(vl(vil(app.vid)))} · ${esc(app.occupation||'-')} ${app.amt?`· <b>${inr(app.amt)}</b> (${app.weeks||20} wks)`:''}</div><div class="mute" style="font-size:11.5px">${esc(app.address||'')} ${app.aadhaar?`· Aadhaar: XXXX-${esc(app.aadhaar)}`:''}</div></div>${(app.status==='pending'||app.status==='under_review')?`<div class="row">${app.status==='pending'?`<button class="ghost" onclick="setAppStatusAdmin('${app.id}','under_review')">${tr('Under Review','సమీక్షలో పెట్టు')}</button>`:''}<button class="gold" onclick="approveApplicationLocal('${app.id}')">${tr('Approve ✓','ఆమోదించు ✓')}</button><button class="bad" onclick="rejectApplicationLocal('${app.id}')">${tr('Decline','తిరస్కరించు')}</button></div>`:''}</div>`).join('') : `<p class="mute">${tr('No new customer applications submitted yet.','ఇంకా కొత్త దరఖాస్తులు రాలేదు.')}</p>`}</div>` : '';
 const restReqs = (S.restructureReqs || []).filter(r => r && mem(r.mid)).slice().reverse();
-const restCard = adm ? `<div class="card" style="margin-bottom:14px;border-top:3px solid var(--warn)"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">${tr('Loan Restructuring & Hardship Extension Queue','రుణ పొడిగింపు & రీస్ట్రక్చర్ అభ్యర్థనలు')}</h3><span class="chip ${restReqs.some(r=>r.status==='pending')?'warn':'ok'}">${restReqs.filter(r=>r.status==='pending').length} ${tr('Pending','పెండింగ్')}</span></div>${restReqs.length ? restReqs.map(r => { const rm = mem(r.mid); return `<div class="item" style="flex-wrap:wrap;gap:8px"><div><b>${esc(nm(rm))}</b> · <span class="chip ${r.status==='approved'?'ok':r.status==='rejected'?'bad-t':'warn'}" style="font-size:10.5px">${esc(String(r.status||'pending').toUpperCase())}</span><div class="mute" style="font-size:12px;margin-top:2px">${tr('Extend','పొడిగింపు')}: <b>+${Number(r.extraWeeks||4)} wks</b> · ${tr('New Inst','కొత్త వాయిదా')}: <b>${inr(r.requestedInst||0)}/wk</b>${r.holidayWeeks?` · ${Number(r.holidayWeeks)}w payment holiday`:''} · ${esc(r.reason||'Hardship')}</div></div>${r.status==='pending'?`<div class="row"><button class="gold" onclick="resolveRestructureAdmin('${r.id}','approved')">${tr('Approve Restructure ✓','ఆమోదించు ✓')}</button><button class="bad" onclick="resolveRestructureAdmin('${r.id}','rejected')">${tr('Reject','తిరస్కరించు')}</button></div>`:''}</div>`; }).join('') : `<p class="mute" style="font-size:12.5px">${tr('No borrower restructuring requests submitted.','ఇంకా రీస్ట్రక్చర్ అభ్యర్థనలు లేవు.')}</p>`}</div>` : '';
+const restCard = adm ? `<div class="card" style="margin-bottom:14px;border-top:3px solid var(--warn)"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">${tr('Loan Restructuring & Hardship Extension Queue','రుణ పొడిగింపు & రీస్ట్రక్చర్ అభ్యర్థనలు')}</h3><span class="chip ${restReqs.some(r=>r.status==='pending')?'warn':'ok'}">${restReqs.filter(r=>r.status==='pending').length} ${tr('Pending','పెండింగ్')}</span></div>${restReqs.length ? restReqs.map(r => { const rm = mem(r.mid); const rl = getActiveLoanRestructureLock(rm); const gNm = rm && rm.guarantor && rm.guarantor.name ? `${rm.guarantor.name} (${rm.guarantor.phone||'-'})` : ''; return `<div class="item" style="flex-wrap:wrap;gap:8px"><div><b>${esc(nm(rm))}</b>${r.loanAmt?` (${inr(r.loanAmt)} ${tr('loan','రుణం')})`:''} · <span class="chip ${r.status==='approved'?'ok':r.status==='rejected'?'bad-t':'warn'}" style="font-size:10.5px">${esc(String(r.status||'pending').toUpperCase())}${r.status==='approved'?' · LOCKED (1/1)':''}</span><div class="mute" style="font-size:12px;margin-top:2px">${tr('Extend','పొడిగింపు')}: <b>+${Number(r.extraWeeks||4)} wks</b> · ${tr('New Inst','కొత్త వాయిదా')}: <b>${inr(r.appliedInst||r.requestedInst||0)}/wk</b>${r.holidayWeeks?` · ${Number(r.holidayWeeks)}w payment holiday${r.holidayUntilDate?` (till ${esc(r.holidayUntilDate)})`:''}`:''}${(r.newEndDate||rl.endDate)?` · <b>${tr('New End Date','కొత్త ముగింపు తేదీ')}: ${esc(r.newEndDate||rl.endDate)}</b>`:''} · ${esc(r.reason||'Hardship')}${gNm?` · Co-Borrower: <b>${esc(gNm)}</b>`:''}</div></div>${r.status==='pending'?`<div class="row"><button class="gold" onclick="resolveRestructureAdmin('${r.id}','approved')">${tr('Approve Restructure ✓','ఆమోదించు ✓')}</button><button class="bad" onclick="resolveRestructureAdmin('${r.id}','rejected')">${tr('Reject','తిరస్కరించు')}</button></div>`:''}</div>`; }).join('') : `<p class="mute" style="font-size:12.5px">${tr('No borrower restructuring requests submitted.','ఇంకా రీస్ట్రక్చర్ అభ్యర్థనలు లేవు.')}</p>`}</div>` : '';
 return appsCard + restCard + `<div class="card"><h3>${adm?tr('Disburse a loan','రుణం మంజూరు చేయండి'):tr('Request a loan','రుణం అభ్యర్థించండి')}</h3><div class="row"><div class="grow"><label for="lm">${tr('Member','సభ్యుడు')}</label><select id="lm">${active().slice().sort((a,b)=>nm(a).localeCompare(nm(b))).map(m=>{const k=S.kyc&&S.kyc[m.id];const kTag=k&&k.status==='verified'?' [Docs Locked ✓]':k&&k.status==='submitted'?' [Verify Pending]':'';return `<option value="${m.id}">${esc(nm(m))} · ${esc(vl(vil(m.vid)))} (${esc(m.phone||'')})${kTag}</option>`;}).join('')}</select></div><div class="grow"><label for="la">${tr('Principal','అసలు')}</label><input id="la" type="number" data-live="1" oninput="calcNewLoanPreview(this.value)"></div><div class="grow"><label for="lr">${tr('Repayable','చెల్లించాల్సినది')}</label><input id="lr" type="number" data-live="1" oninput="this.dataset.auto='0'"></div><div class="grow"><label for="li">${tr('Installment','వాయిదా')}</label><input id="li" type="number" data-live="1" oninput="this.dataset.auto='0'"></div></div><div class="err" id="le"></div><div class="row"><button class="gold" onclick="${adm?'disb()':'reqL()'}">${adm?tr('Disburse','మంజూరు'):tr('Submit request','అభ్యర్థన పంపు')}</button>${adm?'':`<button class="ghost" onclick="openUrgencyLoanM($('#lm')?.value||'')">${tr('Quarterly Urgency Loan (With Proofs)','త్రైమాసిక అత్యవసర రుణం')}</button>`}</div></div>
 <div class="card"><h3>${tr('Approval queue','ఆమోద క్యూ')} (${P.filter(p=>mem(p.mid)).length})</h3>${(()=>{const nlPaged=renderListSliceWithPager('nl_reqs',P.filter(p=>mem(p.mid)),p => {
   const m = mem(p.mid);
@@ -10264,6 +10304,9 @@ async function viewCustomerDetailsM(id) {
   const uSt = getMemberQuarterlyUrgencyStatus(id);
   const gInfo = m.guarantor && m.guarantor.name ? `${m.guarantor.name} (${m.guarantor.relation || 'Co-Borrower'}) · ${m.guarantor.phone || '-'}` : tr('Not linked yet','ఇంకా జతచేయలేదు');
   const kHist = Array.isArray((S.kycHistory || {})[id]) ? (S.kycHistory || {})[id] : [];
+  const gHist = getGuarantorHistoryList(id);
+  const restLock = getActiveLoanRestructureLock(m);
+  const restHist = (S.restructureReqs || []).filter(r => r && r.mid === id);
   const aImg = k ? safeMediaUrl(k.aadharPhoto || k.photo || '') : '';
   const xImg = k ? safeMediaUrl(k.xeroxPhoto || '') : '';
   const sImg = k ? safeMediaUrl(k.digSign || '') : '';
@@ -10282,8 +10325,9 @@ async function viewCustomerDetailsM(id) {
     ['Aadhaar Last 4', 'XXXX-XXXX-' + (m.aadhaarLast4 || (k && k.aadhaar) || 'XXXX')],
     [tr('Trust Score & Limit','ట్రస్ట్ స్కోర్ & పరిమితి'), `${ts.score}/900 (${ts.tier}) · ${inr(ts.limit)}`],
     [tr('Active Loan Balance','ప్రస్తుత రుణ బకాయి'), `${inr(d)} left (${inr(p)} paid / ${inr(l.repay)} repayable)`],
-    [tr('Late Fee Status','ఆలస్యపు రుసుము'), lf.lateFee > 0 ? `${inr(lf.lateFee)} (${lf.overdueWeeks}w overdue)` : tr('None / On Schedule ✓','సమయానికి చెల్లింపు ✓')],
-    [tr('Guarantor / Co-Borrower','హామీదారు / సహ-రుణగ్రహీత'), gInfo],
+    [tr('Restructure & Due End Date','రీస్ట్రక్చర్ & ముగింపు తేదీ'), restLock.activeLoan ? `${restLock.isLocked ? 'Locked (1/1 Used)' : (restLock.pendingReq ? 'Pending Review' : 'Eligible (0/1)')} · End: ${restLock.endDate || '-'}${restLock.holidayUntilDate ? ' · Holiday Till: ' + restLock.holidayUntilDate : ''}` : tr('No active loan','యాక్టివ్ రుణం లేదు')],
+    [tr('Late Fee Status','ఆలస్యపు రుసుము'), lf.isHolidayPaused ? tr(`Holiday Paused until ${lf.holidayUntilDate} · ₹0 Fee ✓`, `వాయిదా విరామం ${lf.holidayUntilDate} వరకు · ₹0 ✓`) : lf.lateFee > 0 ? `${inr(lf.lateFee)} (${lf.overdueWeeks}w overdue)` : tr('None / On Schedule ✓','సమయానికి చెల్లింపు ✓')],
+    [tr('Guarantor / Co-Borrower','హామీదారు / సహ-రుణగ్రహీత'), `${gInfo}${gHist.length ? ` (${gHist.length} saved)` : ''}`],
     [tr('Quarterly Urgency Slot','త్రైమాసిక అత్యవసర అవకాశం'), `${uSt.qInfo.key}: ${uSt.eligible ? tr('Available (1/1)','అందుబాటులో ఉంది') : tr('Used on ','వాడబడింది: ') + (uSt.usedReq ? uSt.usedReq.d : '-')}`],
     [tr('Security & Activation','భద్రత & యాక్టివేషన్'), `${m.activated ? 'Activated ✓' : 'Not Activated'} · ${m.deviceLock ? 'Device Locked' : 'Unlocked'} · PIN ${(m.pass || m.hasPass) ? 'Set ✓' : 'Not Set'}`],
     ...cfRows
@@ -10316,6 +10360,8 @@ async function viewCustomerDetailsM(id) {
         </div>
       ` : `<p class="mute" style="margin:6px 0 0;font-size:12.5px">${tr('No Aadhaar or Xerox KYC photos uploaded by this customer yet.','ఈ కస్టమర్ ఇంకా KYC ఫోటోలు అప్‌లోడ్ చేయలేదు.')}</p>`}
       ${kHist.length ? `<div style="margin-top:10px;background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px 10px"><b style="font-size:11.5px;color:var(--brass)">${tr('Document Version History (Audit Trail)','డాక్యుమెంట్ వెర్షన్ చరిత్ర')} (${kHist.length})</b>${kHist.slice(-5).reverse().map(hv => `<div class="mute" style="font-size:11px;margin-top:3px"><b>v${hv.version}</b> · ${esc(String(hv.status||'').toUpperCase())} · ${esc(hv.d||'-')} · Aadhaar XXXX-${esc(hv.aadhaar||'XXXX')} ${hv.reason?'('+esc(hv.reason)+')':''}</div>`).join('')}</div>` : ''}
+      ${gHist.length ? `<div style="margin-top:10px;background:var(--well);border:1px solid var(--ok-border);border-radius:6px;padding:8px 10px"><b style="font-size:11.5px;color:var(--ok)">${tr('Co-Borrower / Guarantor History (Saved Audit Log)','సహ-రుణగ్రహీత / హామీదారు చరిత్ర')} (${gHist.length})</b>${gHist.slice().reverse().map((gh, idx) => `<div class="mute" style="font-size:11px;margin-top:4px"><b>v${gh.version || (gHist.length - idx)}</b> · <b>${esc(gh.name || '-')}</b> (${esc(gh.relation || 'Co-Borrower')}) · ${esc(gh.phone || '-')}${gh.address ? ' · ' + esc(gh.address) : ''}${gh.loanAmt ? ' · Loan: ' + inr(gh.loanAmt) : ''} · ${esc(gh.d || '-')} ${gh.updatedBy ? '· by ' + esc(gh.updatedBy) : ''}</div>`).join('')}</div>` : ''}
+      ${restHist.length ? `<div style="margin-top:10px;background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px 10px"><b style="font-size:11.5px;color:var(--warn)">${tr('Loan Restructure History','రుణ పొడిగింపు చరిత్ర')} (${restHist.length})</b>${restHist.slice().reverse().map(rh => `<div class="mute" style="font-size:11px;margin-top:3px"><b>${esc(String(rh.status||'pending').toUpperCase())}</b> · +${Number(rh.extraWeeks||0)}w (${inr(rh.appliedInst||rh.requestedInst||0)}/wk) · ${rh.newEndDate ? 'End: ' + esc(rh.newEndDate) : esc(rh.d||'-')}${rh.holidayUntilDate ? ' · Holiday: ' + esc(rh.holidayUntilDate) : ''} · ${esc(rh.reason||'')}</div>`).join('')}</div>` : ''}
     </div>
     <div class="row" style="margin-top:14px">
       <button class="ghost" onclick="closeM();editMM('${m.id}')">${tr('Edit Profile & DOB','ప్రొఫైల్ & DOB సవరించు')}</button>
@@ -10370,22 +10416,26 @@ function openGuarantorM(mid) {
   const m = mem(mid);
   if (!m) return;
   const g = m.guarantor || {};
+  const gHist = getGuarantorHistoryList(mid);
   openM(`
     <span class="chip ok">${tr('GUARANTOR / CO-BORROWER RECORD','హామీదారు / సహ-రుణగ్రహీత వివరాలు')}</span>
     <h3 style="margin:8px 0 4px">${esc(nm(m))}</h3>
-    <p class="mute" style="font-size:12.5px;margin-bottom:10px">${tr('Record co-signer / family guarantor contact details for risk protection and Promissory Note sync.','భద్రత కోసం హామీదారు పేరు, ఫోన్ నంబర్ మరియు సంబంధాన్ని నమోదు చేయండి.')}</p>
-    <label for="gr_name">${tr('Guarantor Full Name *','హామీదారు పూర్తి పేరు *')}</label>
+    <p class="mute" style="font-size:12.5px;margin-bottom:10px">${tr('Record co-signer / family guarantor contact details. Every saved entry is archived permanently in Co-Borrower History.','భద్రత కోసం హామీదారు పేరు, ఫోన్ నంబర్ మరియు సంబంధాన్ని నమోదు చేయండి. ప్రతి రికార్డు చరిత్రలో భద్రపరచబడుతుంది.')}</p>
+    <label for="gr_name">${tr('Co-Borrower / Guarantor Full Name *','హామీదారు పూర్తి పేరు *')}</label>
     <input id="gr_name" value="${esc(g.name || '')}" placeholder="e.g. Srinivas Rao">
-    <label for="gr_phone">${tr('Guarantor 10-Digit Mobile *','హామీదారు మొబైల్ నంబర్ *')}</label>
+    <label for="gr_phone">${tr('Co-Borrower 10-Digit Mobile *','హామీదారు మొబైల్ నంబర్ *')}</label>
     <input id="gr_phone" maxlength="10" inputmode="numeric" value="${esc(g.phone || '')}" placeholder="10-digit mobile">
     <label for="gr_rel">${tr('Relationship','సంబంధం')}</label>
     <input id="gr_rel" value="${esc(g.relation || '')}" placeholder="Spouse / Brother / Business Partner">
-    <label for="gr_addr">${tr('Guarantor Village / Address','హామీదారు చిరునామా')}</label>
+    <label for="gr_addr">${tr('Village / Address','హామీదారు చిరునామా')}</label>
     <input id="gr_addr" value="${esc(g.address || '')}" placeholder="Village & house address">
+    <label for="gr_asset">${tr('Surety / Asset / Aadhaar Last-4 (Optional)','ఆస్తి / ఆధార్ చివరి 4 అంకెలు (ఐచ్ఛికం)')}</label>
+    <input id="gr_asset" value="${esc(g.asset || g.idNo || '')}" placeholder="e.g. Agricultural Land / House / XXXX-1234">
+    ${gHist.length ? `<div style="margin-top:10px;background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px 10px;max-height:110px;overflow:auto"><b style="font-size:11.5px;color:var(--ok)">${tr('Saved Co-Borrower History','సేవ్ చేసిన హామీదారుల చరిత్ర')} (${gHist.length})</b>${gHist.slice().reverse().map((gh, idx) => `<div class="mute" style="font-size:11px;margin-top:3px"><b>v${gh.version || (gHist.length - idx)}</b> · ${esc(gh.name || '-')} (${esc(gh.relation || 'Co-Borrower')}) · ${esc(gh.phone || '-')}${gh.loanAmt ? ' · ' + inr(gh.loanAmt) : ''} · ${esc(gh.d || '-')}</div>`).join('')}</div>` : ''}
     <div class="err" id="gr_err"></div>
     <div class="row" style="margin-top:12px">
       <button type="button" class="ghost" onclick="closeM()">${tr('Cancel','రద్దు')}</button>
-      <button type="button" id="gr_save_btn" class="gold grow" onclick="saveGuarantor('${esc(m.id)}')">${tr('Save Guarantor Details ✓','హామీదారు వివరాలు సేవ్ చేయండి ✓')}</button>
+      <button type="button" id="gr_save_btn" class="gold grow" onclick="saveGuarantor('${esc(m.id)}')">${tr('Save Co-Borrower & History ✓','హామీదారు వివరాలు సేవ్ చేయండి ✓')}</button>
     </div>
   `);
 }
@@ -10394,33 +10444,59 @@ async function saveGuarantor(mid) {
   const phone = ($('#gr_phone')?.value || '').trim().replace(/\D/g, '').slice(-10);
   const relation = ($('#gr_rel')?.value || '').trim();
   const address = ($('#gr_addr')?.value || '').trim();
+  const asset = ($('#gr_asset')?.value || '').trim();
   const errEl = $('#gr_err');
-  if (name.length < 2) { if (errEl) errEl.textContent = tr('Enter guarantor name', 'హామీదారు పేరు నమోదు చేయండి'); return; }
+  if (errEl) errEl.textContent = '';
+  if (name.length < 2) { if (errEl) errEl.textContent = tr('Enter co-borrower / guarantor name', 'హామీదారు పేరు నమోదు చేయండి'); return; }
   if (!/^[6-9]\d{9}$/.test(phone)) { if (errEl) errEl.textContent = tr('Enter valid 10-digit mobile number', 'సరైన 10 అంకెల మొబైల్ నమోదు చేయండి'); return; }
-  const guarantor = { name, phone, relation: relation || 'Co-Borrower', address, updatedAt: Date.now() };
+  const guarantor = { name, phone, relation: relation || 'Co-Borrower', address, asset, updatedAt: Date.now() };
   const m = mem(mid);
-  if (m) { m.guarantor = guarantor; m.updatedAt = Date.now(); }
-  if (!isDemoPreviewSession() && typeof fetch === 'function') {
+  const c = m ? loanCycle(m) : null;
+  if (typeof fetch === 'function') {
     try {
-      const btn = $('#gr_save_btn'); if (btn) { btn.disabled = true; }
+      const btn = $('#gr_save_btn'); if (btn) btn.disabled = true;
       const auth = getApiAuthPayload();
-      const body = isStaff()
-        ? Object.assign({ action: 'sync', db: S }, auth)
-        : Object.assign({ action: 'customer_update', guarantor }, auth);
+      const body = Object.assign({ action: 'save_guarantor', mid, guarantor }, auth);
       const res = await safeFetch('/api/db', { method: 'POST', credentials: 'same-origin', headers: getStaffHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) });
       const out = res ? await res.json().catch(() => null) : null;
       if (!res || !res.ok || !out || !out.ok) {
-        if (errEl) errEl.textContent = (out && out.error) || tr('Could not save guarantor', 'సేవ్ కాలేదు');
+        if (errEl) errEl.textContent = (out && out.error) || tr('Could not save co-borrower / guarantor', 'సేవ్ కాలేదు');
         if (btn) btn.disabled = false;
         return;
       }
+      if (m) { m.guarantor = out.guarantor || guarantor; m.updatedAt = Date.now(); }
+      S.guarantorHistory = (S.guarantorHistory && typeof S.guarantorHistory === 'object') ? S.guarantorHistory : {};
+      if (Array.isArray(out.guarantorHistory)) {
+        S.guarantorHistory[mid] = out.guarantorHistory;
+      } else {
+        const curH = Array.isArray(S.guarantorHistory[mid]) ? S.guarantorHistory[mid] : [];
+        curH.push(Object.assign({ version: curH.length + 1, loanId: (c && c.activeLoan && c.activeLoan.id) || '', loanAmt: c ? Number(c.amt || 0) : 0, d: ist(), ts: Date.now() }, (out.guarantor || guarantor)));
+        S.guarantorHistory[mid] = curH;
+      }
       if (out._rev) S._rev = Number(out._rev);
-    } catch (e) {}
-  } else if (!isDemoPreviewSession()) {
-    save({ immediate: true });
+      if (typeof window !== 'undefined') {
+        window.__lastLocalMutationTs = Date.now();
+        window.__localMutSeq = (window.__localMutSeq || 0) + 1;
+        window.__lastDbEtag = '';
+      }
+      if (!isStaff() && !S.isDemoAccount && !S.isReadOnlyDemo) {
+        try { localStorage.setItem('g_cust_db', JSON.stringify(S)); } catch (e) {}
+      }
+    } catch (e) {
+      if (errEl) errEl.textContent = tr('Network error — please retry', 'నెట్‌వర్క్ లోపం');
+      const btn = $('#gr_save_btn'); if (btn) btn.disabled = false;
+      return;
+    }
+  } else {
+    if (m) { m.guarantor = guarantor; m.updatedAt = Date.now(); }
+    S.guarantorHistory = (S.guarantorHistory && typeof S.guarantorHistory === 'object') ? S.guarantorHistory : {};
+    const curH = Array.isArray(S.guarantorHistory[mid]) ? S.guarantorHistory[mid] : [];
+    curH.push(Object.assign({ version: curH.length + 1, loanId: (c && c.activeLoan && c.activeLoan.id) || '', loanAmt: c ? Number(c.amt || 0) : 0, d: ist(), ts: Date.now() }, guarantor));
+    S.guarantorHistory[mid] = curH;
+    if (!isDemoPreviewSession()) save({ immediate: true });
   }
   closeM();
-  toast(tr('Guarantor details saved ✓', 'హామీదారు వివరాలు సేవ్ అయ్యాయి ✓'));
+  toast(tr('Co-Borrower details & history saved ✓', 'హామీదారు వివరాలు & చరిత్ర సేవ్ అయ్యాయి ✓'));
   draw();
 }
 
@@ -10475,19 +10551,59 @@ function openRestructureM(mid) {
   const d = due(m);
   if (d <= 0) return toast(tr('No active loan balance to restructure', 'రీస్ట్రక్చర్ చేయడానికి బకాయి లేదు'));
   const l = loanOf(m);
+  const c = loanCycle(m);
+  const lockInfo = getActiveLoanRestructureLock(m);
+  if (lockInfo.isLocked) {
+    const ar = lockInfo.approvedReq || {};
+    return openM(`
+      <span class="chip ok">${tr('RESTRUCTURE APPLIED & LOCKED (1/1 PER LOAN)','రీస్ట్రక్చర్ ఆమోదించబడింది & లాక్ (1/1)')}</span>
+      <h3 style="margin:8px 0 4px">${inr(l.amt)} ${tr('Active Loan Already Restructured','ప్రస్తుత రుణానికి ఇప్పటికే రీస్ట్రక్చర్ అయింది')}</h3>
+      <p class="mute" style="font-size:12.5px;line-height:1.6">${tr('Strict Policy: Only 1 restructure is allowed per active loan amount. This loan is locked until current dues are cleared; any new loan after payoff unlocks a fresh restructure option.','ఒక రుణ మొత్తానికి కేవలం 1 రీస్ట్రక్చర్ మాత్రమే అనుమతించబడుతుంది. ఈ రుణం క్లియర్ అయ్యేవరకు లాక్ చేయబడింది.')}</p>
+      <div style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:13px;line-height:1.75">
+        <div style="display:flex;justify-content:space-between"><span>${tr('Approved Extension','ఆమోదించిన పొడిగింపు')}:</span><b>+${Number(ar.extraWeeks || 6)} wks</b></div>
+        <div style="display:flex;justify-content:space-between"><span>${tr('Updated Weekly Installment','కొత్త వారపు వాయిదా')}:</span><b style="color:var(--ok)">${inr(l.inst)} / wk</b></div>
+        <div style="display:flex;justify-content:space-between"><span>${tr('Updated Final End Date','కొత్త ముగింపు తేదీ')}:</span><b style="color:var(--brass)">${esc(lockInfo.endDate || '-')}</b></div>
+        ${lockInfo.holidayUntilDate ? `<div style="display:flex;justify-content:space-between"><span>${tr('Payment Holiday Active Until','వాయిదా విరామం తేదీ వరకు')}:</span><b style="color:var(--ok)">${esc(lockInfo.holidayUntilDate)}</b></div>` : ''}
+        ${lockInfo.nextDueDate ? `<div style="display:flex;justify-content:space-between"><span>${tr('Next Installment Date','తదుపరి వాయిదా తేదీ')}:</span><b>${esc(lockInfo.nextDueDate)}</b></div>` : ''}
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button type="button" class="gold grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
+      </div>
+    `);
+  }
+  if (lockInfo.pendingReq) {
+    const pr = lockInfo.pendingReq;
+    return openM(`
+      <span class="chip warn">${tr('RESTRUCTURE PENDING ADMIN REVIEW','అడ్మిన్ పరిశీలనలో ఉంది')}</span>
+      <h3 style="margin:8px 0 4px">${inr(l.amt)} ${tr('Loan Restructure Requested','రీస్ట్రక్చర్ అభ్యర్థన పెండింగ్')}</h3>
+      <p class="mute" style="font-size:12.5px;line-height:1.6">${tr('Your request for this loan is awaiting Admin decision. Another request cannot be placed while pending.','మీ అభ్యర్థన అడ్మిన్ పరిశీలనలో ఉంది.')}</p>
+      <div style="background:var(--well);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:13px;line-height:1.75">
+        <div style="display:flex;justify-content:space-between"><span>${tr('Requested Extension','కోరిన పొడిగింపు')}:</span><b>+${Number(pr.extraWeeks || 6)} wks</b></div>
+        ${pr.newEndDate ? `<div style="display:flex;justify-content:space-between"><span>${tr('Projected New End Date','అంచనా ముగింపు తేదీ')}:</span><b>${esc(pr.newEndDate)}</b></div>` : ''}
+        ${pr.holidayUntilDate ? `<div style="display:flex;justify-content:space-between"><span>${tr('Requested Holiday Until','వాయిదా విరామం')}:</span><b>${esc(pr.holidayUntilDate)}</b></div>` : ''}
+      </div>
+      <div class="row" style="margin-top:14px"><button type="button" class="ghost grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button></div>
+    `);
+  }
+  const al = c.activeLoan || {};
+  const baseDate = String(al.d || ist()).slice(0, 10);
+  const oldTenure = Math.max(4, Number(al.tenure || 20));
   const remW = Math.max(1, Math.ceil(d / Math.max(1, l.inst || 1)));
+  const initEndDate = addDaysIsoClient(baseDate, (oldTenure + 6) * 7);
+  const initHolEnd = addDaysIsoClient(ist(), 7);
   openM(`
-    <span class="chip warn">${tr('HARDSHIP LOAN RESTRUCTURING','కష్టకాల రుణ పొడిగింపు')}</span>
+    <span class="chip warn">${tr('HARDSHIP LOAN RESTRUCTURING · ONCE PER LOAN','కష్టకాల రుణ పొడిగింపు · రుణానికి 1 సారి మాత్రమే')}</span>
     <h3 style="margin:8px 0 4px">${tr('Request Tenure Extension / Payment Holiday','కాలపరిమితి పొడిగింపు అభ్యర్థన')}</h3>
-    <p class="mute" style="font-size:12.5px;margin-bottom:10px">${tr('Facing medical, crop, or family hardship? Request additional weeks to lower your weekly installment. Requires Admin approval.','వైద్య లేదా కుటుంబ కష్ట సమయాల్లో మీ వారపు వాయిదాను తగ్గించుకోవడానికి అదనపు వారాలు అడగండి.')}</p>
+    <p class="mute" style="font-size:12.5px;margin-bottom:10px">${tr('Only 1 restructure is permitted per active loan amount. Once approved, weekly schedule & closing date update and lock until this loan is cleared.','ఒక రుణ మొత్తానికి కేవలం 1 సారి మాత్రమే అవకాశం ఉంటుంది. ఆమోదం తర్వాత కొత్త తేదీ లాక్ చేయబడుతుంది.')}</p>
     <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin-bottom:10px;font-size:12.5px">
-      ${tr('Current Due','ప్రస్తుత బకాయి')}: <b>${inr(d)}</b> · ${tr('Current Inst','ప్రస్తుత వాయిదా')}: <b>${inr(l.inst)}/wk</b> (${remW} wks)
+      ${tr('Current Due','ప్రస్తుత బకాయి')}: <b>${inr(d)}</b> · ${tr('Current Inst','ప్రస్తుత వాయిదా')}: <b>${inr(l.inst)}/wk</b> (${remW} wks) · ${tr('Old End Date','పాత ముగింపు తేదీ')}: <b>${esc(al.dueEndDate || addDaysIsoClient(baseDate, oldTenure * 7))}</b>
     </div>
     <label for="rs_ext">${tr('Extra Weeks Needed (2 to 24 weeks)','అదనపు వారాలు (2 - 24 వారాలు)')}</label>
-    <input id="rs_ext" type="number" min="2" max="24" value="6" oninput="(function(ex){var nw=Math.max(1,${remW}+Number(ex||0));var ni=Math.max(50,Math.ceil(${d}/nw));$('#rs_prev').textContent=nw+' wks · '+inr(ni)+'/wk';})(this.value)">
-    <div class="mute" style="font-size:12px;margin:4px 0 8px">${tr('Estimated New Schedule','కొత్త అంచనా వాయిదా')}: <b id="rs_prev" style="color:var(--ok)">${remW + 6} wks · ${inr(Math.max(50, Math.ceil(d / (remW + 6))))}/wk</b></div>
+    <input id="rs_ext" type="number" min="2" max="24" value="6" oninput="window._updateRestPrev()">
+    <div class="mute" style="font-size:12px;margin:4px 0 8px">${tr('New Schedule & End Date','కొత్త వాయిదా & ముగింపు తేదీ')}: <b id="rs_prev" style="color:var(--ok)">${remW + 6} wks · ${inr(Math.max(50, Math.ceil(d / (remW + 6))))}/wk · Ends ${esc(initEndDate)}</b></div>
     <label for="rs_hol">${tr('Payment Holiday Weeks (0 to 4 weeks pause)','వాయిదా విరామం (0 - 4 వారాలు)')}</label>
-    <input id="rs_hol" type="number" min="0" max="4" value="1">
+    <input id="rs_hol" type="number" min="0" max="4" value="1" oninput="window._updateRestPrev()">
+    <div class="mute" style="font-size:11.5px;margin:3px 0 8px" id="rs_hol_prev">${tr('Holiday pause until','వాయిదా విరామం తేదీ వరకు')}: <b>${esc(initHolEnd)}</b></div>
     <label for="rs_reason">${tr('Hardship Reason (min 8 chars) *','కారణం (కనీసం 8 అక్షరాలు) *')}</label>
     <textarea id="rs_reason" rows="2" placeholder="Explain temporary hardship or crop/medical delay"></textarea>
     <div class="err" id="rs_err"></div>
@@ -10496,15 +10612,31 @@ function openRestructureM(mid) {
       <button type="button" id="rs_btn" class="gold grow" onclick="submitClientRestructure('${esc(m.id)}')">${tr('Submit Restructure Request →','అభ్యర్థన పంపండి →')}</button>
     </div>
   `);
+  window._updateRestPrev = function () {
+    const ex = Math.max(2, Math.min(24, Number($('#rs_ext')?.value || 6)));
+    const hl = Math.max(0, Math.min(4, Number($('#rs_hol')?.value || 0)));
+    const nw = Math.max(2, remW + ex);
+    const ni = Math.max(50, Math.ceil(d / nw));
+    const ned = addDaysIsoClient(baseDate, (oldTenure + ex) * 7);
+    const pr = $('#rs_prev');
+    if (pr) pr.textContent = `${nw} wks · ${inr(ni)}/wk · Ends ${ned}`;
+    const hp = $('#rs_hol_prev');
+    if (hp) hp.innerHTML = hl > 0 ? `${tr('Holiday pause until','వాయిదా విరామం తేదీ వరకు')}: <b>${esc(addDaysIsoClient(ist(), hl * 7))}</b>` : tr('No holiday pause (tenure extension only)', 'వాయిదా విరామం లేదు');
+  };
 }
 async function submitClientRestructure(mid) {
   const m = mem(mid); if (!m) return;
+  const lockInfo = getActiveLoanRestructureLock(m);
+  if (lockInfo.isLocked || lockInfo.pendingReq) {
+    toast(lockInfo.isLocked ? tr('Restructure already used & locked for this loan amount.', 'ఈ రుణానికి రీస్ట్రక్చర్ ఇప్పటికే లాక్ అయింది.') : tr('Restructure request already pending review.', 'అభ్యర్థన పెండింగ్‌లో ఉంది.'));
+    return closeM();
+  }
   const extraWeeks = Math.max(2, Math.min(24, Number($('#rs_ext')?.value || 4)));
   const holidayWeeks = Math.max(0, Math.min(4, Number($('#rs_hol')?.value || 0)));
   const reason = ($('#rs_reason')?.value || '').trim();
   const errEl = $('#rs_err');
   if (reason.length < 8) { if (errEl) errEl.textContent = tr('Please enter at least 8 characters describing the reason', 'కనీసం 8 అక్షరాలతో కారణం రాయండి'); return; }
-  const d = due(m), l = loanOf(m), remW = Math.max(1, Math.ceil(d / Math.max(1, l.inst || 1)));
+  const d = due(m), l = loanOf(m), c = loanCycle(m), remW = Math.max(1, Math.ceil(d / Math.max(1, l.inst || 1)));
   const newInst = Math.max(50, Math.ceil(d / Math.max(1, remW + extraWeeks)));
   if (typeof fetch === 'function') {
     const btn = $('#rs_btn'); if (btn) btn.disabled = true;
@@ -10512,7 +10644,7 @@ async function submitClientRestructure(mid) {
       const res = await safeFetch('/api/db', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(Object.assign({ action: 'request_restructure', mid, restructureType: holidayWeeks > 0 ? 'payment_holiday' : 'tenure_extension', extraWeeks, holidayWeeks, requestedInst: newInst, reason }, getApiAuthPayload()))
+        body: JSON.stringify(Object.assign({ action: 'request_restructure', mid, loanId: (c && c.activeLoan && c.activeLoan.id) || '', restructureType: holidayWeeks > 0 ? 'payment_holiday' : 'tenure_extension', extraWeeks, holidayWeeks, requestedInst: newInst, reason }, getApiAuthPayload()))
       });
       const out = res ? await res.json().catch(() => null) : null;
       if (!res || !res.ok || !out || !out.ok) {
@@ -10526,6 +10658,14 @@ async function submitClientRestructure(mid) {
         if (!S.restructureReqs.some(x => x && x.id === addedR.id)) S.restructureReqs.push(addedR);
       }
       if (out._rev) S._rev = Number(out._rev);
+      if (typeof window !== 'undefined') {
+        window.__lastLocalMutationTs = Date.now();
+        window.__localMutSeq = (window.__localMutSeq || 0) + 1;
+        window.__lastDbEtag = '';
+      }
+      if (!isStaff() && !S.isDemoAccount && !S.isReadOnlyDemo) {
+        try { localStorage.setItem('g_cust_db', JSON.stringify(S)); } catch (e) {}
+      }
     } catch (e) {
       if (errEl) errEl.textContent = tr('Network error — please retry', 'నెట్‌వర్క్ లోపం — మళ్లీ ప్రయత్నించండి');
       if (btn) btn.disabled = false;
@@ -10533,7 +10673,7 @@ async function submitClientRestructure(mid) {
     }
   } else {
     S.restructureReqs = S.restructureReqs || [];
-    S.restructureReqs.push({ id: uid(), mid, extraWeeks, holidayWeeks, currentDue: d, currentInst: l.inst, requestedInst: newInst, reason, status: 'pending', d: ist(), ts: Date.now() });
+    S.restructureReqs.push({ id: uid(), mid, loanId: (c && c.activeLoan && c.activeLoan.id) || '', loanAmt: Number(l.amt || 0), extraWeeks, holidayWeeks, currentDue: d, currentInst: l.inst, requestedInst: newInst, reason, status: 'pending', d: ist(), ts: Date.now() });
   }
   closeM();
   toast(tr('Restructuring request sent to Admin ✓', 'రీస్ట్రక్చర్ అభ్యర్థన అడ్మిన్‌కు పంపబడింది ✓'));
@@ -10554,13 +10694,25 @@ async function resolveRestructureAdmin(reqId, act) {
     if (!res || !res.ok || !out || !out.ok) return toast((out && out.error) || tr('Could not update restructure request', 'అప్‌డేట్ విఫలమైంది'));
     const updR = out.restructureReq || out.restructure;
     if (updR) Object.assign(r, updR);
-    if (out.txns) S.txns = mergeUnique(S.txns || [], out.txns);
+    if (out.loanTxn && out.loanTxn.id) {
+      S.txns = S.txns || [];
+      const ti = S.txns.findIndex(t => t && t.id === out.loanTxn.id);
+      if (ti >= 0) Object.assign(S.txns[ti], out.loanTxn);
+      else S.txns.push(out.loanTxn);
+    } else if (out.txns) {
+      S.txns = mergeUnique(S.txns || [], out.txns);
+    }
     if (out._rev) S._rev = Number(out._rev);
+    if (typeof window !== 'undefined') {
+      window.__lastLocalMutationTs = Date.now();
+      window.__localMutSeq = (window.__localMutSeq || 0) + 1;
+      window.__lastDbEtag = '';
+    }
   } else {
     r.status = act;
     r.resolvedAt = Date.now();
   }
-  toast(act === 'approved' ? tr('Restructure approved & weekly schedule updated ✓', 'రీస్ట్రక్చర్ ఆమోదించబడింది ✓') : tr('Restructure request declined', 'అభ్యర్థన తిరస్కరించబడింది'));
+  toast(act === 'approved' ? tr('Restructure approved, dates updated & locked ✓', 'రీస్ట్రక్చర్ ఆమోదించబడింది ✓') : tr('Restructure request declined', 'అభ్యర్థన తిరస్కరించబడింది'));
   draw();
 }
 
@@ -12714,7 +12866,9 @@ function client(){
           const myApps = (S.applications || []).filter(a => a && (a.mid === m.id || a.phone === m.phone));
           const latApp = myApps.length ? myApps[myApps.length - 1] : null;
           const myRest = (S.restructureReqs || []).filter(r => r && r.mid === m.id).slice(-1)[0] || null;
+          const restLock = getActiveLoanRestructureLock(m);
           const g = m.guarantor && m.guarantor.name ? m.guarantor : null;
+          const gHist = getGuarantorHistoryList(m.id);
           const dynOff = calcDynamicLoanOfferClient(m, 10000, 20);
           return `
             ${latApp ? (() => {
@@ -12737,20 +12891,20 @@ function client(){
               <div class="card">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
                   <h3 style="margin:0;font-size:16px">${tr('Dynamic Rate & Late-Fee Shield','డైనమిక్ వడ్డీ & ఆలస్యపు రుసుము')}</h3>
-                  <span class="chip ${lfInfo.lateFee>0?'warn':'ok'}">${lfInfo.lateFee>0?`${tr('Late Fee','రుసుము')}: ${inr(lfInfo.lateFee)}`:tr('On Time · ₹0 Fee ✓','₹0 ఆలస్య రుసుము ✓')}</span>
+                  <span class="chip ${lfInfo.isHolidayPaused?'ok':lfInfo.lateFee>0?'warn':'ok'}">${lfInfo.isHolidayPaused?tr(`Holiday Paused · ${lfInfo.holidayUntilDate}`,`విరామం ${lfInfo.holidayUntilDate} వరకు`):lfInfo.lateFee>0?`${tr('Late Fee','రుసుము')}: ${inr(lfInfo.lateFee)}`:tr('On Time · ₹0 Fee ✓','₹0 ఆలస్య రుసుము ✓')}</span>
                 </div>
                 <p class="mute" style="font-size:12px;margin:6px 0 8px">${tr('Trust Tier','ట్రస్ట్ స్థాయి')}: <b>${esc(dynOff.tierName)} (${dynOff.flatFeePct}%)</b> · ${tr('Borrowers pay higher than FD/RD yields (7.0%-8.5%). Grace period:','FD/RD వడ్డీ కంటే ఎక్కువ, బకాయి గ్రేస్ రోజులు:')} ${lfInfo.graceDays}d (${inr(lfInfo.weeklyFee)}/wk overdue fee).</p>
                 <button class="ghost" onclick="openClientCalculatorM('${m.id}')">${tr('Open Customer Loan Calculator →','రుణ క్యాలిక్యులేటర్ తెరువు →')}</button>
               </div>
               <div class="card">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
                   <h3 style="margin:0;font-size:16px">${tr('Guarantor & Hardship Support','హామీదారు & పొడిగింపు')}</h3>
-                  <span class="chip ${g?'ok':'warn'}">${g?tr('Guarantor Linked ✓','హామీదారు జత ✓'):tr('Optional / Pending','జతచేయలేదు')}</span>
+                  <span class="chip ${restLock.isLocked||g?'ok':'warn'}">${restLock.isLocked ? tr('Restructure Locked (1/1) ✓','రీస్ట్రక్చర్ లాక్ (1/1) ✓') : g ? tr('Co-Borrower Linked ✓','హామీదారు జత ✓') : restLock.pendingReq ? tr('Pending Admin Review','అడ్మిన్ పరిశీలనలో') : tr('Optional / Pending','జతచేయలేదు')}</span>
                 </div>
-                <p class="mute" style="font-size:12px;margin:6px 0 8px">${g ? `<b>${esc(g.name)}</b> (${esc(g.relation||'Co-Borrower')}) · ${esc(g.phone)}` : tr('Link a family co-borrower / guarantor & request tenure extension during hardship.','హామీదారు వివరాలను జతచేయండి లేదా కష్టకాలంలో వాయిదా పొడిగింపు కోరండి.')}${myRest?` · <span style="color:var(--brass)">Restructure: ${esc(String(myRest.status||'pending').toUpperCase())}</span>`:''}</p>
+                <p class="mute" style="font-size:12px;margin:6px 0 8px">${g ? `<b>${esc(g.name)}</b> (${esc(g.relation||'Co-Borrower')}) · ${esc(g.phone)}${gHist.length>1?` (${gHist.length} records saved)`:''}` : tr('Link a family co-borrower / guarantor & request tenure extension during hardship.','హామీదారు వివరాలను జతచేయండి లేదా కష్టకాలంలో వాయిదా పొడిగింపు కోరండి.')}${restLock.isLocked ? `<div style="margin-top:4px;color:var(--ok);font-weight:700">Restructure APPROVED & LOCKED (1/1) · ${tr('New End Date','కొత్త ముగింపు తేదీ')}: ${esc(restLock.endDate || '-')}${restLock.holidayUntilDate ? ` · ${tr('Holiday Until','విరామం')}: ${esc(restLock.holidayUntilDate)}` : ''}</div>` : myRest ? `<div style="margin-top:4px;color:var(--brass)">Restructure: ${esc(String(myRest.status||'pending').toUpperCase())}${myRest.newEndDate ? ` · Est. End ${esc(myRest.newEndDate)}` : ''}</div>` : ''}</p>
                 <div class="row" style="gap:8px;flex-wrap:wrap">
-                  <button class="ghost" onclick="openGuarantorM('${m.id}')">${g?tr('Update Guarantor','హామీదారు మార్చు'):tr('+ Add Guarantor','+ హామీదారు')}</button>
-                  ${d>0?`<button class="ghost" onclick="openRestructureM('${m.id}')">${tr('Request Restructure','వాయిదా పొడిగింపు')}</button>`:''}
+                  <button class="ghost" onclick="openGuarantorM('${m.id}')">${g?tr('Update Co-Borrower','హామీదారు మార్చు'):tr('+ Add Guarantor','+ హామీదారు')}</button>
+                  ${d>0?`<button class="ghost" ${restLock.isLocked||restLock.pendingReq?'style="border-color:var(--ok);color:var(--ok)"':''} onclick="openRestructureM('${m.id}')">${restLock.isLocked?tr(`Locked (1/1 · End ${restLock.endDate})`,`లాక్ (1/1 · ${restLock.endDate})`):restLock.pendingReq?tr('Restructure Pending','అభ్యర్థన పెండింగ్'):tr('Request Restructure','వాయిదా పొడిగింపు')}</button>`:''}
                 </div>
               </div>
             </div>
