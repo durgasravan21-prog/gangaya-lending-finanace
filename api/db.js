@@ -170,8 +170,15 @@ function computePendingFieldRequests(db, member) {
 function computePendingAdminNotices(db, member) {
   if (!db || !member || !Array.isArray(db.adminNotices)) return [];
   return db.adminNotices
-    .filter((n) => n && n.active !== false && n.requireAck !== false && doesTargetMatchMember(n, member))
-    .filter((n) => !(n.acknowledgedBy && n.acknowledgedBy[member.id] && n.acknowledgedBy[member.id].confirmed))
+    .filter((n) => n && n.active !== false && (n.requireAck !== false || n.requireFeedback === true) && doesTargetMatchMember(n, member))
+    .filter((n) => {
+      const acked = Boolean(n.acknowledgedBy && n.acknowledgedBy[member.id] && n.acknowledgedBy[member.id].confirmed);
+      if (!acked) return true;
+      if (n.requireFeedback === true) {
+        return !(n.feedbackBy && n.feedbackBy[member.id] && n.feedbackBy[member.id].submitted);
+      }
+      return false;
+    })
     .map((n) => ({
       id: n.id,
       title: String(n.title || 'Official Notice from Admin').slice(0, 140),
@@ -179,6 +186,9 @@ function computePendingAdminNotices(db, member) {
       message: String(n.message || '').slice(0, 1000),
       messageTe: String(n.messageTe || n.message || '').slice(0, 1000),
       tone: ['urgent', 'warn', 'ok', 'info'].includes(n.tone) ? n.tone : 'urgent',
+      requireFeedback: Boolean(n.requireFeedback),
+      feedbackQuestion: String(n.feedbackQuestion || '').slice(0, 240),
+      feedbackOptions: Array.isArray(n.feedbackOptions) ? n.feedbackOptions.slice(0, 6) : [],
       createdAt: Number(n.createdAt || Date.now())
     }));
 }
@@ -287,7 +297,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v60',
+      appVer: 'v61',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -331,7 +341,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v60', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v61', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -372,7 +382,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v60',
+      appVer: 'v61',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -513,7 +523,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v60',
+    appVer: 'v61',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -560,6 +570,7 @@ function sanitizeDbForResponse(db, opts) {
     }),
     restructureReqs: Array.isArray(db.restructureReqs) ? db.restructureReqs : [],
     gatewayOrders: isAdminOnly && Array.isArray(db.gatewayOrders) ? db.gatewayOrders.filter((o) => o && o.status === 'AWAITING_ADMIN_BANK_CONFIRM').slice(0, 60) : [],
+    gatewaySubmissions: isAdminOnly && Array.isArray(db.gatewaySubmissions) ? db.gatewaySubmissions.slice(0, 100) : [],
     guarantorHistory: (db.guarantorHistory && typeof db.guarantorHistory === 'object' && !Array.isArray(db.guarantorHistory)) ? db.guarantorHistory : {},
     pnotes: Array.isArray(db.pnotes) ? db.pnotes : [],
     announcements: Array.isArray(db.announcements) ? db.announcements : [],
@@ -2024,6 +2035,11 @@ module.exports = async (req, res) => {
             const validMids = targetMids.filter((id) => (db.members || []).some((m) => m && m.id === id && !m.arch));
             if (!validMids.length) return res.status(400).json({ ok: false, error: 'Select at least one active borrower' });
           }
+          const requireFeedback = Boolean(body.requireFeedback);
+          const feedbackQuestion = String(body.feedbackQuestion || '').trim().slice(0, 240);
+          const feedbackOptions = Array.isArray(body.feedbackOptions)
+            ? body.feedbackOptions.map((x) => String(x || '').trim().slice(0, 60)).filter(Boolean).slice(0, 6)
+            : [];
           db.adminNotices = Array.isArray(db.adminNotices) ? db.adminNotices : [];
           const nRec = {
             id: 'antc_' + crypto.randomBytes(4).toString('hex'),
@@ -2037,10 +2053,14 @@ module.exports = async (req, res) => {
             targetMid: targetMids.length === 1 ? targetMids[0] : '',
             targetMids,
             requireAck: true,
+            requireFeedback,
+            feedbackQuestion,
+            feedbackOptions,
             active: true,
             sentBy: 'Admin',
             createdAt: Date.now(),
-            acknowledgedBy: {}
+            acknowledgedBy: {},
+            feedbackBy: {}
           };
           db.adminNotices.unshift(nRec);
           db.adminNotices = db.adminNotices.slice(0, 80);
@@ -2056,7 +2076,7 @@ module.exports = async (req, res) => {
               te: `${titleTe}: ${messageTe}`
             });
           }
-          appendAuditLog(db, { actor: 'Admin', ip: callerIp, action: 'admin_notice_sent', targetId: nRec.id, details: `targets=${matchedMembers.length}` });
+          appendAuditLog(db, { actor: 'Admin', ip: callerIp, action: requireFeedback ? 'admin_feedback_notice_sent' : 'admin_notice_sent', targetId: nRec.id, details: `targets=${matchedMembers.length}` });
           const saveRes = await saveDb(db);
           if (process.env.VERCEL && !saveRes.cloud) {
             return res.status(503).json({ ok: false, error: 'Cloud database sync failed' });
@@ -2068,12 +2088,12 @@ module.exports = async (req, res) => {
                 member: m,
                 targetTab: 'helpdesk',
                 openPay: false,
-                badge: 'OFFICIAL NOTICE · ACK REQUIRED',
+                badge: requireFeedback ? 'MANDATORY FEEDBACK · ACTION REQUIRED' : 'OFFICIAL NOTICE · ACK REQUIRED',
                 title,
                 subtitle: 'Gangaya Finance · Direct Notice from Admin',
-                subject: `[Gangaya Finance] Notice: ${title}`,
+                subject: `[Gangaya Finance] ${requireFeedback ? 'Mandatory Feedback: ' : 'Notice: '}${title}`,
                 pairs: [['Borrower', m.name], ['Notice', message]],
-                ctaLabel: 'Open Portal & Acknowledge Notice →'
+                ctaLabel: requireFeedback ? 'Open Portal & Submit Mandatory Feedback →' : 'Open Portal & Acknowledge Notice →'
               }, db).catch(() => {}))), 'admin_notice_emails');
             }
           }
@@ -2114,14 +2134,42 @@ module.exports = async (req, res) => {
           if (!doesTargetMatchMember(n, m)) {
             return res.status(403).json({ ok: false, error: 'This notice does not belong to your account' });
           }
+          const fbRating = Number(body.feedbackRating || 0);
+          const validRating = Number.isInteger(fbRating) && fbRating >= 1 && fbRating <= 5 ? fbRating : 0;
+          const fbChoice = String(body.feedbackChoice || '').trim().slice(0, 80);
+          const fbComment = String(body.feedbackComment || '').trim().slice(0, 500);
+          if (n.requireFeedback === true) {
+            if (body.feedbackSubmitted !== true || (!validRating && !fbChoice)) {
+              return res.status(400).json({ ok: false, error: 'Please select a mandatory feedback option and confirm before continuing.' });
+            }
+            n.feedbackBy = (n.feedbackBy && typeof n.feedbackBy === 'object') ? n.feedbackBy : {};
+            n.feedbackBy[m.id] = {
+              submitted: true,
+              rating: validRating,
+              choice: fbChoice,
+              comment: fbComment,
+              memberName: m.name || '',
+              phone: m.phone || '',
+              ts: Date.now(),
+              ip: callerIp,
+              ua: String(reqMeta(req).uaRaw || '').slice(0, 120)
+            };
+          }
           n.acknowledgedBy = (n.acknowledgedBy && typeof n.acknowledgedBy === 'object') ? n.acknowledgedBy : {};
           n.acknowledgedBy[m.id] = {
             ts: Date.now(),
             ip: callerIp,
             ua: String(reqMeta(req).uaRaw || '').slice(0, 120),
-            confirmed: true
+            confirmed: true,
+            feedbackSubmitted: Boolean(n.requireFeedback)
           };
-          appendAuditLog(db, { actor: m.name || m.id, ip: callerIp, action: 'admin_notice_acknowledged', targetId: n.id, details: `title=${n.title}` });
+          appendAuditLog(db, {
+            actor: m.name || m.id,
+            ip: callerIp,
+            action: n.requireFeedback ? 'admin_feedback_submitted' : 'admin_notice_acknowledged',
+            targetId: n.id,
+            details: n.requireFeedback ? `title=${n.title} choice=${fbChoice || '-'} rating=${validRating}` : `title=${n.title}`
+          });
           const saveRes = await saveDb(db);
           if (process.env.VERCEL && !saveRes.cloud) {
             return res.status(503).json({ ok: false, error: 'Cloud database sync failed — acknowledgement NOT saved. Please retry.' });
@@ -2129,6 +2177,7 @@ module.exports = async (req, res) => {
           return res.status(200).json({
             ok: true,
             acknowledged: true,
+            feedbackSubmitted: Boolean(n.requireFeedback),
             noticeId: n.id,
             pendingAdminNotices: computePendingAdminNotices(db, m),
             pendingFieldRequests: computePendingFieldRequests(db, m)
@@ -4015,6 +4064,9 @@ module.exports = async (req, res) => {
             if (!prev) {
               if (keyName === 'txns' && item.d && !isReasonableLedgerDate(item.d)) continue;
               map.set(item.id, item);
+            } else if (keyName === 'rcpts' || (keyName === 'txns' && prev.type === 'pay')) {
+              // Official receipts & credited payment entries are immutable once saved on server
+              map.set(item.id, prev);
             } else if (isAdminRole || keyName !== 'txns') {
               const pTs = Math.max(Number(prev.updatedAt || 0), Number(prev.ts || 0));
               const cTs = Math.max(Number(item.updatedAt || 0), Number(item.ts || 0));

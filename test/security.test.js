@@ -1708,6 +1708,149 @@ async function run() {
     const pubDbResV60 = createMockRes();
     await dbHandler({ method: 'GET', headers: {}, query: { lite: '1', pub: '1' } }, pubDbResV60);
     assert.strictEqual(Boolean(pubDbResV60.body.gatewayOrders && pubDbResV60.body.gatewayOrders.length), false, 'Public /api/db must NEVER expose gatewayOrders');
+
+    // v61: Mail-action receipt history persistence, FD/RD proof via mail, receipt immutability, and Mandatory Feedback enforcement
+    const dbi61 = await storeMod.loadDb({ fresh: true });
+    dbi61.proofs = Array.isArray(dbi61.proofs) ? dbi61.proofs : [];
+    const pfMailV61 = {
+      id: 'pf_mail_v61',
+      mid: targetM.id,
+      amt: 500,
+      utr: '998877665544',
+      d: '2026-12-15',
+      status: 'pending',
+      ts: Date.now() - 5000,
+      gatewayApp: 'PhonePe',
+      gatewayOrderId: 'GPAY-MAIL-V61'
+    };
+    dbi61.proofs.push(pfMailV61);
+    dbi61.gatewayOrders = Array.isArray(dbi61.gatewayOrders) ? dbi61.gatewayOrders : [];
+    dbi61.gatewayOrders.push({
+      orderId: 'GPAY-MAIL-V61',
+      mid: targetM.id,
+      amt: 500,
+      status: 'AWAITING_ADMIN_BANK_CONFIRM',
+      gatewayApp: 'PhonePe',
+      vpa: 'test@upi'
+    });
+    const tinyPngV61 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    dbi61.deposits = Array.isArray(dbi61.deposits) ? dbi61.deposits : [];
+    dbi61.depositProofs = Array.isArray(dbi61.depositProofs) ? dbi61.depositProofs : [];
+    dbi61.deposits.push({
+      id: 'dep_v61_1',
+      certNo: 'GFFD-V61-101',
+      mid: targetM.id,
+      type: 'fd',
+      planCode: 'FD-12M',
+      ratePa: 8.25,
+      principal: 5000,
+      totalDeposited: 0,
+      status: 'pending_verify',
+      certIssued: false
+    });
+    dbi61.depositProofs.push({
+      id: 'dpf_v61_1',
+      depositId: 'dep_v61_1',
+      certNo: 'GFFD-V61-101',
+      mid: targetM.id,
+      type: 'fd',
+      amt: 5000,
+      utr: '112233445566',
+      img: tinyPngV61,
+      status: 'pending',
+      d: '2026-12-15',
+      ts: Date.now()
+    });
+    await storeMod.saveDb(dbi61);
+
+    const mailApproveTok = signActionToken({ act: 'proof_approve', id: 'pf_mail_v61', mid: targetM.id }, 3600 * 1000);
+    const mailApproveRes = createMockRes();
+    await mailAction({ method: 'POST', headers: {}, body: { token: mailApproveTok } }, mailApproveRes);
+    assert.strictEqual(mailApproveRes.statusCode, 200);
+    assert.ok(mailApproveRes.body.includes('Completed on Live Cloud Ledger'), 'Mail proof_approve must execute cleanly and save receipt');
+
+    const mailFdTok = signActionToken({ act: 'proof_approve', id: 'GFFD-V61-101', mid: targetM.id }, 3600 * 1000);
+    const mailFdRes = createMockRes();
+    await mailAction({ method: 'POST', headers: {}, body: { token: mailFdTok } }, mailFdRes);
+    assert.strictEqual(mailFdRes.statusCode, 200);
+    assert.ok(mailFdRes.body.includes('GFFD-V61-101'), 'Mail proof_approve must also verify FD/RD deposit proofs by certNo');
+
+    const afterMailDb = await storeMod.loadDb({ fresh: true });
+    const issuedRcptV61 = (afterMailDb.rcpts || []).find((r) => r && r.gatewayOrderId === 'GPAY-MAIL-V61');
+    const issuedTxnV61 = (afterMailDb.txns || []).find((t) => t && t.gatewayOrderId === 'GPAY-MAIL-V61');
+    const subV61 = (afterMailDb.gatewaySubmissions || []).find((s) => s && s.orderId === 'GPAY-MAIL-V61');
+    const depV61 = (afterMailDb.deposits || []).find((d) => d && d.id === 'dep_v61_1');
+    assert.ok(issuedRcptV61 && issuedRcptV61.via === 'email_action' && issuedRcptV61.amt === 500, 'Receipt approved from mail must be saved with via=email_action in rcpts');
+    assert.ok(issuedTxnV61 && issuedTxnV61.rcpt === issuedRcptV61.id, 'Transaction approved from mail must link rcpt ID in txns history');
+    assert.ok(subV61 && subV61.status === 'PAID_AND_CREDITED' && subV61.submissionReceiptNo === issuedRcptV61.id, 'Gateway submission history must update on mail approval');
+    assert.ok(depV61 && depV61.status === 'active' && depV61.certIssued === true && depV61.totalDeposited === 5000, 'FD deposit proof approved from mail must activate deposit and issue certificate');
+
+    // Verify receipt immutability on full Admin DB sync (cannot overwrite amt/utr of issued server receipt)
+    const tamperRes = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-staff-token': admTokenV60 },
+      body: Object.assign({}, afterMailDb, {
+        rcpts: (afterMailDb.rcpts || []).map((r) => (r.id === issuedRcptV61.id ? Object.assign({}, r, { amt: 1, updatedAt: Date.now() + 999999 }) : r))
+      })
+    }, tamperRes);
+    assert.strictEqual(tamperRes.statusCode, 200);
+    const dbAfterTamper = await storeMod.loadDb({ fresh: true });
+    const preservedRcpt = (dbAfterTamper.rcpts || []).find((r) => r && r.id === issuedRcptV61.id);
+    assert.strictEqual(preservedRcpt.amt, 500, 'Server must prevent editing/overwriting issued receipts');
+
+    // Verify Mandatory Feedback Form Notice creation, blocking, and server-validated submission
+    const createFbRes = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-staff-token': admTokenV60 },
+      body: {
+        action: 'send_admin_notice',
+        title: 'Mandatory Feedback V61',
+        message: 'Rate our service to unlock your portal',
+        targetMode: 'member',
+        targetMid: targetM.id,
+        requireFeedback: true,
+        feedbackQuestion: 'How was our service?',
+        feedbackOptions: ['5 ★ Excellent', '4 ★ Good'],
+        sendEmail: false
+      }
+    }, createFbRes);
+    assert.strictEqual(createFbRes.statusCode, 200);
+    const fbNoticeId = createFbRes.body.adminNotice.id;
+
+    const custTokV61 = signActionToken({ act: 'cust_session', mid: targetM.id, phone: targetM.phone, secVer: Number(targetM.secVer || 1), app: 1 }, 3600 * 1000);
+    const custPendingRes = createMockRes();
+    await dbHandler({ method: 'GET', headers: { 'x-cust-token': custTokV61 }, query: { lite: '1' } }, custPendingRes);
+    assert.strictEqual(custPendingRes.statusCode, 200);
+    assert.ok(custPendingRes.body.pendingAdminNotices.some((n) => n && n.id === fbNoticeId && n.requireFeedback === true), 'Customer must receive pending mandatory feedback form');
+
+    const failFbSubmit = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-cust-token': custTokV61 },
+      body: { action: 'acknowledge_admin_notice', noticeId: fbNoticeId, acknowledged: true, custToken: custTokV61 }
+    }, failFbSubmit);
+    assert.strictEqual(failFbSubmit.statusCode, 400, 'Server must reject acknowledging mandatory feedback notice without clicking a feedback option');
+
+    const okFbSubmit = createMockRes();
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-cust-token': custTokV61 },
+      body: {
+        action: 'acknowledge_admin_notice',
+        noticeId: fbNoticeId,
+        acknowledged: true,
+        feedbackSubmitted: true,
+        feedbackRating: 5,
+        feedbackChoice: '5 ★ Excellent',
+        feedbackComment: 'Very fast receipt!',
+        custToken: custTokV61
+      }
+    }, okFbSubmit);
+    assert.strictEqual(okFbSubmit.statusCode, 200);
+    assert.strictEqual(okFbSubmit.body.feedbackSubmitted, true);
+    assert.strictEqual(okFbSubmit.body.pendingAdminNotices.some((n) => n && n.id === fbNoticeId), false, 'Submitted mandatory feedback must clear from pendingAdminNotices');
   }
 
   console.log('[PASS] Admin receipt isolation, FD/RD workflow, ?verifyCert=, restructure, app status, Redis KV fallback & late-fee config verified.');

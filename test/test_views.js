@@ -998,5 +998,33 @@ vm.runInContext(`
 assert.ok(context.__v60StaffFa.includes('GANGAYAPAY BANK CONFIRMATION ALERT') && context.__v60StaffFa.includes('GPAY-V60TEST1') && context.__v60StaffFa.includes('confirmGatewayOrderAdmin'), 'Admin Dashboard must render prominent GangayaPay Bank Confirmation Alert banner with 1-click confirm');
 assert.ok(context.__v60StaffNf.includes('GangayaPay Alert') && context.__v60StaffNf.includes('GPAY-V60TEST1') && context.__v60StaffNf.includes('confirmGatewayOrderAdmin'), 'Admin Notifications Center (#nf) must include GangayaPay alerts with inline Confirm Received button');
 
+// v61: Verify Mandatory Feedback Form options in Publish & Email + Customer Portal blocking
+vm.runInContext(`
+  U = { role: 'a', owner: true, phone: '9000000000' };
+  tab = 'nt';
+  window.ntSubTab = 'publish';
+  __v61NtPub = staff();
+  window.ntSubTab = 'email';
+  __v61NtEmail = staff();
+  const fbM = S.members[0];
+  U = { role: 'c', phone: fbM.phone };
+  S.pendingAdminNotices = [{
+    id: 'antc_v61_fb',
+    title: 'Service Experience Check',
+    message: 'Please share quick mandatory feedback before continuing.',
+    tone: 'urgent',
+    requireFeedback: true,
+    feedbackQuestion: 'How was your weekly doorstep service?',
+    feedbackOptions: ['5 ★ Excellent', '4 ★ Good', 'Need Callback']
+  }];
+  __v61ClientLocked = client();
+  openPendingAdminNoticeModal(S.pendingAdminNotices[0]);
+  S.pendingAdminNotices = [];
+  closeM(true);
+`, context);
+assert.ok(context.__v61NtPub.includes('pub_req_feedback') && context.__v61NtPub.includes('an_adm_feedback'), 'Publish tab must expose Mandatory Feedback Form toggles for both Broadcast Announcements and Direct Notices');
+assert.ok(context.__v61NtEmail.includes('nt_req_feedback') && context.__v61NtEmail.includes('nt_fb_q'), 'Email tab must expose Mandatory Feedback Form toggle & prompt');
+assert.ok(context.__v61ClientLocked.includes('MANDATORY FEEDBACK FORM PENDING') && context.__v61ClientLocked.includes('Open Mandatory Feedback Form to Continue'), 'Customer Portal must lock access while mandatory feedback form is pending');
+
 console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

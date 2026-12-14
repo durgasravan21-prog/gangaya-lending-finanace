@@ -1,12 +1,26 @@
 // Direct One-Click Action Execution from Admin Emails (HMAC-SHA256 Secured)
 const crypto = require('crypto');
-const { loadDb, saveDb } = require('../lib/store');
+const { loadDb, saveDb, appendAuditLog, clientIpOf } = require('../lib/store');
 const { BASE_URL, esc, inr, istDate } = require('../lib/security');
 const { checkRateLimitAsync } = require('../lib/security');
-const { verifyActionToken, sendCustomerEmail, sendAccountActivationEmail, signActionToken } = require('../lib/mailer');
+const { computeBorrowerBalancesPaise, getDepositPlan, computeDepositMetrics } = require('../lib/ledgerMath');
+const { verifyActionToken, sendCustomerEmail, sendReceiptEmail, sendAccountActivationEmail, signActionToken } = require('../lib/mailer');
 
 const uid = () => crypto.randomBytes(4).toString('hex');
 const rid = () => 'GF' + Date.now().toString(36).slice(-4).toUpperCase() + uid().slice(0, 4).toUpperCase();
+
+function findProofOrDepositProof(db, data) {
+  const idStr = String((data && data.id) || '').trim();
+  const midStr = String((data && data.mid) || '').trim();
+  const pf = (db.proofs || []).find((x) => x && (x.id === idStr || (x.gatewayOrderId && x.gatewayOrderId === idStr)));
+  if (pf) return { kind: 'loan_proof', pf };
+  const depProofs = (db.depositProofs || []).filter((x) => x && (x.id === idStr || (x.certNo && x.certNo === idStr && (!midStr || x.mid === midStr))));
+  if (depProofs.length) {
+    const pick = depProofs.find((x) => x.status === 'pending') || depProofs[0];
+    return { kind: 'deposit_proof', dp: pick };
+  }
+  return { kind: 'none' };
+}
 
 function safeImgSrc(src) {
   const s = String(src || '').trim();
@@ -43,11 +57,42 @@ function buildRecordPreviewHtml(data, db) {
   }
 
   if (act === 'proof_approve' || act === 'proof_reject') {
-    const pf = (db.proofs || []).find((x) => x.id === data.id);
+    const found = findProofOrDepositProof(db, data);
+    if (found.kind === 'deposit_proof') {
+      const dp = found.dp;
+      const dep = (db.deposits || []).find((d) => d && (d.id === dp.depositId || d.certNo === dp.certNo));
+      const m = findM(dp.mid);
+      const v = m ? findV(m.vid) : null;
+      const imgUrl = safeImgSrc(dp.img);
+      const st = String(dp.status || 'pending').toUpperCase();
+      return `
+        <div class="proof-panel">
+          <div class="proof-head">
+            <span>FD / RD DEPOSIT PAYMENT PROOF</span>
+            <span class="chip ${dp.status === 'verified' ? 'ok' : dp.status === 'rejected' ? 'bad' : 'warn'}">${esc(st)}</span>
+          </div>
+          <div class="proof-grid">
+            <div><span class="k">Customer</span><b>${esc(m ? m.name : 'Customer')}</b></div>
+            <div><span class="k">Mobile</span><b>${esc(m ? m.phone : '-')}</b></div>
+            <div><span class="k">Village</span><b>${esc(v ? v.name : '-')}</b></div>
+            <div><span class="k">Certificate #</span><b style="font-family:monospace">${esc((dep && dep.certNo) || dp.certNo || '-')}</b></div>
+            <div><span class="k">Amount</span><b style="color:#4ADE80">${esc(inr(dp.amt))}</b></div>
+            <div><span class="k">UTR Reference</span><b style="font-family:monospace">${esc(dp.utr || '-')}</b></div>
+            <div><span class="k">Date</span><b>${esc(dp.d || '-')}</b></div>
+          </div>
+          ${imgUrl ? `
+            <div class="proof-img-wrap">
+              <div class="proof-img-cap">Uploaded FD / RD Payment Receipt</div>
+              <img src="${imgUrl}" alt="Uploaded FD/RD Payment Proof">
+            </div>
+          ` : `<div class="proof-noimg">No screenshot image was attached to this deposit proof.</div>`}
+        </div>`;
+    }
+    const pf = found.pf;
     if (!pf) return '';
     const m = findM(pf.mid);
     const v = m ? findV(m.vid) : null;
-    const rcpt = (db.rcpts || []).filter((r) => r && r.mid === pf.mid && (r.utr === pf.utr || Number(r.amt) === Number(pf.amt))).slice(-1)[0];
+    const rcpt = (db.rcpts || []).find((r) => r && ((pf.receiptId && r.id === pf.receiptId) || (pf.gatewayOrderId && r.gatewayOrderId === pf.gatewayOrderId) || (r.mid === pf.mid && ((pf.utr && r.utr === pf.utr) || Number(r.amt) === Number(pf.amt)))));
     const imgUrl = safeImgSrc(pf.img);
     const st = String(pf.status || 'pending').toUpperCase();
     return `
@@ -341,19 +386,35 @@ function describeAction(data, db) {
   }
 
   if (act === 'proof_approve' || act === 'proof_reject') {
-    const pf = (db.proofs || []).find((x) => x.id === data.id);
+    const found = findProofOrDepositProof(db, data);
+    if (found.kind === 'deposit_proof') {
+      const dp = found.dp;
+      const m = findM(dp.mid);
+      const name = m ? m.name : 'Customer';
+      if (dp.status !== 'pending' && dp.status !== 'waiting') {
+        return { done: `Deposit proof (${dp.certNo || dp.id}) for ${name} is already "${dp.status}".` };
+      }
+      const isApprove = act === 'proof_approve';
+      return {
+        isApprove,
+        needsReason: !isApprove,
+        summary: `${isApprove ? 'Verify FD/RD Deposit & Issue Certificate' : 'Reject FD/RD Proof'} (${inr(dp.amt)}) for ${name}`,
+        detail: `Customer: ${name} | Cert #: ${dp.certNo || '-'} | UTR: ${dp.utr || '-'} | Date: ${dp.d || '-'}`
+      };
+    }
+    const pf = found.pf;
     if (!pf) return { err: 'Payment proof was not found.' };
     const m = findM(pf.mid);
     const name = m ? m.name : 'Borrower';
     if (pf.status !== 'pending' && pf.status !== 'waiting') {
-      return { done: `UPI proof (UTR ${pf.utr}) for ${name} is already "${pf.status}".` };
+      return { done: `UPI proof (Ref: ${pf.utr || pf.gatewayOrderId || '-'}) for ${name} is already "${pf.status}".` };
     }
     const isApprove = act === 'proof_approve';
     return {
       isApprove,
       needsReason: !isApprove,
       summary: `${isApprove ? 'Verify & Credit' : 'Reject'} ${inr(pf.amt)} payment proof for ${name}`,
-      detail: `Borrower: ${name} | UTR: ${pf.utr} | Date: ${pf.d || '-'}`
+      detail: `Borrower: ${name} | Ref: ${pf.utr || pf.gatewayOrderId || 'Direct Bank Check'} | Date: ${pf.d || '-'}`
     };
   }
 
@@ -472,7 +533,7 @@ function describeAction(data, db) {
   return { err: 'Unknown email action type.' };
 }
 
-function executeAction(data, db, reason) {
+function executeAction(data, db, reason, callerIp) {
   const members = db.members || [];
   const findM = (id) => members.find((m) => m && m.id === id);
   const addNote = (mid, en, te) => {
@@ -480,6 +541,7 @@ function executeAction(data, db, reason) {
     db.notifs.push({ id: uid(), mid, ts: Date.now(), read: false, en, te });
   };
   const act = data.act;
+  const actorIp = callerIp || 'email';
 
   if (act === 'loan_approve' || act === 'loan_reject') {
     const reqObj = (db.reqs || []).find((x) => x.id === data.id);
@@ -523,54 +585,203 @@ function executeAction(data, db, reason) {
   }
 
   if (act === 'proof_approve' || act === 'proof_reject') {
-    const pf = (db.proofs || []).find((x) => x.id === data.id);
+    const found = findProofOrDepositProof(db, data);
+    if (found.kind === 'deposit_proof') {
+      const dp = found.dp;
+      if (dp.status !== 'pending' && dp.status !== 'waiting') {
+        return { done: 'This deposit payment proof was already processed earlier.' };
+      }
+      const dep = (db.deposits || []).find((d) => d && (d.id === dp.depositId || d.certNo === dp.certNo));
+      if (!dep) return { err: 'Deposit account not found.' };
+      if (['closed_early', 'closed_matured', 'closed_premature', 'matured_closed'].includes(dep.status)) {
+        return { err: 'Deposit account is already closed.' };
+      }
+      const m = findM(dp.mid);
+      const today = istDate();
+      const now = Date.now();
+      if (act === 'proof_approve') {
+        dp.status = 'verified';
+        dp.verifiedAt = now;
+        dp.updatedAt = now;
+        if (dep.type === 'fd') {
+          const verifiedAmt = Number(dp.amt || dep.principal || 0);
+          const plan = getDepositPlan(dep.planCode, 'fd');
+          if (verifiedAmt >= (plan ? plan.minAmt : 1000) && Number(dep.totalDeposited || 0) === 0 && verifiedAmt !== Number(dep.principal || 0)) {
+            dep.principal = verifiedAmt;
+            const updatedMet = computeDepositMetrics(Object.assign({}, dep, { principal: verifiedAmt, totalDeposited: verifiedAmt, expectedMaturityAmt: 0 }), today);
+            dep.expectedMaturityAmt = updatedMet.expectedMaturityAmt;
+          }
+          dep.totalDeposited = Number(dep.principal || dp.amt || 0);
+          dep.paidInstallments = 1;
+        } else {
+          dep.totalDeposited = Number(dep.totalDeposited || 0) + Number(dp.amt || 0);
+          dep.paidInstallments = Number(dep.paidInstallments || 0) + 1;
+        }
+        dep.certIssued = true;
+        dep.certIssuedAt = dep.certIssuedAt || now;
+        if (!dep.activatedDate) dep.activatedDate = today;
+        const postMet = computeDepositMetrics(dep, today);
+        dep.status = postMet.isPremature ? 'active' : 'matured';
+        dep.verifiedBy = 'Admin (Email)';
+        dep.updatedAt = now;
+        addNote(dep.mid, `${dep.type.toUpperCase()} #${dep.certNo} (${inr(dp.amt)}) verified via Email & Official Certificate issued!`, `${dep.type.toUpperCase()} #${dep.certNo} (${inr(dp.amt)}) ఈమెయిల్ ద్వారా నిర్ధారించబడింది & అధికారిక సర్టిఫికెట్ జారీ చేయబడింది!`);
+        appendAuditLog(db, { actor: 'Admin (Email)', ip: actorIp, action: 'deposit_proof_verified', targetId: dep.certNo, details: `dp=${dp.id} amt=${dp.amt} via=mail_action` });
+        return {
+          done: `FD/RD deposit proof verified (${inr(dp.amt)}), certificate #${dep.certNo} activated, and saved to live server ledger.`,
+          customerEmail: m && m.email ? {
+            member: m,
+            targetTab: 'deposits',
+            badge: 'DEPOSIT CERTIFICATE ISSUED ✓',
+            title: `${dep.type.toUpperCase()} Certificate #${dep.certNo} Verified`,
+            subject: `[Gangaya Finance] ${dep.type.toUpperCase()} Certificate #${dep.certNo} Issued (${inr(dp.amt)})`,
+            pairs: [['Certificate No', dep.certNo], ['Holder', m.name], ['Amount Verified', inr(dp.amt)], ['Total Deposited', inr(dep.totalDeposited)], ['Maturity Date', dep.maturityDate || '-']],
+            ctaLabel: 'Open Deposit & Certificate →',
+            ctaUrl: `${BASE_URL}/#vd-fd-${encodeURIComponent(dep.certNo)}`
+          } : null
+        };
+      }
+      dp.status = 'rejected';
+      dp.rejectedAt = now;
+      dp.updatedAt = now;
+      dp.reason = reason || 'Rejected by Admin via email';
+      const hasOtherPending = (db.depositProofs || []).some((x) => x && x.id !== dp.id && x.depositId === dep.id && x.status === 'pending');
+      if (dep.status === 'pending_verify' && !hasOtherPending) {
+        dep.status = 'pending_proof';
+        dep.certIssued = false;
+      }
+      dep.updatedAt = now;
+      addNote(dep.mid, `${dep.type.toUpperCase()} #${dep.certNo} payment proof rejected: ${dp.reason}`, `${dep.type.toUpperCase()} #${dep.certNo} రుజువు తిరస్కరించబడింది: ${dp.reason}`);
+      appendAuditLog(db, { actor: 'Admin (Email)', ip: actorIp, action: 'deposit_proof_rejected', targetId: dep.certNo, details: `dp=${dp.id} amt=${dp.amt} via=mail_action` });
+      return { done: `FD/RD deposit proof rejected and customer notified.` };
+    }
+
+    const pf = found.pf;
     if (!pf) return { err: 'Payment proof not found.' };
     if (pf.status !== 'pending' && pf.status !== 'waiting') {
       return { done: 'This payment proof was already processed earlier.' };
     }
     const m = findM(pf.mid);
+    if (!m) return { err: 'Borrower account not found.' };
     if (act === 'proof_approve') {
-      const txns = (db.txns || []).filter((t) => t.mid === pf.mid);
-      const totRep = txns.filter((t) => t.type === 'loan').reduce((s, t) => s + Number(t.repay || t.amt || 0), 0);
-      const totPaid = txns.filter((t) => t.type === 'pay').reduce((s, t) => s + Number(t.amt || 0), 0);
-      const due = Math.max(0, totRep - totPaid);
+      db.txns = Array.isArray(db.txns) ? db.txns : [];
+      db.rcpts = Array.isArray(db.rcpts) ? db.rcpts : [];
+      db.gatewaySubmissions = Array.isArray(db.gatewaySubmissions) ? db.gatewaySubmissions : [];
+      if (pf.gatewayOrderId) {
+        const dupOrdRcpt = db.rcpts.find((r) => r && r.gatewayOrderId === pf.gatewayOrderId);
+        if (dupOrdRcpt) {
+          pf.status = 'verified';
+          pf.receiptId = dupOrdRcpt.id;
+          pf.updatedAt = Date.now();
+          return { done: `Gateway order ${pf.gatewayOrderId} was already credited with Receipt #${dupOrdRcpt.id}.` };
+        }
+      }
+      if (pf.utr && db.txns.some((t) => t && t.type === 'pay' && t.utr === pf.utr)) {
+        return { err: `UTR ${pf.utr} has already been credited in the ledger.` };
+      }
+      const balBefore = computeBorrowerBalancesPaise(db, pf.mid);
+      const due = Math.max(0, balBefore.dueRs);
       const amt = Number(pf.amt || 0);
       if (due <= 0) return { err: 'Loan is already fully cleared.' };
       if (amt <= 0 || amt > due) return { err: `Proof amount (${inr(amt)}) exceeds current remaining due (${inr(due)}).` };
+      const now = Date.now();
       const tId = uid();
-      const d = istDate();
-      db.txns.push({ id: tId, mid: pf.mid, type: 'pay', amt, mode: 'upi', utr: pf.utr || '', d, ts: Date.now(), updatedAt: Date.now(), by: 'Client (Email)', sent: false });
-      db.rcpts = db.rcpts || [];
-      const newRcpt = { id: rid(), tid: tId, mid: pf.mid, amt, mode: 'upi', utr: pf.utr || '', d, ts: Date.now(), updatedAt: Date.now(), by: pf.gatewayOrderId ? 'GangayaPay Admin Email Confirm' : 'Client', bal: Math.max(0, due - amt), gatewayOrderId: pf.gatewayOrderId || '', gatewayApp: pf.gatewayApp || '' };
+      const d = istDate(now);
+      const receiptId = pf.gatewayOrderId
+        ? `GF-${d.replace(/-/g, '')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`
+        : rid();
+      const sourceLabel = pf.gatewayOrderId ? 'GangayaPay Admin Email Confirm' : 'Admin (Email)';
+
+      db.txns.push({
+        id: tId,
+        mid: pf.mid,
+        type: 'pay',
+        amt,
+        mode: 'upi',
+        utr: pf.utr || '',
+        rcpt: receiptId,
+        gatewayOrderId: pf.gatewayOrderId || '',
+        d,
+        ts: now,
+        updatedAt: now,
+        by: sourceLabel,
+        sent: false
+      });
+
+      const balAfter = computeBorrowerBalancesPaise(db, pf.mid).dueRs;
+      const newRcpt = {
+        id: receiptId,
+        tid: tId,
+        mid: pf.mid,
+        amt,
+        mode: 'upi',
+        utr: pf.utr || '',
+        d,
+        ts: now,
+        updatedAt: now,
+        by: sourceLabel,
+        bal: balAfter,
+        gatewayOrderId: pf.gatewayOrderId || '',
+        gatewayApp: pf.gatewayApp || '',
+        via: 'email_action'
+      };
       db.rcpts.push(newRcpt);
+
       pf.status = 'verified';
-      pf.receiptId = newRcpt.id;
-      pf.updatedAt = Date.now();
+      pf.receiptId = receiptId;
+      pf.updatedAt = now;
+      pf.ts = Math.max(Number(pf.ts || 0), now);
+
       if (pf.gatewayOrderId && Array.isArray(db.gatewayOrders)) {
         const gOrd = db.gatewayOrders.find((o) => o && o.orderId === pf.gatewayOrderId);
         if (gOrd) {
           gOrd.status = 'PAID';
-          gOrd.receiptId = newRcpt.id;
-          gOrd.settledAt = Date.now();
+          gOrd.receiptId = receiptId;
+          gOrd.settledAt = now;
+        }
+        const existingSub = db.gatewaySubmissions.find((s) => s && s.orderId === pf.gatewayOrderId);
+        if (existingSub) {
+          existingSub.submissionReceiptNo = receiptId;
+          existingSub.status = 'PAID_AND_CREDITED';
+          existingSub.ts = now;
+        } else {
+          db.gatewaySubmissions.unshift({
+            id: pf.id,
+            orderId: pf.gatewayOrderId,
+            submissionReceiptNo: receiptId,
+            mid: m.id,
+            memberName: m.name,
+            phone: m.phone,
+            amt,
+            utr: pf.utr || '',
+            gatewayApp: pf.gatewayApp || 'UPI',
+            vpa: gOrd ? gOrd.vpa : '',
+            d,
+            ts: now,
+            status: 'PAID_AND_CREDITED'
+          });
+          if (db.gatewaySubmissions.length > 100) db.gatewaySubmissions = db.gatewaySubmissions.slice(0, 100);
         }
       }
-      addNote(pf.mid, `UPI payment of ${inr(amt)} verified & receipt #${newRcpt.id} issued.`, `${inr(amt)} UPI చెల్లింపు ధృవీకరించబడింది & రసీదు #${newRcpt.id} జారీ అయింది.`);
+
+      addNote(pf.mid, `UPI payment of ${inr(amt)} verified & receipt #${receiptId} issued.`, `${inr(amt)} UPI చెల్లింపు ధృవీకరించబడింది & రసీదు #${receiptId} జారీ అయింది.`);
+      appendAuditLog(db, {
+        actor: sourceLabel,
+        ip: actorIp,
+        action: pf.gatewayOrderId ? 'gateway_payment_settled' : 'mail_receipt_issued',
+        targetId: receiptId,
+        details: `mid=${m.id} amt=${amt} utr=${pf.utr || '-'} via=email_action`
+      });
       return {
-        done: `Payment proof verified (${inr(amt)}), ledger credited, and official receipt #${newRcpt.id} shared with ${m ? m.name : 'borrower'}.`,
-        customerEmail: m && m.email ? {
-          to: m.email,
-          badge: 'OFFICIAL RECEIPT ✓',
-          title: `Payment Receipt #${newRcpt.id} · ${inr(amt)}`,
-          subtitle: 'Gangaya Finance · Official Verified Receipt',
-          subject: `[Gangaya Finance] Official Receipt #${newRcpt.id} (${inr(amt)})`,
-          pairs: [['Receipt Number', newRcpt.id], ['Borrower', m.name], ['Amount Credited', inr(amt)], ['UTR Reference', pf.utr || '-'], ['Remaining Balance', inr(newRcpt.bal)], ['Date', d]],
-          ctaLabel: 'View / Print Receipt →',
-          ctaUrl: `${BASE_URL}/#vr-${encodeURIComponent(newRcpt.id)}`
-        } : null
+        done: `Payment proof verified (${inr(amt)}), saved to live ledger & receipt history (#${receiptId}), and shared with ${m.name}.`,
+        receipt: newRcpt,
+        member: m,
+        balAfter
       };
     }
+    const nowRej = Date.now();
     pf.status = 'rejected';
-    pf.updatedAt = Date.now();
+    pf.updatedAt = nowRej;
+    pf.ts = Math.max(Number(pf.ts || 0), nowRej);
     pf.reason = reason || 'Rejected by Admin via email';
     if (pf.gatewayOrderId && Array.isArray(db.gatewayOrders)) {
       const gOrd = db.gatewayOrders.find((o) => o && o.orderId === pf.gatewayOrderId);
@@ -580,10 +791,12 @@ function executeAction(data, db, reason) {
       }
     }
     addNote(pf.mid, `UPI proof (${inr(pf.amt)}) rejected: ${pf.reason}`, `UPI చెల్లింపు రుజువు తిరస్కరించబడింది: ${pf.reason}`);
+    appendAuditLog(db, { actor: 'Admin (Email)', ip: actorIp, action: 'proof_rejected', targetId: pf.id, details: `mid=${m.id} amt=${pf.amt} via=email_action` });
     return {
       done: 'UPI payment proof rejected and borrower notified.',
       customerEmail: m && m.email ? {
         to: m.email,
+        member: m,
         badge: 'PAYMENT PROOF RETURNED',
         title: `Payment Proof (${inr(pf.amt)}) Returned`,
         subject: `[Gangaya Finance] Payment Proof Review Notice`,
@@ -950,19 +1163,17 @@ module.exports = async (req, res) => {
   }
 
   if (req.method === 'POST') {
+    const callerIp = clientIpOf(req) || 'email';
     const previewHtml = buildRecordPreviewHtml(check.data, db);
     if (isReplay) {
       return res.status(409).send(renderActionPage({ badge: 'LINK ALREADY USED', badgeTone: 'warn', title: 'One-Time Action Link Already Executed', desc: 'This signed action link has already been executed once and cannot be replayed.', previewHtml, resultOk: true }));
     }
-    const outcome = executeAction(check.data, db, reason);
+    const outcome = executeAction(check.data, db, reason, callerIp);
     if (outcome.err) {
       return res.status(400).send(renderActionPage({ badge: 'CANNOT EXECUTE', badgeTone: 'bad', title: 'Action Could Not Be Completed', desc: outcome.err, previewHtml, resultOk: true }));
     }
     if (nonce) {
       db.usedActionNonces = usedNonces.concat([{ nonce, ts: Date.now() }]).slice(-250);
-    }
-    if (outcome.customerEmail && outcome.customerEmail.to) {
-      await sendCustomerEmail(outcome.customerEmail.to, outcome.customerEmail, db).catch(() => {});
     }
     const saveRes = await saveDb(db);
     if (process.env.VERCEL && !saveRes.cloud) {
@@ -973,6 +1184,17 @@ module.exports = async (req, res) => {
         desc: 'Could not persist this action to the cloud ledger. Please retry in a moment.',
         previewHtml
       }));
+    }
+    let emailDispatched = false;
+    if (outcome.receipt && outcome.member && outcome.member.email) {
+      await sendReceiptEmail(outcome.member, outcome.receipt, outcome.balAfter, db).catch(() => {});
+      emailDispatched = true;
+    } else if (outcome.customerEmail && outcome.customerEmail.to) {
+      await sendCustomerEmail(outcome.customerEmail.to, outcome.customerEmail, db).catch(() => {});
+      emailDispatched = true;
+    }
+    if (emailDispatched) {
+      await saveDb(db).catch(() => {});
     }
     const updatedPreviewHtml = buildRecordPreviewHtml(check.data, db);
     return res.status(200).send(renderActionPage({

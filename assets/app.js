@@ -139,7 +139,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v60';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v61';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1418,6 +1418,7 @@ async function loadServerDB(manual){
         });
         S.restructureReqs = mergeUnique(S.restructureReqs || [], (data.restructureReqs || []).filter(x => !isDemoLeakItem(x)));
         if (Array.isArray(data.gatewayOrders)) S.gatewayOrders = data.gatewayOrders.filter(x => x && !isDemoLeakItem(x));
+        if (Array.isArray(data.gatewaySubmissions)) S.gatewaySubmissions = data.gatewaySubmissions;
         if (data.kycHistory && typeof data.kycHistory === 'object') {
           S.kycHistory = Object.assign({}, S.kycHistory || {}, data.kycHistory);
         }
@@ -3281,7 +3282,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v60')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v61')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -3573,7 +3574,13 @@ async function publishAnnouncement() {
   const showPublic = Boolean($('#pub_public')?.checked);
   const pinned = Boolean($('#pub_pin')?.checked);
   const alsoBroadcast = Boolean($('#pub_notify')?.checked);
-  const reqAck = Boolean($('#pub_req_ack')?.checked);
+  const reqFeedback = Boolean($('#pub_req_feedback')?.checked);
+  const reqAck = reqFeedback || Boolean($('#pub_req_ack')?.checked);
+  const fbQuestion = ($('#pub_fb_q')?.value || '').trim().slice(0, 240);
+  const fbOptsRaw = ($('#pub_fb_opts')?.value || '').trim();
+  const feedbackOptions = fbOptsRaw
+    ? fbOptsRaw.split(/[,;\n]/).map(s => s.trim().slice(0, 60)).filter(Boolean).slice(0, 6)
+    : [];
   const cta = ($('#pub_cta')?.value || 'none').trim();
   const ctaLabel = ($('#pub_ctalbl')?.value || '').trim().slice(0, 50);
   const ctaUrl = ($('#pub_ctaurl')?.value || '').trim().slice(0, 240);
@@ -3593,6 +3600,7 @@ async function publishAnnouncement() {
   const ann = {
     id: 'ann_' + uid(),
     title, message, category, tone, vid, showPublic, pinned,
+    requireFeedback: reqFeedback, feedbackQuestion: fbQuestion, feedbackOptions,
     cta, ctaLabel, ctaUrl: cta === 'link' ? ctaUrl : '',
     active: true,
     ts: Date.now()
@@ -3600,6 +3608,8 @@ async function publishAnnouncement() {
   S.announcements.unshift(ann);
   if ($('#pub_title')) $('#pub_title').value = '';
   if ($('#pub_msg')) $('#pub_msg').value = '';
+  if ($('#pub_fb_q')) $('#pub_fb_q').value = '';
+  if ($('#pub_fb_opts')) $('#pub_fb_opts').value = '';
   try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
   toast(tr('Publishing notice live...', 'ప్రకటన ప్రచురిస్తోంది...'));
   draw();
@@ -3628,12 +3638,17 @@ async function publishAnnouncement() {
             message,
             includeLoanSummary: false,
             requireAck: reqAck,
+            requireFeedback: reqFeedback,
+            feedbackQuestion: fbQuestion,
+            feedbackOptions,
             sendEmail: true,
             sendInApp: true
           }
         }, getApiAuthPayload()))
+      }).then(r => safeJson(r)).then(out => {
+        if (out && Array.isArray(out.adminNotices)) { S.adminNotices = out.adminNotices; draw(); }
       }).catch(() => null));
-    } else if (reqAck) {
+    } else if (reqAck || reqFeedback) {
       syncJobs.push(safeFetch('/api/db', {
         method: 'POST',
         credentials: 'same-origin',
@@ -3645,6 +3660,9 @@ async function publishAnnouncement() {
           tone,
           targetMode: vid === 'all' ? 'all' : 'village',
           targetVid: vid === 'all' ? '' : vid,
+          requireFeedback: reqFeedback,
+          feedbackQuestion: fbQuestion,
+          feedbackOptions,
           sendEmail: false
         }, getApiAuthPayload()))
       }).then(r => safeJson(r)).then(out => {
@@ -6048,36 +6066,107 @@ async function submitPendingFieldRequest(reqId) {
   }
 }
 
+let _fbDraftRating = 0;
+let _fbDraftChoice = '';
+
+function updatePendingAdminNoticeBtnState(requireFb) {
+  const chk = $('#adm_ntc_ack_chk');
+  const btn = $('#adm_ntc_ack_btn');
+  if (!btn) return;
+  const needFb = Boolean(requireFb || $('#adm_ntc_fb_box'));
+  const hasPick = !needFb || (_fbDraftRating >= 1 && _fbDraftRating <= 5) || Boolean(_fbDraftChoice);
+  btn.disabled = !(chk && chk.checked && hasPick);
+}
+
+function selectMandatoryFeedbackChoice(btn, ratingVal, choiceLabel) {
+  const rNum = Number(ratingVal || 0);
+  if (rNum >= 1 && rNum <= 5) _fbDraftRating = rNum;
+  if (choiceLabel !== undefined) _fbDraftChoice = String(choiceLabel || '').trim();
+  const wrap = btn && btn.parentElement;
+  if (wrap && typeof wrap.querySelectorAll === 'function') {
+    wrap.querySelectorAll('.gf-fb-opt').forEach((el) => {
+      el.classList.remove('gold');
+      if (!el.classList.contains('ghost')) el.classList.add('ghost');
+    });
+  }
+  if (btn) {
+    btn.classList.remove('ghost');
+    btn.classList.add('gold');
+  }
+  const hidR = $('#adm_ntc_fb_rating');
+  const hidC = $('#adm_ntc_fb_choice');
+  if (hidR) hidR.value = String(_fbDraftRating || 0);
+  if (hidC) hidC.value = _fbDraftChoice || '';
+  if ($('#adm_ntc_err')) $('#adm_ntc_err').textContent = '';
+  updatePendingAdminNoticeBtnState(true);
+}
+
 function openPendingAdminNoticeModal(notice) {
   if (!notice || !notice.id) return;
+  const isFb = Boolean(notice.requireFeedback);
+  _fbDraftRating = 0;
+  _fbDraftChoice = '';
   const toneColor = notice.tone === 'ok' ? 'var(--ok)' : (notice.tone === 'warn' ? 'var(--warn)' : (notice.tone === 'info' ? '#3B82F6' : 'var(--brass)'));
+  const fbQuestion = notice.feedbackQuestion || tr('How is your experience with Gangaya Finance? Please click an option below to continue:', 'గంగయ్య ఫైనాన్స్ సేవలపై మీ అభిప్రాయాన్ని క్రింద తప్పనిసరిగా ఎంచుకోండి:');
+  const defaultOpts = [
+    { r: 5, c: '5 ★ Excellent' },
+    { r: 4, c: '4 ★ Good' },
+    { r: 3, c: '3 ★ Average' },
+    { r: 2, c: '2 ★ Needs Improvement' },
+    { r: 1, c: '1 ★ Issue / Callback' }
+  ];
+  const customOpts = Array.isArray(notice.feedbackOptions) && notice.feedbackOptions.length
+    ? notice.feedbackOptions.map((lbl, idx) => ({ r: Math.max(1, 5 - idx), c: String(lbl) }))
+    : defaultOpts;
   openM(`
     <div style="border-bottom:2px solid ${toneColor};padding-bottom:10px;margin-bottom:12px">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-        <span class="chip" style="border-color:${toneColor};color:${toneColor}">${tr('OFFICIAL ADMIN NOTICE · ACKNOWLEDGE', 'అడ్మిన్ ముఖ్య నోటీసు')}</span>
+        <span class="chip" style="border-color:${toneColor};color:${toneColor}">${isFb ? tr('MANDATORY FEEDBACK FORM · REQUIRED', 'తప్పనిసరి ఫీడ్‌బ్యాక్ ఫారమ్') : tr('OFFICIAL ADMIN NOTICE · ACKNOWLEDGE', 'అడ్మిన్ ముఖ్య నోటీసు')}</span>
         ${notice.createdAt ? `<span class="mute" style="font-size:11.5px">${new Date(notice.createdAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})}</span>` : ''}
       </div>
       <h3 style="margin:8px 0 0">${esc(tr(notice.title, notice.titleTe || notice.title))}</h3>
     </div>
     <div style="background:var(--well);border:1px solid var(--line);border-left:4px solid ${toneColor};border-radius:6px;padding:14px;font-size:14px;line-height:1.6;white-space:pre-wrap">${esc(tr(notice.message, notice.messageTe || notice.message))}</div>
+    ${isFb ? `
+      <div id="adm_ntc_fb_box" style="margin-top:12px;padding:12px;border-radius:6px;background:var(--well);border:1.5px solid ${toneColor}">
+        <div style="font-size:12px;font-weight:800;color:${toneColor};text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px">${tr('Mandatory Selection Required to Continue App *', 'యాప్ కొనసాగించడానికి తప్పనిసరిగా ఒక ఆప్షన్ క్లిక్ చేయండి *')}</div>
+        <div style="font-size:13.5px;font-weight:600;margin-bottom:8px">${esc(fbQuestion)}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">
+          ${customOpts.map((opt) => `<button type="button" class="ghost gf-fb-opt" style="padding:8px 12px;font-size:12.5px" onclick="selectMandatoryFeedbackChoice(this, ${Number(opt.r)}, '${esc(opt.c).replace(/'/g, '')}')">${esc(opt.c)}</button>`).join('')}
+        </div>
+        <input type="hidden" id="adm_ntc_fb_rating" value="0">
+        <input type="hidden" id="adm_ntc_fb_choice" value="">
+        <label for="adm_ntc_fb_comment" style="margin-top:10px">${tr('Additional Feedback / Suggestion (Optional)', 'మీ అభిప్రాయం / సూచన వ్రాయండి (ఐచ్ఛికం)')}</label>
+        <textarea id="adm_ntc_fb_comment" rows="2" maxlength="500" placeholder="${tr('Share your comments or request callback if needed...', 'మీ అభిప్రాయాన్ని ఇక్కడ వ్రాయండి...')}"></textarea>
+      </div>
+    ` : ''}
     <label class="chk" style="margin-top:14px;padding:10px 12px;border-radius:6px;background:var(--well);border:1px solid var(--line-strong);cursor:pointer">
-      <input type="checkbox" id="adm_ntc_ack_chk" onchange="if($('#adm_ntc_ack_btn'))$('#adm_ntc_ack_btn').disabled=!this.checked">
-      <span><b>${tr('I have read and acknowledge this notice from Gangaya Finance Admin', 'అడ్మిన్ పంపిన ఈ నోటీసును నేను చదివి అంగీకరిస్తున్నాను')}</b></span>
+      <input type="checkbox" id="adm_ntc_ack_chk" onchange="updatePendingAdminNoticeBtnState(${isFb ? 'true' : 'false'})">
+      <span><b>${isFb ? tr('I confirm my feedback selection above and submit to continue using the app', 'పైన ఎంచుకున్న అభిప్రాయాన్ని సమర్పించి యాప్‌ను కొనసాగించడానికి అంగీకరిస్తున్నాను') : tr('I have read and acknowledge this notice from Gangaya Finance Admin', 'అడ్మిన్ పంపిన ఈ నోటీసును నేను చదివి అంగీకరిస్తున్నాను')}</b></span>
     </label>
     <div class="err" id="adm_ntc_err" style="margin-top:6px"></div>
     <div class="row" style="margin-top:12px">
-      <button type="button" id="adm_ntc_ack_btn" class="gold grow" disabled onclick="submitAdminNoticeAck('${esc(notice.id)}')">${tr('Acknowledge & Continue ✓', 'అంగీకరించి కొనసాగండి ✓')}</button>
+      <button type="button" id="adm_ntc_ack_btn" class="gold grow" disabled onclick="submitAdminNoticeAck('${esc(notice.id)}', ${isFb ? 'true' : 'false'})">${isFb ? tr('Submit Mandatory Feedback & Continue ✓', 'ఫీడ్‌బ్యాక్ సమర్పించి కొనసాగండి ✓') : tr('Acknowledge & Continue ✓', 'అంగీకరించి కొనసాగండి ✓')}</button>
     </div>
   `, { locked: true });
 }
 
-async function submitAdminNoticeAck(noticeId) {
+async function submitAdminNoticeAck(noticeId, isFbMode) {
   const chk = $('#adm_ntc_ack_chk');
   const errEl = $('#adm_ntc_err');
   const btn = $('#adm_ntc_ack_btn');
+  const fbBox = $('#adm_ntc_fb_box');
+  const isFb = Boolean(isFbMode || fbBox);
+  const fbRating = Number(($('#adm_ntc_fb_rating') && $('#adm_ntc_fb_rating').value) || _fbDraftRating || 0);
+  const fbChoice = String((($('#adm_ntc_fb_choice') && $('#adm_ntc_fb_choice').value) || _fbDraftChoice || '')).trim();
+  const fbComment = String(($('#adm_ntc_fb_comment') && $('#adm_ntc_fb_comment').value) || '').trim().slice(0, 500);
   if (errEl) errEl.textContent = '';
+  if (isFb && !((fbRating >= 1 && fbRating <= 5) || fbChoice)) {
+    if (errEl) errEl.textContent = tr('Please click one of the mandatory feedback options above first.', 'దయచేసి పైన ఉన్న ఫీడ్‌బ్యాక్ ఆప్షన్లలో ఒకదానిని క్లిక్ చేయండి.');
+    return;
+  }
   if (!chk || !chk.checked) {
-    if (errEl) errEl.textContent = tr('Please tick the Acknowledge checkbox first.', 'దయచేసి ముందుగా చెక్‌బాక్స్ టిక్ చేయండి.');
+    if (errEl) errEl.textContent = tr('Please tick the mandatory confirmation checkbox first.', 'దయచేసి ముందుగా చెక్‌బాక్స్ టిక్ చేయండి.');
     return;
   }
   if (btn) { btn.disabled = true; btn.textContent = tr('Confirming on Server...', 'సర్వర్‌లో నిర్ధారిస్తోంది...'); }
@@ -6086,26 +6175,34 @@ async function submitAdminNoticeAck(noticeId) {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(Object.assign({ action: 'acknowledge_admin_notice', noticeId, acknowledged: true }, getApiAuthPayload()))
+      body: JSON.stringify(Object.assign({
+        action: 'acknowledge_admin_notice',
+        noticeId,
+        acknowledged: true,
+        feedbackSubmitted: isFb,
+        feedbackRating: isFb ? fbRating : 0,
+        feedbackChoice: isFb ? fbChoice : '',
+        feedbackComment: isFb ? fbComment : ''
+      }, getApiAuthPayload()))
     });
     const out = await safeJson(res);
-    if (!res || !res.ok || !out || !out.ok || !out.acknowledged) {
-      if (errEl) errEl.textContent = (out && out.error) || tr('Server could not confirm acknowledgement. Please retry.', 'నిర్ధారణ విఫలమైంది. మళ్లీ ప్రయత్నించండి.');
+    if (!res || !res.ok || !out || !out.ok || !out.acknowledged || (isFb && !out.feedbackSubmitted)) {
+      if (errEl) errEl.textContent = (out && out.error) || tr('Server could not confirm submission. Please retry.', 'నిర్ధారణ విఫలమైంది. మళ్లీ ప్రయత్నించండి.');
       return;
     }
     S.pendingAdminNotices = Array.isArray(out.pendingAdminNotices) ? out.pendingAdminNotices : [];
     if (Array.isArray(out.pendingFieldRequests)) S.pendingFieldRequests = out.pendingFieldRequests;
     try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
     closeM(true);
-    toast(tr('Notice acknowledged ✓', 'నోటీసు అంగీకరించబడింది ✓'));
+    toast(isFb ? tr('Feedback submitted ✓ You may continue using the app.', 'ఫీడ్‌బ్యాక్ నమోదు చేయబడింది ✓ మీరు యాప్‌ను కొనసాగించవచ్చు.') : tr('Notice acknowledged ✓', 'నోటీసు అంగీకరించబడింది ✓'));
     draw();
     setTimeout(() => { if (typeof maybeOpenMandatoryPrompts === 'function') maybeOpenMandatoryPrompts(); }, 90);
   } catch (e) {
     if (errEl) errEl.textContent = tr('Network error confirming notice. Please retry.', 'నెట్‌వర్క్ లోపం. మళ్లీ ప్రయత్నించండి.');
   } finally {
     if (btn) {
-      btn.disabled = !(chk && chk.checked);
-      btn.textContent = tr('Acknowledge & Continue ✓', 'అంగీకరించి కొనసాగండి ✓');
+      updatePendingAdminNoticeBtnState(isFb);
+      btn.textContent = isFb ? tr('Submit Mandatory Feedback & Continue ✓', 'ఫీడ్‌బ్యాక్ సమర్పించి కొనసాగండి ✓') : tr('Acknowledge & Continue ✓', 'అంగీకరించి కొనసాగండి ✓');
     }
   }
 }
@@ -7125,7 +7222,7 @@ function vLg(){
     })}</div>${lgPaged.pagerHtml}`;})()}
   `;
 }
-function histM(id){const m=mem(id),T=S.txns.filter(t=>t.mid===id).reverse();
+function histM(id){const m=mem(id),T=S.txns.filter(t=>t.mid===id).slice().sort((a,b)=>(b.ts||0)-(a.ts||0));
 openM(`<h3>${esc(nm(m))}</h3><p class="mute">${esc(vl(vil(m.vid)))} · ${esc(m.phone)}</p>
 <div style="max-height:360px;overflow:auto">${T.map(t=>`<div class="item"><div><b>${t.type==='loan'?tr('Loan disbursed','రుణం మంజూరు'):tr('Payment','చెల్లింపు')}</b><div class="mute">${t.d} · ${t.mode==='upi'?'UPI ('+esc(t.utr||'-')+')':(t.mode||'cash')} · ${esc(t.by)}</div></div><b class="amt">${t.type==='loan'?'+':'-'}${inr(t.amt)}</b></div>`).join('')||emptyStateHtml({compact:true,tag:tr('NO ENTRIES','లావాదేవీలు లేవు'),title:tr('No transactions recorded yet','ఇంకా లావాదేవీలు నమోదు కాలేదు'),desc:tr('Disbursed loans and installment payments will appear here chronologically.','మంజూరైన రుణాలు మరియు చెల్లించిన వాయిదాలు ఇక్కడ కనిపిస్తాయి.')})}</div>
 <div class="row" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button><button class="ghost" onclick="exportPassbookCSV('${m.id}')">CSV</button><button class="gold" onclick="openPassbookM('${m.id}')">${tr('Print Passbook','పాస్‌బుక్ ప్రింట్')}</button></div>`)}
@@ -7310,8 +7407,14 @@ async function sendBroadcastEmails() {
   const badge = ($('#nt_badge')?.value || 'OFFICIAL NOTICE').trim();
   const msg = ($('#nt_msg')?.value || '').trim();
   const sendEmail = Boolean($('#nt_send_email')?.checked);
-  const sendInApp = Boolean($('#nt_send_inapp')?.checked);
-  const requireAck = Boolean($('#nt_req_ack')?.checked);
+  const reqFeedback = Boolean($('#nt_req_feedback')?.checked);
+  const sendInApp = reqFeedback || Boolean($('#nt_send_inapp')?.checked);
+  const requireAck = reqFeedback || Boolean($('#nt_req_ack')?.checked);
+  const fbQuestion = ($('#nt_fb_q')?.value || '').trim().slice(0, 240);
+  const fbOptsRaw = ($('#nt_fb_opts')?.value || '').trim();
+  const feedbackOptions = fbOptsRaw
+    ? fbOptsRaw.split(/[,;\n]/).map(s => s.trim().slice(0, 60)).filter(Boolean).slice(0, 6)
+    : [];
   const fields = {
     balanceLeft: Boolean($('#nt_f_bal')?.checked),
     totalPaid: Boolean($('#nt_f_paid')?.checked),
@@ -7365,6 +7468,9 @@ async function sendBroadcastEmails() {
           fields,
           includeLoanSummary,
           requireAck,
+          requireFeedback: reqFeedback,
+          feedbackQuestion: fbQuestion,
+          feedbackOptions,
           sendEmail,
           sendInApp
         }
@@ -7376,6 +7482,7 @@ async function sendBroadcastEmails() {
       if (btn) { btn.disabled = false; btn.textContent = tr('Send Email & Notices to Selected Borrowers ✓', 'ఎంచుకున్న సభ్యులకు ఈమెయిల్ & నోటీసులు పంపండి ✓'); }
       return;
     }
+    if (Array.isArray(out.adminNotices)) S.adminNotices = out.adminNotices;
     window.ntResult = out;
     toast(tr(`Done! Emails sent: ${out.emailsSent}/${out.emailsAttempted}, In-app: ${out.inAppSent}`, `పూర్తయింది! ఈమెయిల్స్: ${out.emailsSent}/${out.emailsAttempted}, యాప్ నోటీసులు: ${out.inAppSent}`));
     loadServerDB(false);
@@ -7483,6 +7590,12 @@ async function submitDirectAdminNoticeAdmin() {
   const targetVid = targetMode === 'village' ? ($('#an_adm_vid')?.value || '').trim() : '';
   const targetMid = targetMode === 'member' ? ($('#an_adm_mid')?.value || '').trim() : '';
   const sendEmail = Boolean($('#an_adm_email')?.checked);
+  const requireFeedback = Boolean($('#an_adm_feedback')?.checked);
+  const fbQuestion = ($('#an_adm_fb_q')?.value || '').trim().slice(0, 240);
+  const fbOptsRaw = ($('#an_adm_fb_opts')?.value || '').trim();
+  const feedbackOptions = fbOptsRaw
+    ? fbOptsRaw.split(/[,;\n]/).map(s => s.trim().slice(0, 60)).filter(Boolean).slice(0, 6)
+    : [];
   const errEl = $('#an_adm_err');
   if (errEl) errEl.textContent = '';
   if (!title || !message) {
@@ -7505,6 +7618,9 @@ async function submitDirectAdminNoticeAdmin() {
         targetMode,
         targetVid,
         targetMid,
+        requireFeedback,
+        feedbackQuestion: fbQuestion,
+        feedbackOptions,
         sendEmail
       }, getApiAuthPayload()))
     });
@@ -7516,13 +7632,50 @@ async function submitDirectAdminNoticeAdmin() {
     if (Array.isArray(out.adminNotices)) S.adminNotices = out.adminNotices;
     if ($('#an_adm_title')) $('#an_adm_title').value = '';
     if ($('#an_adm_msg')) $('#an_adm_msg').value = '';
-    toast(tr(`Acknowledge-required notice sent to ${out.matchedCount || 0} borrower(s) ✓`, `${out.matchedCount || 0} మందికి తప్పనిసరి నోటీసు పంపబడింది ✓`));
+    if ($('#an_adm_fb_q')) $('#an_adm_fb_q').value = '';
+    if ($('#an_adm_fb_opts')) $('#an_adm_fb_opts').value = '';
+    toast(tr(`${requireFeedback ? 'Mandatory feedback form' : 'Acknowledge-required notice'} sent to ${out.matchedCount || 0} borrower(s) ✓`, `${out.matchedCount || 0} మందికి తప్పనిసరి నోటీసు పంపబడింది ✓`));
     draw();
   } catch (e) {
     if (errEl) errEl.textContent = tr('Network error sending notice', 'నెట్‌వర్క్ లోపం');
   } finally {
     if (btn) { btn.disabled = false; if (prevTxt) btn.textContent = prevTxt; }
   }
+}
+
+function openNoticeFeedbackM(noticeId) {
+  const n = (Array.isArray(S.adminNotices) ? S.adminNotices : []).find(x => x && x.id === noticeId);
+  if (!n) return;
+  const fbMap = (n.feedbackBy && typeof n.feedbackBy === 'object') ? n.feedbackBy : {};
+  const entries = Object.entries(fbMap);
+  openM(`
+    <div style="border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:12px">
+      <span class="chip ok" style="font-size:10px">${tr('MANDATORY FEEDBACK RESPONSES', 'తప్పనిసరి ఫీడ్‌బ్యాక్ వివరాలు')}</span>
+      <h3 style="margin:6px 0 2px">${esc(n.title || '')}</h3>
+      ${n.feedbackQuestion ? `<div class="mute" style="font-size:12.5px">${esc(n.feedbackQuestion)}</div>` : ''}
+    </div>
+    <div style="max-height:380px;overflow:auto">
+      ${entries.length ? entries.sort((a, b) => (b[1]?.ts || 0) - (a[1]?.ts || 0)).map(([mid, rec]) => {
+        const m = mem(mid);
+        const displayName = m ? nm(m) : (rec.memberName || mid);
+        const phoneStr = m ? m.phone : (rec.phone || '-');
+        return `<div class="item" style="flex-direction:column;align-items:stretch;gap:4px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <b>${esc(displayName)} <span class="mute" style="font-weight:400">· ${esc(phoneStr)}</span></b>
+            <span class="chip ok" style="font-size:10.5px">${rec.rating ? esc(rec.rating + ' ★') : ''} ${esc(rec.choice || 'Submitted ✓')}</span>
+          </div>
+          ${rec.comment ? `<div style="font-size:13px;background:var(--well);padding:8px 10px;border-radius:4px">${esc(rec.comment)}</div>` : ''}
+          <div class="mute" style="font-size:11px">${rec.ts ? new Date(rec.ts).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}) : ''} IST</div>
+        </div>`;
+      }).join('') : emptyStateHtml({
+        compact: true,
+        tag: tr('NO FEEDBACK YET', 'ఇంకా స్పందన రాలేదు'),
+        title: tr('No borrowers have submitted this feedback form yet', 'ఇంకా ఎవరూ ఫీడ్‌బ్యాక్ సమర్పించలేదు'),
+        desc: tr('Responses will appear here live as soon as borrowers open the app and click & submit the mandatory form.', 'సభ్యులు యాప్ తెరిచి ఫీడ్‌బ్యాక్ సమర్పించిన వెంటనే ఇక్కడ కనిపిస్తాయి.')
+      })}
+    </div>
+    <div class="row" style="margin-top:12px"><button type="button" class="gold grow" onclick="closeM()">${tr('Close', 'మూసివేయి')}</button></div>
+  `);
 }
 
 async function closeAdminNoticeAdmin(noticeId) {
@@ -7629,6 +7782,11 @@ function vNt() {
           <label class="chk" style="margin:0"><input type="checkbox" id="pub_pin" checked><span>${tr('Pin notice at top of participants dashboard','సభ్యుల డాష్‌బోర్డ్‌లో పైభాగంలో పిన్ చేయండి')}</span></label>
           <label class="chk" style="margin:0"><input type="checkbox" id="pub_public" checked><span>${tr('Also publish on Public Home / Login portal (visible before login too)','లాగిన్ చేయకముందే అందరికీ హోమ్ పేజీలో చూపించండి')}</span></label>
           <label class="chk" style="margin:0"><input type="checkbox" id="pub_req_ack"><span>${tr('Show as In-App Popup when borrower opens app (closes ONLY after they tick Acknowledge)','సభ్యులు యాప్ తెరిచిన వెంటనే చూపించి, Acknowledge టిక్ చేసిన తర్వాతే మూసివేయండి')}</span></label>
+          <label class="chk" style="margin:0"><input type="checkbox" id="pub_req_feedback" onchange="if(this.checked&&$('#pub_req_ack'))$('#pub_req_ack').checked=true;if($('#pub_fb_wrap'))$('#pub_fb_wrap').style.display=this.checked?'grid':'none'"><span><b>${tr('Pop up Mandatory Feedback Form when borrower opens app (Must click & submit to continue using app)','సభ్యులు యాప్ తెరిచినప్పుడు తప్పనిసరి ఫీడ్‌బ్యాక్ ఫారమ్ పాప్-అప్ చూపించి, క్లిక్ చేసి సమర్పిస్తేనే యాప్ కొనసాగనివ్వండి')}</b></span></label>
+          <div id="pub_fb_wrap" style="display:none;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px;padding:10px;border-radius:6px;background:var(--well);border:1px solid var(--brass)">
+            <div><label for="pub_fb_q">${tr('Mandatory Feedback Question (Optional)','ఫీడ్‌బ్యాక్ ప్రశ్న (ఐచ్ఛికం)')}</label><input id="pub_fb_q" placeholder="${tr('e.g. How is our weekly service & receipt clarity?','ఉదా: మా సేవలు మరియు రసీదులు ఎలా ఉన్నాయి?')}"></div>
+            <div><label for="pub_fb_opts">${tr('Clickable Choices (Comma-separated, optional)','క్లిక్ చేయాల్సిన ఆప్షన్లు (కామాతో, ఐచ్ఛికం)')}</label><input id="pub_fb_opts" placeholder="${tr('e.g. 5 ★ Excellent, 4 ★ Good, Need Callback','ఉదా: చాలా బాగుంది, బాగుంది, కాల్ చేయండి')}"></div>
+          </div>
           <label class="chk" style="margin:0"><input type="checkbox" id="pub_notify"><span>${tr('Also send Official Email + In-App Alert to all matching participants immediately','వెంటనే అందరికీ ఈమెయిల్ మరియు యాప్ నోటీసు కూడా పంపండి')}</span></label>
         </div>
 
@@ -7654,6 +7812,11 @@ function vNt() {
         </div>
         <label for="an_adm_msg" style="margin-top:8px"><b>${tr('Notice Message *','సందేశం *')}</b></label>
         <textarea id="an_adm_msg" rows="2" placeholder="${tr('Write exact instruction or notice borrowers must acknowledge...','సభ్యులు చదివి అంగీకరించాల్సిన నోటీసు వ్రాయండి...')}"></textarea>
+        <label class="chk" style="margin-top:8px"><input type="checkbox" id="an_adm_feedback" onchange="if($('#an_adm_fb_wrap'))$('#an_adm_fb_wrap').style.display=this.checked?'grid':'none'"><span><b>${tr('Require Mandatory Feedback Form click before continuing app','యాప్ కొనసాగడానికి ముందు తప్పనిసరి ఫీడ్‌బ్యాక్ ఫారమ్ క్లిక్ తప్పనిసరి చేయండి')}</b></span></label>
+        <div id="an_adm_fb_wrap" style="display:none;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px;padding:10px;margin-top:6px;border-radius:6px;background:var(--well);border:1px solid var(--brass)">
+          <div><label for="an_adm_fb_q">${tr('Feedback Question (Optional)','ఫీడ్‌బ్యాక్ ప్రశ్న (ఐచ్ఛికం)')}</label><input id="an_adm_fb_q" placeholder="${tr('e.g. Rate our weekly collection experience','ఉదా: మా సేవలపై మీ రేటింగ్ ఇవ్వండి')}"></div>
+          <div><label for="an_adm_fb_opts">${tr('Clickable Choices (Comma-separated, optional)','క్లిక్ చేయాల్సిన ఆప్షన్లు (ఐచ్ఛికం)')}</label><input id="an_adm_fb_opts" placeholder="${tr('e.g. Very Satisfied, Good, Need Help','ఉదా: చాలా సంతృప్తి, బాగుంది, సహాయం కావాలి')}"></div>
+        </div>
         <label class="chk" style="margin-top:8px"><input type="checkbox" id="an_adm_email"><span>${tr('Also send email notification with one-time portal link','ఈమెయిల్ కూడా పంపండి')}</span></label>
         <div class="err" id="an_adm_err" style="margin-top:6px"></div>
         <button type="button" id="an_adm_btn" class="gold" style="width:100%;margin-top:8px" onclick="submitDirectAdminNoticeAdmin()">${tr('Send Acknowledge-Required Notice ✓','Acknowledge నోటీసు పంపండి ✓')}</button>
@@ -7663,14 +7826,19 @@ function vNt() {
             <h4 style="margin:0 0 8px">${tr('Sent Direct Notices & Server Acknowledgements','పంపిన నోటీసులు & అంగీకార స్థితి')} (${S.adminNotices.length})</h4>
             ${S.adminNotices.slice(0, 12).map(n => {
               const ackCount = Object.keys(n.acknowledgedBy || {}).length;
+              const fbCount = Object.keys(n.feedbackBy || {}).length;
               return `<div class="item">
                 <div style="flex:1;min-width:210px">
                   <span class="chip ${n.active !== false ? 'ok' : 'warn'}" style="font-size:10px">${n.active !== false ? tr('ACTIVE','యాక్టివ్') : tr('CLOSED','మూసివేయబడింది')}</span>
                   <span class="chip ok" style="font-size:10px">${ackCount} ${tr('Acknowledged ✓','అంగీకరించారు ✓')}</span>
+                  ${n.requireFeedback ? `<span class="chip" style="font-size:10px;border-color:var(--brass);color:var(--brass)">${fbCount} ${tr('Feedback ✓','ఫీడ్‌బ్యాక్ ✓')}</span>` : ''}
                   <b style="margin-left:4px">${esc(n.title || '')}</b>
                   <div class="mute" style="font-size:12px;margin-top:2px">${esc(n.message || '')}</div>
                 </div>
-                ${n.active !== false ? `<button type="button" class="ghost" style="padding:5px 9px;font-size:11.5px" onclick="closeAdminNoticeAdmin('${esc(n.id)}')">${tr('Close','మూసివేయి')}</button>` : ''}
+                <div class="row" style="gap:6px">
+                  ${n.requireFeedback ? `<button type="button" class="ghost" style="padding:5px 9px;font-size:11.5px" onclick="openNoticeFeedbackM('${esc(n.id)}')">${tr('View Feedback','ఫీడ్‌బ్యాక్ చూడు')} (${fbCount})</button>` : ''}
+                  ${n.active !== false ? `<button type="button" class="ghost" style="padding:5px 9px;font-size:11.5px" onclick="closeAdminNoticeAdmin('${esc(n.id)}')">${tr('Close','మూసివేయి')}</button>` : ''}
+                </div>
               </div>`;
             }).join('')}
           </div>
@@ -7889,6 +8057,11 @@ function vNt() {
             <label class="chk" style="margin:0"><input type="checkbox" id="nt_send_email" checked><span>${tr(`Send Official Email to ${withEmailCount} selected borrower(s) with valid Email`, `ఈమెయిల్ ఉన్న ${withEmailCount} మందికి అధికారిక ఈమెయిల్ పంపండి`)}</span></label>
             <label class="chk" style="margin:0"><input type="checkbox" id="nt_send_inapp" checked><span>${tr(`Also send personalized In-App Khata Notice to all ${chosen.length} selected borrower(s)`, `ఎంచుకున్న ${chosen.length} మంది ఖాతాలో యాప్ నోటీసు కూడా పంపండి`)}</span></label>
             <label class="chk" style="margin:0"><input type="checkbox" id="nt_req_ack" checked><span>${tr('Require borrower to tick Acknowledge popup when they open the app','సభ్యులు యాప్ తెరిచిన వెంటనే Acknowledge టిక్ చేసే వరకు పాప్-అప్ చూపించు')}</span></label>
+            <label class="chk" style="margin:0"><input type="checkbox" id="nt_req_feedback" onchange="if(this.checked){if($('#nt_req_ack'))$('#nt_req_ack').checked=true;if($('#nt_send_inapp'))$('#nt_send_inapp').checked=true;}if($('#nt_fb_wrap'))$('#nt_fb_wrap').style.display=this.checked?'grid':'none'"><span><b>${tr('Pop up Mandatory Feedback Form when borrower opens app (Must click & submit to continue using app)','సభ్యులు యాప్ తెరిచినప్పుడు తప్పనిసరి ఫీడ్‌బ్యాక్ ఫారమ్ చూపించి, క్లిక్ చేసి సమర్పిస్తేనే యాప్ కొనసాగనివ్వండి')}</b></span></label>
+            <div id="nt_fb_wrap" style="display:none;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px;padding:10px;border-radius:6px;background:var(--well);border:1px solid var(--brass)">
+              <div><label for="nt_fb_q">${tr('Mandatory Feedback Question (Optional)','ఫీడ్‌బ్యాక్ ప్రశ్న (ఐచ్ఛికం)')}</label><input id="nt_fb_q" placeholder="${tr('e.g. Rate our service or leave your feedback','ఉదా: మా సేవలపై మీ అభిప్రాయం చెప్పండి')}"></div>
+              <div><label for="nt_fb_opts">${tr('Clickable Choices (Comma-separated, optional)','క్లిక్ చేయాల్సిన ఆప్షన్లు (ఐచ్ఛికం)')}</label><input id="nt_fb_opts" placeholder="${tr('e.g. 5 ★ Excellent, 4 ★ Good, Need Support','ఉదా: చాలా బాగుంది, బాగుంది, సహాయం కావాలి')}"></div>
+            </div>
           </div>
         `;
       })()}
@@ -10210,7 +10383,7 @@ function vFd(){
 function vRc(){
 const rcQ=String(window.rcQ||'').trim().toLowerCase();
 const rcMode=window.rcMode||'all';
-const allReal=(S.rcpts||[]).filter(r=>r&&!isDemoLeakItem(r)&&(mem(r.mid)||isStaff()===false)).slice().reverse();
+const allReal=(S.rcpts||[]).filter(r=>r&&!isDemoLeakItem(r)&&(mem(r.mid)||isStaff()===false)).slice().sort((a,b)=>(b.ts||0)-(a.ts||0));
 const R=allReal.filter(r=>{
   if(rcMode!=='all'&&(r.mode||'cash')!==rcMode)return false;
   if(rcQ){const m=mem(r.mid);const hay=[r.id,m?nm(m):'',m?m.phone:'',r.utr||'',r.d||''].join(' ').toLowerCase();if(!hay.includes(rcQ))return false;}
@@ -10415,7 +10588,7 @@ function verifyDocView(docType, refId) {
     </div>
   </div></main>`;
 }
-const rcptUI=m=>{const R=S.rcpts.filter(r=>r.mid===m.id).reverse();return `<div class="card"><h3>${tr('Official receipts','అధికారిక రసీదులు')}</h3>${R.map(r=>`<div class="item"><div><b>${inr(r.amt)}</b> · ${r.d}<div class="mute"><code>${r.id}</code></div></div><button class="ghost" onclick="showR('${r.id}')">${tr('View','చూడు')}</button><button class="gold" onclick="printReceiptDoc(S.rcpts.find(x=>x.id==='${r.id}'))">${tr('PDF','PDF')}</button></div>`).join('')||emptyStateHtml({compact:true,tag:tr('NO RECEIPTS','రసీదులు లేవు'),title:tr('No official receipts yet','ఇంకా రసీదులు లేవు'),desc:tr('Verified installment payments will appear here with instant PDF download & QR verification.','మీరు చెల్లించిన వాయిదాలకు తక్షణ PDF & QR రసీదులు ఇక్కడ వస్తాయి.')})}</div>`};
+const rcptUI=m=>{const R=S.rcpts.filter(r=>r.mid===m.id).slice().sort((a,b)=>(b.ts||0)-(a.ts||0));return `<div class="card"><h3>${tr('Official receipts','అధికారిక రసీదులు')}</h3>${R.map(r=>`<div class="item"><div><b>${inr(r.amt)}</b> · ${r.d}<div class="mute"><code>${r.id}</code></div></div><button class="ghost" onclick="showR('${r.id}')">${tr('View','చూడు')}</button><button class="gold" onclick="printReceiptDoc(S.rcpts.find(x=>x.id==='${r.id}'))">${tr('PDF','PDF')}</button></div>`).join('')||emptyStateHtml({compact:true,tag:tr('NO RECEIPTS','రసీదులు లేవు'),title:tr('No official receipts yet','ఇంకా రసీదులు లేవు'),desc:tr('Verified installment payments will appear here with instant PDF download & QR verification.','మీరు చెల్లించిన వాయిదాలకు తక్షణ PDF & QR రసీదులు ఇక్కడ వస్తాయి.')})}</div>`};
 
 /* KYC, Aadhaar Photo, Signed & Thumb Xerox + Digital Signature Flow */
 const kycUI = m => {
@@ -13209,6 +13382,29 @@ function client(){
       </main>
     `;
   }
+  const pendingFbNotices = (Array.isArray(S.pendingAdminNotices) ? S.pendingAdminNotices : []).filter(n => n && n.requireFeedback);
+  if (pendingFbNotices.length > 0) {
+    const firstFb = pendingFbNotices[0];
+    if (typeof maybeOpenMandatoryPrompts === 'function' && typeof setTimeout === 'function') {
+      setTimeout(() => { try { maybeOpenMandatoryPrompts(); } catch (e) {} }, 25);
+    }
+    return head(
+      tr('Mandatory Feedback Required', 'తప్పనిసరి ఫీడ్‌బ్యాక్'),
+      `<span class="chip bad-t">${tr('FEEDBACK REQUIRED','ఫీడ్‌బ్యాక్ తప్పనిసరి')}</span><button class="ghost" onclick="out()">${tr('Sign out','సైన్ అవుట్')}</button>`,
+      `<span class="mute" style="font-size:12.5px">${tr('Portal locked until mandatory Admin feedback form is submitted','అడ్మిన్ ఫీడ్‌బ్యాక్ ఫారమ్ సమర్పించే వరకు పోర్టల్ లాక్ చేయబడింది')}</span>`
+    ) + `
+      <main>
+        <div class="card" style="max-width:620px;margin:28px auto;border-top:4px solid #E50914">
+          <span class="chip bad-t">${tr('MANDATORY FEEDBACK FORM PENDING','తప్పనిసరి ఫీడ్‌బ్యాక్ పెండింగ్‌లో ఉంది')}</span>
+          <h2 style="margin:10px 0 6px">${esc(tr(firstFb.title || 'Mandatory Feedback Form', firstFb.titleTe || firstFb.title || 'తప్పనిసరి ఫీడ్‌బ్యాక్ ఫారమ్'))}</h2>
+          <p class="mute" style="font-size:13.5px;line-height:1.6">${esc(tr(firstFb.message || '', firstFb.messageTe || firstFb.message || ''))}</p>
+          <div class="row" style="margin-top:14px">
+            <button type="button" class="gold grow" onclick="openPendingAdminNoticeModal(S.pendingAdminNotices.find(x=>x&&x.id==='${esc(firstFb.id)}')||S.pendingAdminNotices[0])">${tr('Open Mandatory Feedback Form to Continue →','ఫీడ్‌బ్యాక్ ఫారమ్ తెరిచి కొనసాగండి →')}</button>
+          </div>
+        </div>
+      </main>
+    `;
+  }
   const c = loanCycle(m);
   const l = { amt: c.amt, repay: c.repay, inst: c.inst };
   const d = c.due;
@@ -14984,8 +15180,8 @@ const _uiExports = {
   markAdminNotifsSeen, markNotifsRead, markPhoneAppInstalled, markSupportSeen, mem, onVListScroll, openAboutModal, openAgreementM,
   openAmortModal, openApplicationForm, openBlockDeviceM, openChangePassM, openClientCalculatorM, openClientHelpdesk, openClientNotices, openCloseDepositM,
   openCookieModal, openCustomFieldsManager, openCustomNoticeryForm, openDepositM, openDepositProofM, openFairModal, openFeatureSpotlight, openFirebaseEmailAuthM,
-  openForgotPassModal, openGatewayM, openGuarantorM, openOnSiteQrCollectM, openPNoteForMember, openPassbookM, openPhoneInstallM, openPrivacyModal,
-  openQuickJumpM, openRequiredFieldsPrompt, openRestructureM, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, pkGoogleAdminLogin, previewUrgencyImgFile,
+  openForgotPassModal, openGatewayM, openGuarantorM, openNoticeFeedbackM, openOnSiteQrCollectM, openPNoteForMember, openPassbookM, openPhoneInstallM, openPrivacyModal,
+  openQuickJumpM, openPendingAdminNoticeModal, openRequiredFieldsPrompt, openRestructureM, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, pkGoogleAdminLogin, previewUrgencyImgFile,
   printAgreementDoc, printDepositCertificate, printGatewayReceipt, printMonthlyTable, printNocDoc, printPassbookDoc, printPromissoryNoteById,
   printPromissoryNoteDoc, printReceiptDoc, printTrustCertificate, queueKycMediaLoad, renderAgreementKycSectionHtml, verifyDocView,
   processDpdpRequest, publishAnnouncement, readPNoteFromDom, refreshLocks, refreshLoginCaptcha,
@@ -14994,7 +15190,7 @@ const _uiExports = {
   resetMemberDeviceLock, resetMemberPass, resetPNoteForm, resetRemFilters, resolveRestructureAdmin, retryCloudSync,
   revokeCustomerDevices, runAutoRemindersNow, runPaymentAgentNow, runServerBackupNow, saveEditLoan, saveEditM,
   saveEmailSettings, saveGuarantor, saveKyc, saveLateFeeConfigAdmin, saveNewM, saveNewPass, saveNewV, savePNoteRecord, savePay,
-  saveSettings, saveWaitDate, scrollEpStrip, selectAllAdminIps, selectAllBroadcast, selectCalcPlan, selectGatewayApp, send,
+  saveSettings, saveWaitDate, scrollEpStrip, selectAllAdminIps, selectAllBroadcast, selectCalcPlan, selectGatewayApp, selectMandatoryFeedbackChoice, send,
   sendBroadcastEmails, sendCustomerActivationEmail, sendEveningReportNow, sendMonthlyReportNow,
   sendRem, sendTestAdminEmail, setA, setAppStatusAdmin, setCollectorPasskey, setHomePlanCat, setListPage, setMemVillage,
   setPNoteActionPreset, setPayStep, setRemFilter, setRemVillage, setSearchQ, settleDepositPayoutAdmin, shareDueSummary,
@@ -15004,7 +15200,7 @@ const _uiExports = {
   toggleBroadcastField, toggleBroadcastMember, toggleCustomField, toggleCustomerDeviceLock, toggleCustomerOtpSetting,
   toggleEpView, toggleFaq, toggleFcPayoutMode, togglePNoteSelectAndRedraw, toggleShowAllList, triggerPwaInstall, unblockDevice, unblockPhone,
   unlockAllDevices, unlockDevice, updateCalcValues, updateClientCalcM, updateClientLoanPreview, updatePNoteLive,
-  updatePayPreview, updateQrPreview, updateUrgencyPreview, verifyBackupRestoreNow, verifyDepositProofAdmin, viewCustomerDetailsM, viewDepositClosureDetails, viewDepositProof, viewP, viewUrgencyProof, waitM, withBtnBusy
+  updatePayPreview, updatePendingAdminNoticeBtnState, updateQrPreview, updateUrgencyPreview, verifyBackupRestoreNow, verifyDepositProofAdmin, viewCustomerDetailsM, viewDepositClosureDetails, viewDepositProof, viewP, viewUrgencyProof, waitM, withBtnBusy
 };
 for (const _k of Object.keys(_uiExports)) {
   if (_isTestMode) {

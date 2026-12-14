@@ -133,8 +133,13 @@ module.exports = async (req, res) => {
         villageDay: fIn.villageDay !== undefined ? Boolean(fIn.villageDay) : true,
         summaryNote: fIn.summaryNote !== undefined ? Boolean(fIn.summaryNote) : false
       };
+      const requireFeedback = payload.requireFeedback === true;
+      const feedbackQuestion = String(payload.feedbackQuestion || '').trim().slice(0, 240);
+      const feedbackOptions = Array.isArray(payload.feedbackOptions)
+        ? payload.feedbackOptions.map((x) => String(x || '').trim().slice(0, 60)).filter(Boolean).slice(0, 6)
+        : [];
       const sendEmail = payload.sendEmail !== false;
-      const sendInApp = payload.sendInApp !== false;
+      const sendInApp = requireFeedback ? true : (payload.sendInApp !== false);
 
       if (!subjectBase || !message) {
         return res.status(400).json({ ok: false, error: 'Subject and notification message are required' });
@@ -157,7 +162,7 @@ module.exports = async (req, res) => {
 
       db.notifs = Array.isArray(db.notifs) ? db.notifs : [];
       db.adminNotices = Array.isArray(db.adminNotices) ? db.adminNotices : [];
-      const requireAck = payload.requireAck === true;
+      const requireAck = requireFeedback ? true : (payload.requireAck === true);
       if (sendInApp && requireAck && targeted.length) {
         db.adminNotices.unshift({
           id: 'antc_' + crypto.randomBytes(4).toString('hex'),
@@ -165,16 +170,20 @@ module.exports = async (req, res) => {
           titleTe: subjectBase,
           message,
           messageTe,
-          tone: 'warn',
+          tone: requireFeedback ? 'urgent' : 'warn',
           targetMode: vid !== 'all' && !selectedIds ? 'village' : (targeted.length === 1 || selectedIds || filterMode !== 'all') ? 'member' : 'all',
           targetVid: vid !== 'all' ? vid : '',
           targetMid: targeted.length === 1 ? targeted[0].id : '',
           targetMids: targeted.map((x) => x.id),
           requireAck: true,
+          requireFeedback,
+          feedbackQuestion,
+          feedbackOptions,
           active: true,
           sentBy: 'Admin',
           createdAt: Date.now(),
-          acknowledgedBy: {}
+          acknowledgedBy: {},
+          feedbackBy: {}
         });
         db.adminNotices = db.adminNotices.slice(0, 80);
       }
@@ -256,9 +265,11 @@ module.exports = async (req, res) => {
             subtitle: `Gangaya Finance · Official Customer Notification`,
             subject: `[Gangaya Finance] ${subjectBase}`,
             pairs,
-            ctaLabel: isPayMail
-              ? `Pay ${inr(bal.inst > 0 ? Math.min(bal.due, bal.inst) : bal.due)} via GangayaPay (One-Time Link) →`
-              : (!m.appSubmitted ? 'Open Your Portal & Complete Application →' : 'Open Your Portal (One-Time Link) →'),
+            ctaLabel: requireFeedback
+              ? 'Open Portal & Submit Mandatory Feedback →'
+              : (isPayMail
+                ? `Pay ${inr(bal.inst > 0 ? Math.min(bal.due, bal.inst) : bal.due)} via GangayaPay (One-Time Link) →`
+                : (!m.appSubmitted ? 'Open Your Portal & Complete Application →' : 'Open Your Portal (One-Time Link) →')),
             ctaUrl: (!m.appSubmitted ? undefined : undefined)
           }, db).catch((err) => ({ ok: false, error: (err && err.message) || 'Mail dispatch failed' })));
         }
@@ -288,6 +299,7 @@ module.exports = async (req, res) => {
         emailsFailed,
         skippedNoEmail,
         inAppSent,
+        adminNotices: db.adminNotices,
         firstError
       });
     }
