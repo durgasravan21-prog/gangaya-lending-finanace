@@ -1,17 +1,17 @@
-const CACHE_NAME = 'gangaya-finance-pwa-v52';
+const CACHE_NAME = 'gangaya-finance-pwa-v53';
 const APP_SHELL = [
   '/',
   '/index.html',
-  '/assets/theme-boot.js?v=52',
-  '/assets/qrcode.min.js?v=52',
-  '/assets/rum.js?v=52',
-  '/assets/ai-assistant.js?v=52',
-  '/assets/pn-studio.js?v=52',
+  '/assets/theme-boot.js?v=53',
+  '/assets/qrcode.min.js?v=53',
+  '/assets/rum.js?v=53',
+  '/assets/ai-assistant.js?v=53',
+  '/assets/pn-studio.js?v=53',
   '/assets/fonts/plus-jakarta-sans.woff2',
   '/assets/fonts/bebas-neue-400.woff2',
   '/assets/fonts/noto-sans-telugu-400.woff2',
-  '/assets/app.css?v=52',
-  '/assets/app.js?v=52',
+  '/assets/app.css?v=53',
+  '/assets/app.js?v=53',
   '/manifest.json',
   '/icon-192.avif',
   '/icon-192.webp?v=nf6',
@@ -49,8 +49,8 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (url.origin !== self.location.origin) return;
-  // Never cache sensitive financial API responses or Android APK binaries in Cache Storage
-  if (url.pathname.startsWith('/api/') || url.pathname.endsWith('.apk')) return;
+  // Never cache sensitive financial API responses, Firebase Auth handler paths, or Android APK binaries
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/__/') || url.pathname.endsWith('.apk')) return;
 
   const isImmutableMedia = /\.(webp|avif|png|svg|ico|woff2)$/i.test(url.pathname);
   if (isImmutableMedia) {
