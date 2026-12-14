@@ -1,5 +1,6 @@
 // Public Lightweight Health & Real-User Core Web Vitals RUM Endpoint (Zero PII)
-const { loadDbMeta } = require('../lib/store');
+const { loadDbMeta, getDbBackendMode } = require('../lib/store');
+const { isFirebaseConfigured } = require('../lib/firebaseStore');
 const { setApiHeaders, parseJsonBody } = require('../lib/security');
 const { isMailConfigured } = require('../lib/mailer');
 const { getRecentMonitorErrors, captureException } = require('../lib/monitor');
@@ -47,6 +48,8 @@ module.exports = async (req, res) => {
       ok: true,
       status: 'healthy',
       rev: Number((meta && meta.rev) || 1),
+      dbBackend: getDbBackendMode(),
+      firebaseReady: isFirebaseConfigured(),
       mailConfigured: isMailConfigured(),
       recentErrorCount: getRecentMonitorErrors().length,
       ts: Date.now()

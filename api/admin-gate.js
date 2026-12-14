@@ -1,6 +1,10 @@
 // Server-Side RBAC Staff Authentication, 2FA OTP, Logout Revocation & Admin IP Gate
 const crypto = require('crypto');
-const { loadDb, saveDb, normalizeIp, isLocalhostIp, clientIpOf, reqMeta, appendAuditLog } = require('../lib/store');
+const {
+  loadDb, saveDb, normalizeIp, isLocalhostIp, clientIpOf, reqMeta, appendAuditLog,
+  shouldUseStandaloneOtpStore, getOtpChallenge, putOtpChallenge, deleteOtpChallenge,
+  checkOtpCooldownDistributed, touchOtpCooldownDistributed
+} = require('../lib/store');
 const {
   PASS_HASH, COLLECTOR_PASS_HASH, DEFAULT_ADMIN_EMAIL, OTP_COOLDOWN_MS,
   safeEqual, isValidAdminHash, isAdminRequest, parseJsonBody,
@@ -199,12 +203,16 @@ module.exports = async (req, res) => {
           const to = (db.settings.adminEmail || DEFAULT_ADMIN_EMAIL).trim();
           const maskedEmail = to.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
           const now = Date.now();
+          const useStandaloneOtp = shouldUseStandaloneOtpStore();
           db.pending2fa = Array.isArray(db.pending2fa) ? db.pending2fa.filter((c) => c && c.exp > now).slice(-10) : [];
 
-          const activeExisting = db.pending2fa
-            .slice()
-            .reverse()
-            .find((c) => c && Number(c.tries || 0) < 5 && (now - Number(c.lastSentAt || 0)) < OTP_COOLDOWN_MS);
+          const latestPtr = await getOtpChallenge('admin2fa_latest', 'latest_admin', null);
+          const activeFromStandalone = (latestPtr && latestPtr.challengeId && Number(latestPtr.exp || 0) > now)
+            ? await getOtpChallenge('admin2fa', latestPtr.challengeId, db.pending2fa)
+            : null;
+          const activeExisting = (activeFromStandalone && Number(activeFromStandalone.tries || 0) < 5 && (now - Number(activeFromStandalone.lastSentAt || 0)) < OTP_COOLDOWN_MS)
+            ? activeFromStandalone
+            : db.pending2fa.slice().reverse().find((c) => c && Number(c.tries || 0) < 5 && (now - Number(c.lastSentAt || 0)) < OTP_COOLDOWN_MS);
           if (activeExisting) {
             const waitSec = Math.max(1, Math.ceil((OTP_COOLDOWN_MS - (now - Number(activeExisting.lastSentAt || 0))) / 1000));
             return res.status(200).json({
@@ -221,7 +229,7 @@ module.exports = async (req, res) => {
             });
           }
 
-          const cdChk = checkDbCooldown(db, `admin2fa:${to.toLowerCase()}`, OTP_COOLDOWN_MS);
+          const cdChk = await checkOtpCooldownDistributed(`admin2fa:${to.toLowerCase()}`, OTP_COOLDOWN_MS, db.otpCooldowns);
           if (!cdChk.allowed) {
             res.setHeader('Retry-After', String(cdChk.retryAfterSec));
             return res.status(429).json({
@@ -233,17 +241,20 @@ module.exports = async (req, res) => {
 
           const code = String(crypto.randomInt(100000, 1000000));
           const challengeId = '2fa_' + crypto.randomBytes(8).toString('hex');
-          db.pending2fa.push({
+          const chObj = {
             id: challengeId,
             codeHash: hashPasswordSha256(code),
             ip: callerIp,
             tries: 0,
             lastSentAt: now,
             exp: now + 10 * 60 * 1000
-          });
+          };
+          await putOtpChallenge('admin2fa', chObj, db.pending2fa);
+          await putOtpChallenge('admin2fa_latest', { id: 'latest_admin', challengeId, exp: chObj.exp }, null);
+          await touchOtpCooldownDistributed(`admin2fa:${to.toLowerCase()}`, now, db.otpCooldowns);
           touchDbCooldown(db, `admin2fa:${to.toLowerCase()}`, now);
           const mailRes = await sendAdmin2faCodeEmail(to, code, reqMeta(req), db).catch((err) => ({ ok: false, code: 'MAIL_EXCEPTION', error: (err && err.message) || 'Mail send error' }));
-          await saveDb(db);
+          if (!useStandaloneOtp) await saveDb(db);
           const cdSec = Math.ceil(OTP_COOLDOWN_MS / 1000);
           return res.status(200).json({
             ok: true,
@@ -276,18 +287,18 @@ module.exports = async (req, res) => {
           return res.status(429).json({ ok: false, error: `Too many resend attempts. Wait ${rl.retryAfterSec}s.` });
         }
         const challengeId = String(body.challengeId || body.challengeToken || '').trim();
+        const useStandaloneOtp = shouldUseStandaloneOtpStore();
         db.pending2fa = Array.isArray(db.pending2fa) ? db.pending2fa : [];
-        const idx = db.pending2fa.findIndex((c) => c && c.id === challengeId);
-        if (idx === -1) return res.status(400).json({ ok: false, error: '2FA challenge not found or expired' });
-        const ch = db.pending2fa[idx];
+        const ch = await getOtpChallenge('admin2fa', challengeId, db.pending2fa);
+        if (!ch) return res.status(400).json({ ok: false, error: '2FA challenge not found or expired' });
         if (Date.now() > Number(ch.exp || 0)) {
-          db.pending2fa.splice(idx, 1);
-          await saveDb(db);
+          await deleteOtpChallenge('admin2fa', challengeId, db.pending2fa);
+          if (!useStandaloneOtp) await saveDb(db);
           return res.status(400).json({ ok: false, error: '2FA code expired. Please sign in again.' });
         }
         if (Number(ch.tries || 0) >= 5) {
-          db.pending2fa.splice(idx, 1);
-          await saveDb(db);
+          await deleteOtpChallenge('admin2fa', challengeId, db.pending2fa);
+          if (!useStandaloneOtp) await saveDb(db);
           return res.status(429).json({ ok: false, error: 'Too many invalid 2FA attempts. Sign in again.' });
         }
         const now = Date.now();
@@ -302,7 +313,7 @@ module.exports = async (req, res) => {
           });
         }
         const to = ((db.settings && db.settings.adminEmail) || DEFAULT_ADMIN_EMAIL).trim();
-        const cdChk = checkDbCooldown(db, `admin2fa:${to.toLowerCase()}`, OTP_COOLDOWN_MS);
+        const cdChk = await checkOtpCooldownDistributed(`admin2fa:${to.toLowerCase()}`, OTP_COOLDOWN_MS, db.otpCooldowns);
         if (!cdChk.allowed) {
           res.setHeader('Retry-After', String(cdChk.retryAfterSec));
           return res.status(429).json({
@@ -315,9 +326,11 @@ module.exports = async (req, res) => {
         ch.codeHash = hashPasswordSha256(code);
         ch.lastSentAt = now;
         ch.exp = now + 10 * 60 * 1000;
+        await putOtpChallenge('admin2fa', ch, db.pending2fa);
+        await touchOtpCooldownDistributed(`admin2fa:${to.toLowerCase()}`, now, db.otpCooldowns);
         touchDbCooldown(db, `admin2fa:${to.toLowerCase()}`, now);
         const mailRes = await sendAdmin2faCodeEmail(to, code, reqMeta(req), db).catch((err) => ({ ok: false, code: 'MAIL_EXCEPTION', error: (err && err.message) || 'Mail send error' }));
-        await saveDb(db);
+        if (!useStandaloneOtp) await saveDb(db);
         const maskedEmail = to.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
         const cdSec = Math.ceil(OTP_COOLDOWN_MS / 1000);
         return res.status(200).json({
@@ -340,29 +353,31 @@ module.exports = async (req, res) => {
         }
         const challengeId = String(body.challengeId || body.challengeToken || '').trim();
         const code = String(body.code || '').trim();
+        const useStandaloneOtp = shouldUseStandaloneOtpStore();
         db.pending2fa = Array.isArray(db.pending2fa) ? db.pending2fa : [];
-        const idx = db.pending2fa.findIndex((c) => c && c.id === challengeId);
-        if (idx === -1) return res.status(400).json({ ok: false, error: '2FA challenge not found or expired' });
-        const ch = db.pending2fa[idx];
+        const ch = await getOtpChallenge('admin2fa', challengeId, db.pending2fa);
+        if (!ch) return res.status(400).json({ ok: false, error: '2FA challenge not found or expired' });
         if (ch.ip && callerIp && normalizeIp(ch.ip) !== callerIp) {
           return res.status(403).json({ ok: false, ipBlocked: true, ip: callerIp, error: '2FA code must be verified from the same authorized IP that requested it.' });
         }
         if (Date.now() > Number(ch.exp || 0)) {
-          db.pending2fa.splice(idx, 1);
-          await saveDb(db);
+          await deleteOtpChallenge('admin2fa', challengeId, db.pending2fa);
+          if (!useStandaloneOtp) await saveDb(db);
           return res.status(400).json({ ok: false, error: '2FA code expired. Please sign in again.' });
         }
         if (Number(ch.tries || 0) >= 5) {
-          db.pending2fa.splice(idx, 1);
-          await saveDb(db);
+          await deleteOtpChallenge('admin2fa', challengeId, db.pending2fa);
+          if (!useStandaloneOtp) await saveDb(db);
           return res.status(429).json({ ok: false, error: 'Too many invalid 2FA attempts. Sign in again.' });
         }
         if (!safeEqual(hashPasswordSha256(code), ch.codeHash)) {
           ch.tries = Number(ch.tries || 0) + 1;
-          await saveDb(db);
+          await putOtpChallenge('admin2fa', ch, db.pending2fa);
+          if (!useStandaloneOtp) await saveDb(db);
           return res.status(403).json({ ok: false, error: 'Invalid 2FA verification code' });
         }
-        db.pending2fa.splice(idx, 1);
+        await deleteOtpChallenge('admin2fa', challengeId, db.pending2fa);
+        await deleteOtpChallenge('admin2fa_latest', 'latest_admin', null);
         const staffToken = signActionToken({ act: 'staff_session', role: 'a', ip: callerIp }, 12 * 3600 * 1000);
         touchSessionActivity(db, staffToken);
         setHttpOnlySessionCookie(res, 'gf_staff_sess', staffToken, 12 * 3600, req);

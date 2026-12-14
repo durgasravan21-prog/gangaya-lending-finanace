@@ -1273,6 +1273,58 @@ async function run() {
   delete kycAfterSave.kyc.m_kyc_keep;
   await storeKyc.saveDb(kycAfterSave);
 
+  // Test Firebase adapter codec, Dual-Backend mode resolution ('firebase' vs 'both' vs 'supabase'), and lightweight OTP store
+  const fbStore = require('../lib/firebaseStore');
+  const prevFbEnv = {
+    DB_BACKEND: process.env.DB_BACKEND,
+    FIREBASE_DATABASE_URL: process.env.FIREBASE_DATABASE_URL,
+    FIREBASE_DATABASE_SECRET: process.env.FIREBASE_DATABASE_SECRET,
+    FIREBASE_PROJECT_ID: process.env.FIREBASE_PROJECT_ID,
+    FIREBASE_CLIENT_EMAIL: process.env.FIREBASE_CLIENT_EMAIL,
+    FIREBASE_PRIVATE_KEY: process.env.FIREBASE_PRIVATE_KEY
+  };
+  try {
+    const sampleDoc = { _rev: 42, members: [{ id: 'm1', name: 'Adeep' }] };
+    const fsEnv = fbStore.encodeFirestoreEnvelope(sampleDoc, '2026-12-14T11:00:00.000Z');
+    const fsDec = fbStore.decodeFirestoreEnvelope({ fields: fsEnv.fields });
+    assert.strictEqual(fsDec && fsDec.data && fsDec.data._rev, 42);
+    assert.strictEqual(fsDec && fsDec.updatedAt, '2026-12-14T11:00:00.000Z');
+    assert.strictEqual(fbStore.sanitizeFirebaseKey('a.b$c[1]/d#e'), 'a_b_c_1__d_e');
+
+    process.env.FIREBASE_DATABASE_URL = 'https://gangaya-test-rtdb.firebaseio.com/';
+    process.env.FIREBASE_DATABASE_SECRET = 'sec_demo_123';
+    assert.strictEqual(fbStore.getFirebaseConfig().kind, 'rtdb');
+    assert.strictEqual(fbStore.isFirebaseConfigured(), true);
+
+    const prevLocalTestFlag = process.env.GF_LOCAL_TEST;
+    delete process.env.GF_LOCAL_TEST;
+    process.env.DB_BACKEND = 'firebase';
+    assert.strictEqual(storeMod.getDbBackendMode(), 'firebase');
+    process.env.DB_BACKEND = 'both';
+    assert.strictEqual(storeMod.getDbBackendMode(), 'both');
+    process.env.DB_BACKEND = 'supabase';
+    assert.strictEqual(storeMod.getDbBackendMode(), 'supabase');
+    process.env.GF_LOCAL_TEST = prevLocalTestFlag || '1';
+
+    const otpArr = [];
+    const otpRec = { id: 'cotp_test_1', mid: 'p46ii57o', codeHash: 'hash1', lastSentAt: Date.now(), exp: Date.now() + 60000 };
+    await storeMod.putOtpChallenge('cust_otp', otpRec, otpArr);
+    const loadedOtp = await storeMod.getOtpChallenge('cust_otp', 'cotp_test_1', otpArr);
+    assert.strictEqual(loadedOtp && loadedOtp.mid, 'p46ii57o', 'OTP store must persist & retrieve lightweight challenge');
+    await storeMod.deleteOtpChallenge('cust_otp', 'cotp_test_1', otpArr);
+    assert.strictEqual(await storeMod.getOtpChallenge('cust_otp', 'cotp_test_1', otpArr), null);
+
+    const cdMap = {};
+    await storeMod.touchOtpCooldownDistributed('cust_otp:test', Date.now(), cdMap);
+    const cdCheck = await storeMod.checkOtpCooldownDistributed('cust_otp:test', 60000, cdMap);
+    assert.strictEqual(cdCheck.allowed, false, 'Distributed OTP cooldown must enforce 60s wait window');
+  } finally {
+    for (const [k, v] of Object.entries(prevFbEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+
   console.log('[PASS] Admin receipt isolation, FD/RD workflow, ?verifyCert=, restructure, app status, Redis KV fallback & late-fee config verified.');
   console.log('ALL SECURITY & API CONTRACT TESTS PASSED! ✓');
 }

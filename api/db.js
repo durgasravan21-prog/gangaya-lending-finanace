@@ -1,6 +1,10 @@
 // Serverless Persistent Cloud Database Endpoint (Supabase + Local Fallback)
 const crypto = require('crypto');
-const { reqMeta, clientIpOf, loadDb, saveDb, normalizeIp, dedupeApplications, appendAuditLog, loadMediaBlob } = require('../lib/store');
+const {
+  reqMeta, clientIpOf, loadDb, saveDb, normalizeIp, dedupeApplications, appendAuditLog, loadMediaBlob,
+  shouldUseStandaloneOtpStore, getOtpChallenge, putOtpChallenge, deleteOtpChallenge,
+  checkOtpCooldownDistributed, touchOtpCooldownDistributed
+} = require('../lib/store');
 const {
   BASE_URL, safeEqual, isValidAdminHash, isAdminRequest, inr,
   isValidEmail, isValidPhone, parseJsonBody, setApiHeaders, checkRateLimit,
@@ -1977,13 +1981,17 @@ module.exports = async (req, res) => {
           const otpRequired = !(db.settings && db.settings.customerOtpEnabled === false) && Boolean(m.email && isValidEmail(m.email));
           if (otpRequired) {
             const now = Date.now();
+            const useStandaloneOtp = shouldUseStandaloneOtpStore();
             const maskedEmail = m.email.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
             db.pendingCustomerOtp = Array.isArray(db.pendingCustomerOtp) ? db.pendingCustomerOtp.filter((c) => c && c.exp > now).slice(-30) : [];
 
-            const activeCustCh = db.pendingCustomerOtp
-              .slice()
-              .reverse()
-              .find((c) => c && c.mid === m.id && Number(c.tries || 0) < 5 && (now - Number(c.lastSentAt || 0)) < OTP_COOLDOWN_MS);
+            const latestCustPtr = await getOtpChallenge('cust_otp_latest', 'latest_' + m.id, null);
+            const activeStandalone = (latestCustPtr && latestCustPtr.challengeId && Number(latestCustPtr.exp || 0) > now)
+              ? await getOtpChallenge('cust_otp', latestCustPtr.challengeId, db.pendingCustomerOtp)
+              : null;
+            const activeCustCh = (activeStandalone && activeStandalone.mid === m.id && Number(activeStandalone.tries || 0) < 5 && (now - Number(activeStandalone.lastSentAt || 0)) < OTP_COOLDOWN_MS)
+              ? activeStandalone
+              : db.pendingCustomerOtp.slice().reverse().find((c) => c && c.mid === m.id && Number(c.tries || 0) < 5 && (now - Number(c.lastSentAt || 0)) < OTP_COOLDOWN_MS);
             if (activeCustCh) {
               const waitSec = Math.max(1, Math.ceil((OTP_COOLDOWN_MS - (now - Number(activeCustCh.lastSentAt || 0))) / 1000));
               return res.status(200).json({
@@ -2000,7 +2008,7 @@ module.exports = async (req, res) => {
               });
             }
 
-            const cd = checkDbCooldown(db, `cust_otp:${m.id}`, OTP_COOLDOWN_MS);
+            const cd = await checkOtpCooldownDistributed(`cust_otp:${m.id}`, OTP_COOLDOWN_MS, db.otpCooldowns);
             if (!cd.allowed) {
               res.setHeader('Retry-After', String(cd.retryAfterSec));
               return res.status(429).json({
@@ -2012,7 +2020,7 @@ module.exports = async (req, res) => {
 
             const otpCode = String(crypto.randomInt(100000, 1000000));
             const challengeId = 'cotp_' + crypto.randomBytes(8).toString('hex');
-            db.pendingCustomerOtp.push({
+            const cObj = {
               id: challengeId,
               mid: m.id,
               phone: m.phone,
@@ -2021,13 +2029,16 @@ module.exports = async (req, res) => {
               tries: 0,
               lastSentAt: now,
               exp: now + 10 * 60 * 1000
-            });
+            };
+            await putOtpChallenge('cust_otp', cObj, db.pendingCustomerOtp);
+            await putOtpChallenge('cust_otp_latest', { id: 'latest_' + m.id, challengeId, exp: cObj.exp }, null);
+            await touchOtpCooldownDistributed(`cust_otp:${m.id}`, now, db.otpCooldowns);
             touchDbCooldown(db, `cust_otp:${m.id}`, now);
             const mailRes = await sendCustomerLoginOtpEmail(m, otpCode, reqMeta(req), db).catch((err) => {
               captureException(err, { endpoint: '/api/db', action: 'customer_login_otp' });
               return { ok: false, code: 'MAIL_EXCEPTION', error: (err && err.message) || 'Mail send error' };
             });
-            await saveDb(db);
+            if (!useStandaloneOtp) await saveDb(db);
             const cdSec = Math.ceil(OTP_COOLDOWN_MS / 1000);
             return res.status(200).json({
               ok: true,
@@ -2083,20 +2094,20 @@ module.exports = async (req, res) => {
             });
           }
           const db = await loadDb();
+          const useStandaloneOtp = shouldUseStandaloneOtpStore();
           db.pendingCustomerOtp = Array.isArray(db.pendingCustomerOtp) ? db.pendingCustomerOtp : [];
-          const idx = db.pendingCustomerOtp.findIndex((c) => c && c.id === challengeId);
-          if (idx === -1) {
+          const ch = await getOtpChallenge('cust_otp', challengeId, db.pendingCustomerOtp);
+          if (!ch) {
             return res.status(400).json({ ok: false, error: 'Login OTP session expired. Please sign in again.' });
           }
-          const ch = db.pendingCustomerOtp[idx];
           if (Date.now() > Number(ch.exp || 0)) {
-            db.pendingCustomerOtp.splice(idx, 1);
-            await saveDb(db);
+            await deleteOtpChallenge('cust_otp', challengeId, db.pendingCustomerOtp);
+            if (!useStandaloneOtp) await saveDb(db);
             return res.status(400).json({ ok: false, error: 'Login OTP session expired. Please sign in again.' });
           }
           if (Number(ch.tries || 0) >= 5) {
-            db.pendingCustomerOtp.splice(idx, 1);
-            await saveDb(db);
+            await deleteOtpChallenge('cust_otp', challengeId, db.pendingCustomerOtp);
+            if (!useStandaloneOtp) await saveDb(db);
             return res.status(429).json({ ok: false, error: 'Too many invalid OTP tries. Sign in again.' });
           }
           const now = Date.now();
@@ -2110,7 +2121,7 @@ module.exports = async (req, res) => {
               error: `Please wait ${waitSec}s before resending OTP.`
             });
           }
-          const cd = checkDbCooldown(db, `cust_otp:${ch.mid}`, OTP_COOLDOWN_MS);
+          const cd = await checkOtpCooldownDistributed(`cust_otp:${ch.mid}`, OTP_COOLDOWN_MS, db.otpCooldowns);
           if (!cd.allowed) {
             res.setHeader('Retry-After', String(cd.retryAfterSec));
             return res.status(429).json({
@@ -2127,12 +2138,14 @@ module.exports = async (req, res) => {
           ch.codeHash = hashPasswordSha256(otpCode);
           ch.lastSentAt = now;
           ch.exp = now + 10 * 60 * 1000;
+          await putOtpChallenge('cust_otp', ch, db.pendingCustomerOtp);
+          await touchOtpCooldownDistributed(`cust_otp:${m.id}`, now, db.otpCooldowns);
           touchDbCooldown(db, `cust_otp:${m.id}`, now);
           const mailRes = await sendCustomerLoginOtpEmail(m, otpCode, reqMeta(req), db).catch((err) => {
             captureException(err, { endpoint: '/api/db', action: 'resend_customer_otp' });
             return { ok: false, code: 'MAIL_EXCEPTION', error: (err && err.message) || 'Mail send error' };
           });
-          await saveDb(db);
+          if (!useStandaloneOtp) await saveDb(db);
           const maskedEmail = m.email.replace(/^([^@]{1,2})([^@]*)(@.*)$/, (_, a, b, c) => a + '*'.repeat(Math.min(6, Math.max(2, b.length))) + c);
           const cdSec = Math.ceil(OTP_COOLDOWN_MS / 1000);
           return res.status(200).json({
@@ -2190,28 +2203,30 @@ module.exports = async (req, res) => {
             });
           }
           const db = await loadDb();
+          const useStandaloneOtp = shouldUseStandaloneOtpStore();
           db.pendingCustomerOtp = Array.isArray(db.pendingCustomerOtp) ? db.pendingCustomerOtp : [];
-          const idx = db.pendingCustomerOtp.findIndex((c) => c && c.id === challengeId);
-          if (idx === -1) {
+          const ch = await getOtpChallenge('cust_otp', challengeId, db.pendingCustomerOtp);
+          if (!ch) {
             return res.status(400).json({ ok: false, error: 'Login OTP session expired. Please sign in again.' });
           }
-          const ch = db.pendingCustomerOtp[idx];
           if (Date.now() > Number(ch.exp || 0)) {
-            db.pendingCustomerOtp.splice(idx, 1);
-            await saveDb(db);
+            await deleteOtpChallenge('cust_otp', challengeId, db.pendingCustomerOtp);
+            if (!useStandaloneOtp) await saveDb(db);
             return res.status(400).json({ ok: false, error: 'Login OTP expired. Please sign in again.' });
           }
           if (Number(ch.tries || 0) >= 5) {
-            db.pendingCustomerOtp.splice(idx, 1);
-            await saveDb(db);
+            await deleteOtpChallenge('cust_otp', challengeId, db.pendingCustomerOtp);
+            if (!useStandaloneOtp) await saveDb(db);
             return res.status(429).json({ ok: false, error: 'Too many invalid OTP tries. Sign in again.' });
           }
           if (!/^\d{6}$/.test(code) || !safeEqual(hashPasswordSha256(code), ch.codeHash)) {
             ch.tries = Number(ch.tries || 0) + 1;
-            await saveDb(db);
+            await putOtpChallenge('cust_otp', ch, db.pendingCustomerOtp);
+            if (!useStandaloneOtp) await saveDb(db);
             return res.status(403).json({ ok: false, attemptsLeft: Math.max(0, 5 - ch.tries), error: 'Incorrect 6-digit login OTP' });
           }
-          db.pendingCustomerOtp.splice(idx, 1);
+          await deleteOtpChallenge('cust_otp', challengeId, db.pendingCustomerOtp);
+          await deleteOtpChallenge('cust_otp_latest', 'latest_' + ch.mid, null);
           const m = (db.members || []).find((x) => x && x.id === ch.mid && !x.arch);
           if (!m || m.blocked || (db.blockedPhones && db.blockedPhones[m.phone])) {
             return res.status(403).json({ ok: false, error: 'Account unavailable' });
