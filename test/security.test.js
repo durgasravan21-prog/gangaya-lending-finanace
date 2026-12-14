@@ -1608,6 +1608,88 @@ async function run() {
     }
   }
 
+  // Z) Live Document Verification Scanners (?verifyDoc= across Passbook, Agreement+KYC, NOC, Trust, Promissory Note, Report)
+  {
+    console.log('Z. Testing Universal Live Document Verification Scanners (?verifyDoc=)...');
+    const storeMod = require('../lib/store');
+    const dbi = await storeMod.loadDb();
+    const targetM = (dbi.members || []).find((x) => x && !x.arch) || (dbi.members || [])[0];
+    assert.ok(targetM, 'Test DB must have at least one member for verifyDoc checks');
+    dbi.kyc = dbi.kyc || {};
+    dbi.kyc[targetM.id] = Object.assign(dbi.kyc[targetM.id] || {}, {
+      status: 'verified',
+      addr: 'Main Street Secret Address 99',
+      aadhaar: '4321',
+      hasPhoto: true,
+      hasAadhar: true,
+      hasXerox: true,
+      hasSign: true,
+      version: 2,
+      verifiedAt: Date.now()
+    });
+    dbi.pnotes = dbi.pnotes || [];
+    dbi.pnotes.push({
+      id: 'pn_sec_verify_1',
+      mid: targetM.id,
+      docType: 'agreement',
+      noteNo: 'PN-SEC-101',
+      bName: targetM.name,
+      amt: 10000,
+      repay: 12000,
+      inst: 600,
+      weeks: 20,
+      date: '2026-12-14',
+      place: 'Guntur',
+      status: 'approved'
+    });
+    await storeMod.saveDb(dbi);
+
+    const checkDoc = async (spec) => {
+      const r = createMockRes();
+      await dbHandler({ method: 'GET', headers: {}, query: { verifyDoc: spec } }, r);
+      return r;
+    };
+
+    const pbRes = await checkDoc(`passbook:${targetM.id}`);
+    assert.strictEqual(pbRes.statusCode, 200);
+    assert.strictEqual(pbRes.body.docType, 'passbook');
+    assert.strictEqual(pbRes.body.khataId, targetM.id.toUpperCase());
+    assert.strictEqual(pbRes.body.kycVerified, true);
+    assert.strictEqual(pbRes.body.aadhaarLast4, 'XXXX-XXXX-4321');
+    assert.strictEqual(JSON.stringify(pbRes.body).includes('Main Street Secret Address 99'), false, 'Public ?verifyDoc= must NEVER leak raw full residential address');
+    assert.strictEqual(JSON.stringify(pbRes.body).includes(String(targetM.phone)), false, 'Public ?verifyDoc= must NEVER leak unmasked full mobile number');
+
+    const agrRes = await checkDoc(`agr:${targetM.id}`);
+    assert.strictEqual(agrRes.statusCode, 200);
+    assert.strictEqual(agrRes.body.docType, 'agr');
+    assert.strictEqual(agrRes.body.hasPhoto, true);
+    assert.strictEqual(agrRes.body.hasXerox, true);
+    assert.strictEqual(agrRes.body.hasSign, true);
+    assert.ok(agrRes.body.syncedAt > 0, 'verifyDoc response must include live syncedAt timestamp');
+
+    const nocRes = await checkDoc(`noc:NOC-${targetM.id.toUpperCase()}-20261215`);
+    assert.strictEqual(nocRes.statusCode, 200);
+    assert.strictEqual(nocRes.body.docType, 'noc');
+
+    const trustRes = await checkDoc(`trust:${targetM.id}`);
+    assert.strictEqual(trustRes.statusCode, 200);
+    assert.ok(trustRes.body.trustScore >= 580 && trustRes.body.trustTier);
+
+    const pnRes = await checkDoc('pnote:PN-SEC-101');
+    assert.strictEqual(pnRes.statusCode, 200);
+    assert.strictEqual(pnRes.body.docType, 'pnote');
+    assert.strictEqual(pnRes.body.amt, 10000);
+    assert.strictEqual(pnRes.body.kycVerified, true);
+
+    const repRes = await checkDoc('report:2026-12');
+    assert.strictEqual(repRes.statusCode, 200);
+    assert.strictEqual(repRes.body.docType, 'report');
+    assert.ok(repRes.body.activeBorrowers >= 1);
+
+    const missRes = await checkDoc('passbook:nonexistent_member_xyz');
+    assert.strictEqual(missRes.statusCode, 404);
+  }
+
   console.log('[PASS] Admin receipt isolation, FD/RD workflow, ?verifyCert=, restructure, app status, Redis KV fallback & late-fee config verified.');
   console.log('ALL SECURITY & API CONTRACT TESTS PASSED! ✓');
 }

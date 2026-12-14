@@ -162,6 +162,9 @@ function openPNoteForMember(mid) {
       d.bIdType = 'Aadhaar';
       d.bIdNo = /^\d{4}$/.test(kAad) ? ('XXXX-XXXX-' + kAad) : kAad;
     }
+    if (k && typeof queueKycMediaLoad === 'function' && ((k.hasPhoto && !k.photo) || (k.hasSign && !k.digSign))) {
+      queueKycMediaLoad(m.id);
+    }
     const baseAmt = cyc.amt || actLoan.amt || 0;
     if (baseAmt > 0) {
       d.amt = String(baseAmt);
@@ -581,6 +584,10 @@ function buildManualAgreementBodyHtml(n, forPrint) {
 
       ${c.witnessesHtml}
 
+      ${(n.mid && typeof renderAgreementKycSectionHtml === 'function' && mem(n.mid))
+        ? renderAgreementKycSectionHtml(mem(n.mid), { forPrint, borderCol: pal.subBorderCol, cardBg: pal.cardBg, inkCol: pal.inkCol, muteCol: pal.muteCol })
+        : (c.bId ? `<div style="border:1px solid ${pal.subBorderCol};border-left:3px solid ${pal.borderCol};border-radius:4px;padding:8px 12px;background:${pal.cardBg};margin-bottom:14px;font-size:11.5px;color:${pal.inkCol}"><b>${c.lbl('Verified KYC Identity On File','ధృవీకరించబడిన KYC గుర్తింపు')}:</b> ${c.bId} · <b>${c.lbl('Address','చిరునామా')}:</b> ${esc(c.bAddr)}</div>` : '')}
+
       <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:8px;padding-top:14px;border-top:1.5px dashed #888888;break-inside:avoid;page-break-inside:avoid">
         <div style="display:flex;gap:8px;align-items:flex-end;flex-shrink:0">
           ${n.includeStamp !== false ? `
@@ -612,6 +619,7 @@ function buildManualAgreementBodyHtml(n, forPrint) {
           <div style="font-size:9.5px;color:#404040">${esc(c.bName)} · ${esc(c.dateDisp)}</div>
         </div>
       </div>
+      ${typeof buildDocQrFooterHtml === 'function' ? `<div style="margin-top:12px;padding-top:10px;border-top:1px dashed ${pal.subBorderCol}">${buildDocQrFooterHtml((n.mid ? 'vd-agr-' + encodeURIComponent(n.mid) : 'vd-pnote-' + encodeURIComponent(n.id || n.noteNo || 'DRAFT')), c.lbl('Scan QR for Latest Live Loan Agreement & KYC Status', 'తాజా రుణ ఒప్పందం & KYC వివరాలకు స్కాన్ చేయండి'), '', (n.noteNo || (n.mid ? 'AGR-' + n.mid.toUpperCase() : '')), { size: 74, borderCol: pal.borderCol, inkCol: pal.inkCol, muteCol: pal.muteCol })}</div>` : ''}
     </div>`;
 }
 
@@ -701,6 +709,7 @@ function buildManualNoticeryNoteBodyHtml(n, forPrint) {
           <div style="font-size:9px;color:${pal.muteCol}">${esc(c.bName)} · ${esc(c.dateDisp)}</div>
         </div>
       </div>
+      ${typeof buildDocQrFooterHtml === 'function' ? `<div style="margin-top:8px;padding-top:6px;border-top:1px dashed ${pal.subBorderCol}">${buildDocQrFooterHtml('vd-pnote-' + encodeURIComponent(n.id || n.noteNo || (n.mid ? 'MID-' + n.mid : 'NOTICE')), c.lbl('Scan QR to Verify Notice & Latest Account Status', 'నోటీసు & తాజా ఖాతా వివరాలకు స్కాన్ చేయండి'), '', (n.noteNo || n.id || ''), { size: 58, borderCol: pal.borderCol, inkCol: pal.inkCol, muteCol: pal.muteCol })}</div>` : ''}
     </div>`;
 }
 
@@ -828,6 +837,10 @@ function buildPromissoryNoteBodyHtml(n, forPrint) {
       ${c.suretySectionHtml}
       ${c.witnessesHtml}
 
+      ${(n.mid && typeof renderAgreementKycSectionHtml === 'function' && mem(n.mid))
+        ? renderAgreementKycSectionHtml(mem(n.mid), { forPrint, borderCol: pal.subBorderCol, cardBg: pal.cardBg, inkCol: pal.inkCol, muteCol: pal.muteCol })
+        : (c.bId ? `<div style="border:1px solid ${pal.subBorderCol};border-left:3px solid ${pal.borderCol};border-radius:4px;padding:8px 12px;background:${pal.cardBg};margin-bottom:14px;font-size:11.5px;color:${pal.inkCol}"><b>${c.lbl('Verified KYC Identity On File','ధృవీకరించబడిన KYC గుర్తింపు')}:</b> ${c.bId} · <b>${c.lbl('Address','చిరునామా')}:</b> ${esc(c.bAddr)}</div>` : '')}
+
       <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:16px;padding-top:14px;border-top:1.5px dashed ${pal.subBorderCol};break-inside:avoid;page-break-inside:avoid">
         <div style="display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap">
           ${n.includeStamp !== false ? `
@@ -850,6 +863,7 @@ function buildPromissoryNoteBodyHtml(n, forPrint) {
           <div style="font-size:11px;color:${pal.muteCol}">${esc(c.bName)} · ${esc(c.dateDisp)}</div>
         </div>
       </div>
+      ${typeof buildDocQrFooterHtml === 'function' ? `<div style="margin-top:12px;padding-top:10px;border-top:1px dashed ${pal.subBorderCol}">${buildDocQrFooterHtml('vd-pnote-' + encodeURIComponent(n.id || n.noteNo || (n.mid ? 'MID-' + n.mid : 'PNOTE')), c.lbl('Scan QR for Latest Promissory Note & Balance Status', 'తాజా ప్రామిసరీ నోట్ & నిల్వ వివరాలకు స్కాన్ చేయండి'), '', (n.noteNo || n.id || ''), { size: 74, borderCol: pal.borderCol, inkCol: pal.inkCol, muteCol: pal.muteCol })}</div>` : ''}
     </div>
   `;
   const includeBackSide = !n || (n.docType || 'pnote') === 'pnote' ? (n && n.duplexSheet !== false) : false;

@@ -908,5 +908,69 @@ assert.ok(context.__v58WebSsU && context.__v58WebSsTok === 'tok_web_test', 'Brow
 assert.strictEqual(context.__v58NativeIsNative, true, 'Native Android app must be recognized as persistent');
 assert.ok(context.__v58NativeLsU && context.__v58NativeLsTok === 'tok_native_test', 'Native Android app persists g_u & g_ctok in localStorage');
 
+// v59: Verify QR verification scanners on EVERY downloaded PDF document + full KYC details in Loan Agreement
+const v59Prints = [];
+context.__captureV59Prints = v59Prints;
+vm.runInContext(`
+  window.open = function() {
+    const entry = { written: '', open() {}, write(h) { this.written += h; }, close() {} };
+    __captureV59Prints.push(entry);
+    return { document: entry };
+  };
+  const vmM = S.members[0];
+  S.kyc = S.kyc || {};
+  S.kyc[vmM.id] = {
+    status: 'verified',
+    addr: 'Door 14-2, Main Bazaar, Guntur',
+    aadhaar: '4327',
+    hasPhoto: true,
+    hasAadhar: true,
+    hasXerox: true,
+    hasSign: true,
+    version: 3,
+    verifiedAt: Date.now(),
+    digSign: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  };
+  vmM.guarantor = { name: 'Ramesh Babu', relation: 'Brother', phone: '9888877777', address: 'Tenali' };
+  printPassbookDoc(vmM);
+  printAgreementDoc(vmM);
+  printNocDoc(vmM);
+  printTrustCertificate(vmM.id);
+  document.getElementById = function(id) {
+    if (id === 'nfMonthlyTableWrap') return { innerHTML: '<table><tr><td>Guntur</td></tr></table>' };
+    return null;
+  };
+  printMonthlyTable('December 2026');
+  const prevRoleV59 = U.role;
+  U = { role: 'a', owner: true, phone: '9000000000' };
+  printPromissoryNoteDoc({
+    id: 'pn_v59_1',
+    mid: vmM.id,
+    docType: 'agreement',
+    agrBrand: 'firm',
+    status: 'approved',
+    noteNo: 'AGR-V59-1',
+    bName: vmM.name,
+    bPhone: vmM.phone,
+    bAddr: 'Guntur',
+    amt: '10000',
+    repay: '12000',
+    inst: '600',
+    weeks: '20',
+    date: '2026-12-15'
+  });
+  U.role = prevRoleV59;
+  const pbVerifyHtml = verifyDocView('passbook', vmM.id);
+  __pbVerifyHtmlOut = pbVerifyHtml;
+`, context);
+assert.strictEqual(v59Prints.length, 6, 'All 6 document printers (Passbook, Agreement, NOC, Trust, Monthly Report, PnStudio Agreement) must generate isolated printable PDF HTML');
+assert.ok(v59Prints[0].written.includes('LIVE VERIFICATION SCANNER') && v59Prints[0].written.includes('#vd-passbook-'), 'Passbook PDF must embed live Passbook QR scanner (#vd-passbook-)');
+assert.ok(v59Prints[1].written.includes('BORROWER KYC') && v59Prints[1].written.includes('XXXX-XXXX-4327') && v59Prints[1].written.includes('Door 14-2, Main Bazaar, Guntur') && v59Prints[1].written.includes('Ramesh Babu') && v59Prints[1].written.includes('#vd-agr-'), 'Loan Agreement PDF must include full KYC details, Guarantor & Live Agreement QR scanner (#vd-agr-)');
+assert.ok(v59Prints[2].written.includes('#noc-NOC-'), 'NOC Certificate PDF must include NOC verification QR (#noc-)');
+assert.ok(v59Prints[3].written.includes('#vd-trust-'), 'Trust Certificate PDF must include Live Trust QR scanner (#vd-trust-)');
+assert.ok(v59Prints[4].written.includes('#vd-report-'), 'Monthly Report PDF must include Live Report QR scanner (#vd-report-)');
+assert.ok(v59Prints[5].written.includes('BORROWER KYC') && v59Prints[5].written.includes('XXXX-XXXX-4327') && v59Prints[5].written.includes('#vd-agr-'), 'PnStudio Firm Loan Agreement PDF must include Borrower KYC details & Live QR scanner');
+assert.ok(context.__pbVerifyHtmlOut.includes('Official Passbook &amp; Statement Verification') || context.__pbVerifyHtmlOut.includes('Official Passbook'), 'verifyDocView must render Passbook live verifier view cleanly');
+
 console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

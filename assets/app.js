@@ -139,7 +139,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v58';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v59';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -362,7 +362,7 @@ function normalizePathname() {
 }
 function isKnownPathname(p) {
   const lp = String(p || '/').toLowerCase();
-  return lp === '/' || lp === '/index.html' || lp === '/admin' || lp.startsWith('/admin/') || lp === '/apply' || lp === '/privacy' || /^\/(vr-[a-z0-9_-]{3,40}|verify\/[a-z0-9_-]{3,40})$/i.test(lp);
+  return lp === '/' || lp === '/index.html' || lp === '/admin' || lp.startsWith('/admin/') || lp === '/apply' || lp === '/privacy' || /^\/(vr-[a-z0-9_-]{3,60}|vc-[a-z0-9_-]{3,60}|vd-[a-z]+-[a-z0-9_.:%-]{1,80}|noc-[a-z0-9_-]{3,60}|verify\/[a-z0-9_.:%-]{3,80})$/i.test(lp);
 }
 function goHomeClean(isAdmTarget) {
   window.__appFatalError = null;
@@ -2443,7 +2443,7 @@ function exportPassbookCSV(mid) {
     rows.push([t.d || '', isLoan ? 'Loan' : 'Repayment', mode, t.utr || '', t.amt || 0, bal].map(x => `"${String(x).replace(/"/g,'""')}"`).join(','));
   });
   try {
-    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([rows.join('\n') + `\n"Live Verification Scanner","https://gangaya-money-lending.vercel.app/#vd-passbook-${encodeURIComponent(m.id)}","","","",""`], { type: 'text/csv;charset=utf-8;' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `Gangaya_Statement_${m.name.replace(/\s+/g,'_')}_${ist()}.csv`;
@@ -2517,7 +2517,7 @@ function normalizeTabRoute(t) {
 
 function isTabAllowed(t) {
   t = normalizeTabRoute(t);
-  if (!t || t === 'privacy' || t === 'apply' || t.startsWith('vr-') || t.startsWith('vc-') || t === 'offline' || t === 'ac=adm') return true;
+  if (!t || t === 'privacy' || t === 'apply' || t.startsWith('vr-') || t.startsWith('vc-') || t.startsWith('vd-') || t.startsWith('noc-') || t === 'offline' || t === 'ac=adm') return true;
   if (t === 'error') return Boolean(_debugAllowed && isStaff());
   if (MGMT.includes(t)) {
     if (!isStaff()) return false;
@@ -2651,7 +2651,7 @@ const go=t=>{
   if(t==='nf'&&isStaff()&&U.role==='a'){window.__admNfPrevSeenTs=getAdminNotifsSeenTs();markAdminNotifsSeen(false);}
   try {
     const curP = normalizePathname().toLowerCase();
-    if (!isStaff() && (curP === '/privacy' || curP === '/apply' || curP.startsWith('/vr-') || curP.startsWith('/verify/')) && typeof history !== 'undefined' && history.replaceState) {
+    if (!isStaff() && (curP === '/privacy' || curP === '/apply' || curP.startsWith('/vr-') || curP.startsWith('/vc-') || curP.startsWith('/vd-') || curP.startsWith('/noc-') || curP.startsWith('/verify/')) && typeof history !== 'undefined' && history.replaceState) {
       history.replaceState(null, '', '/' + (t ? '#' + t : ''));
     } else if (location.hash.slice(1) !== t) {
       location.hash = t;
@@ -2971,6 +2971,17 @@ function draw(){
       commitAppHtml(a, verifyDepositCertView(tab.slice(3)));
       return;
     }
+    if (tab.startsWith('vd-')) {
+      const mVd = tab.match(/^vd-([a-z]+)-(.+)$/i);
+      if (mVd) {
+        commitAppHtml(a, verifyDocView(mVd[1].toLowerCase(), decodeURIComponent(mVd[2])));
+        return;
+      }
+    }
+    if (tab.startsWith('noc-')) {
+      commitAppHtml(a, verifyDocView('noc', decodeURIComponent(tab.slice(4))));
+      return;
+    }
     if (tab === 'privacy') {
       commitAppHtml(a, privacyView());
       return;
@@ -2984,6 +2995,21 @@ function draw(){
     }
     if (curPathLow === '/privacy') {
       commitAppHtml(a, privacyView());
+      return;
+    }
+    const pathVdMatch = curPath.match(/^\/(?:vd-|verify\/)([a-z]+)-([a-z0-9_.:%-]{1,80})$/i);
+    if (pathVdMatch) {
+      commitAppHtml(a, verifyDocView(pathVdMatch[1].toLowerCase(), decodeURIComponent(pathVdMatch[2])));
+      return;
+    }
+    const pathVcMatch = curPath.match(/^\/vc-([a-z0-9_-]{3,60})$/i);
+    if (pathVcMatch) {
+      commitAppHtml(a, verifyDepositCertView(pathVcMatch[1]));
+      return;
+    }
+    const pathNocMatch = curPath.match(/^\/noc-([a-z0-9_-]{3,60})$/i);
+    if (pathNocMatch) {
+      commitAppHtml(a, verifyDocView('noc', pathNocMatch[1]));
       return;
     }
     const pathVrMatch = curPath.match(/^\/(?:vr-|verify\/)([a-z0-9_-]{3,40})$/i);
@@ -3203,7 +3229,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v58')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v59')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -6884,6 +6910,8 @@ function printMonthlyTable(monthLabel){
   const w=document.getElementById('nfMonthlyTableWrap');
   if(!w)return;
   const firm=(S.settings&&S.settings.firm)?S.settings.firm:'Gangaya Finance';
+  const monthKey = ist().slice(0, 7);
+  const qrFooter = buildDocQrFooterHtml('vd-report-' + encodeURIComponent(monthKey), tr('Live Portfolio Report Verification', 'నిజ-సమయ నెలవారీ నివేదిక ధృవీకరణ'), tr('Scan QR to check latest live collection & balance totals', 'తాజా వసూళ్లు & నిల్వ వివరాలకు స్కాన్ చేయండి'), 'Report #' + monthKey);
   const body=`<div style="font-family:Arial,sans-serif;padding:24px;color:#111">
     <div style="border-bottom:2px solid #111;padding-bottom:10px;margin-bottom:16px">
       <div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#555">${esc(firm)} · Monthly Village Collection Report</div>
@@ -6891,6 +6919,10 @@ function printMonthlyTable(monthLabel){
       <div style="font-size:12px;color:#666;margin-top:4px">Generated on ${esc(ist())}</div>
     </div>
     ${w.innerHTML}
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px;margin-top:22px;padding-top:14px;border-top:1px dashed #cccccc">
+      ${qrFooter}
+      <div class="seal-box"><div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#E50914">GANGAYA FINANCE</div><div style="font-size:12px;font-weight:800;color:#141414;margin:4px 0">LEDGER REPORT</div><div style="font-size:9px;color:#525252">Live Cloud Verified</div></div>
+    </div>
   </div>`;
   printIsolatedDoc('Monthly-Report-' + String(monthLabel || '').replace(/\s+/g, '-'), body);
 }
@@ -6903,7 +6935,7 @@ function exportPortfolioCSV() {
     rows.push([nm(m), vl(vil(m.vid)), m.phone, l.amt || 0, l.repay || 0, p || 0, d || 0, ts.score, ts.tier, ts.limit].map(x => `"${String(x).replace(/"/g,'""')}"`).join(','));
   });
   try {
-    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([rows.join('\n') + `\n"Live Verification Scanner","https://gangaya-money-lending.vercel.app/#vd-passbook-${encodeURIComponent(m.id)}","","","",""`], { type: 'text/csv;charset=utf-8;' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `Gangaya_Portfolio_${ist()}.csv`;
@@ -8939,6 +8971,7 @@ function printTrustCertificate(mid) {
   const ts = borrowerTrustScore(m);
   const v = vil(m.vid);
   const firm = (S.settings && S.settings.firm) ? S.settings.firm : 'Gangaya Finance';
+  const qrFooter = buildDocQrFooterHtml('vd-trust-' + m.id, 'Scan for Live Credit & Trust Status', 'తాజా క్రెడిట్ & ట్రస్ట్ వివరాలు స్కాన్ చేసి చూడండి', 'TRUST-' + m.id.toUpperCase());
   const html = `
     <div style="border:3px solid #D4AF37;padding:24px;border-radius:10px;background:#FFFFFF;color:#111111;max-width:680px;margin:0 auto">
       <div style="text-align:center;border-bottom:2px solid #E50914;padding-bottom:14px">
@@ -8958,6 +8991,10 @@ function printTrustCertificate(mid) {
         <div><div style="font-size:11px;color:#666">TRACK RECORD</div><div style="font-size:24px;font-weight:800;color:#111">${ts.totalPays}</div><div style="font-size:11px;color:#555">${ts.closedLoans} Completed Cycles</div></div>
       </div>
       <p style="font-size:12px;color:#555;margin-top:16px;text-align:center">Verified digital record generated by ${esc(firm)}. Zero hidden charges &amp; 0% pre-closure penalty.</p>
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px;margin-top:18px;padding-top:14px;border-top:1px dashed #cccccc">
+        ${qrFooter}
+        <div class="seal-box"><div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#E50914">GANGAYA FINANCE</div><div style="font-size:12px;font-weight:800;color:#141414;margin:4px 0">VERIFIED TRUST</div><div style="font-size:9px;color:#525252">Authorized Signatory</div></div>
+      </div>
     </div>
   `;
   printIsolatedDoc(`Trust-Certificate-${m.id}`, html);
@@ -9341,6 +9378,83 @@ function printIsolatedDoc(title, bodyHtml, opts) {
 }
 const printDocument = (bodyHtml, title, opts) => printIsolatedDoc(title, bodyHtml, opts);
 
+function buildDocVerifyUrl(hashFrag) {
+  const cleanHash = String(hashFrag || '').replace(/^#/, '');
+  const origin = (typeof location !== 'undefined' && /^https?:$/i.test(String(location.protocol || '')) && location.origin)
+    ? (location.origin + '/')
+    : 'https://gangaya-money-lending.vercel.app/';
+  return origin + '#' + cleanHash;
+}
+
+function buildDocQrFooterHtml(hashFrag, labelEn, labelTe, refText, opts) {
+  const cleanHash = String(hashFrag || '').replace(/^#/, '');
+  const vUrl = buildDocVerifyUrl(cleanHash);
+  const sz = (opts && opts.size) ? Number(opts.size) : 82;
+  const qrHtml = buildQrSvg(vUrl, sz) || `<img src="https://api.qrserver.com/v1/create-qr-code/?size=${sz}x${sz}&data=${encodeURIComponent(vUrl)}" alt="Verification QR" style="width:${sz}px;height:${sz}px;display:block">`;
+  const borderCol = (opts && opts.borderCol) || '#cccccc';
+  const inkCol = (opts && opts.inkCol) || '#141414';
+  const muteCol = (opts && opts.muteCol) || '#525252';
+  return `<div style="display:flex;align-items:center;gap:12px">
+    <div style="border:1.5px solid ${borderCol};padding:4px;border-radius:5px;background:#ffffff;flex-shrink:0">${qrHtml}</div>
+    <div style="font-size:10.5px;line-height:1.45;color:${muteCol};max-width:265px">
+      <div style="font-weight:800;color:#E50914;text-transform:uppercase;letter-spacing:0.5px;font-size:9.5px">LIVE VERIFICATION SCANNER ✓</div>
+      <b style="color:${inkCol}">${esc(labelEn || 'Scan QR to Verify Latest Live Data')}</b>
+      ${labelTe ? `<div style="font-size:10px;color:${muteCol}">${esc(labelTe)}</div>` : ''}
+      <div style="margin-top:2px;font-size:9.5px">${refText ? `<code>${esc(refText)}</code> · ` : ''}<code>#${esc(cleanHash)}</code></div>
+    </div>
+  </div>`;
+}
+
+function renderAgreementKycSectionHtml(m, opts) {
+  if (!m) return '';
+  const v = vil(m.vid);
+  const k = (S.kyc && S.kyc[m.id]) || {};
+  const kHist = (S.kycHistory && Array.isArray(S.kycHistory[m.id])) ? S.kycHistory[m.id] : [];
+  const aadLast4 = String(k.aadhaar || k.aadhar || '').replace(/\D+/g, '').slice(-4);
+  const kycVer = Number(k.version || kHist.length || (k.status ? 1 : 0));
+  const isKycOk = Boolean(k.status === 'verified');
+  const statusLabel = isKycOk ? 'VERIFIED & LOCKED ✓' : (k.status === 'submitted' ? 'SUBMITTED · UNDER REVIEW' : 'PENDING KYC');
+  const statusCol = isKycOk ? '#15803d' : (k.status === 'submitted' ? '#b45309' : '#b91c1c');
+  const statusBg = isKycOk ? '#dcfce7' : (k.status === 'submitted' ? '#fef3c7' : '#fee2e2');
+  const kDate = k.verifiedAt ? new Date(k.verifiedAt).toLocaleDateString('en-IN') : (k.submittedAt ? new Date(k.submittedAt).toLocaleDateString('en-IN') : '');
+  const hasPhoto = Boolean(k.photo || k.hasPhoto);
+  const hasAadhar = Boolean(k.aadharPhoto || k.hasAadhar);
+  const hasXerox = Boolean(k.xeroxPhoto || k.hasXerox);
+  const hasSign = Boolean(k.digSign || k.hasSign);
+  const guar = (m.guarantor && typeof m.guarantor === 'object' && m.guarantor.name) ? m.guarantor : null;
+  const photoSafe = safeMediaUrl(k.photo);
+  const sigSafe = safeMediaUrl(k.digSign);
+  const borderCol = (opts && opts.borderCol) || '#dddddd';
+  const cardBg = (opts && opts.cardBg) || '#ffffff';
+  const inkCol = (opts && opts.inkCol) || '#141414';
+  const muteCol = (opts && opts.muteCol) || '#404040';
+  return `<div style="background:${cardBg};border:1px solid ${borderCol};border-left:4px solid ${isKycOk ? '#15803d' : '#E50914'};border-radius:6px;padding:12px 15px;margin-bottom:16px;font-size:12px;line-height:1.55;color:${inkCol};break-inside:avoid;page-break-inside:avoid">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;border-bottom:1px dashed ${borderCol};padding-bottom:7px;margin-bottom:9px">
+      <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.6px;color:${inkCol}">BORROWER KYC &amp; IDENTITY VERIFICATION DETAILS / రుణగ్రహీత KYC వివరాలు</div>
+      <span style="background:${statusBg};color:${statusCol};border:1px solid ${statusCol};font-size:10px;font-weight:800;padding:2px 8px;border-radius:4px">${esc(statusLabel)}${kycVer ? ' · v' + kycVer : ''}</span>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap">
+      <div style="flex:1;min-width:240px;display:grid;grid-template-columns:1fr 1fr;gap:6px 12px">
+        <div><b>Full Legal Name:</b> ${esc(nm(m))}</div>
+        <div><b>Aadhaar No (Masked):</b> <code>${aadLast4 ? 'XXXX-XXXX-' + esc(aadLast4) : 'Pending'}</code></div>
+        <div><b>Registered Mobile:</b> ${esc(m.phone || '-')}</div>
+        <div><b>Village / Center:</b> ${esc(vl(v))}</div>
+        <div style="grid-column:1/-1"><b>Verified Residential Address:</b> ${esc(k.addr || v.name || 'On file with Field Officer')}</div>
+        <div><b>KYC Proofs Submitted:</b> Photo: <b>${hasPhoto ? 'Yes ✓' : 'No'}</b> · Aadhaar: <b>${hasAadhar ? 'Yes ✓' : 'No'}</b></div>
+        <div><b>Signed Docs &amp; Sign:</b> Xerox: <b>${hasXerox ? 'Yes ✓' : 'No'}</b> · Sign: <b>${hasSign ? 'Yes ✓' : 'No'}</b></div>
+        ${kDate ? `<div><b>KYC Record Date:</b> ${esc(kDate)}</div>` : ''}
+        ${m.email ? `<div><b>Registered Email:</b> ${esc(m.email)}</div>` : ''}
+        ${guar ? `<div style="grid-column:1/-1;margin-top:4px;padding-top:6px;border-top:1px dashed ${borderCol}"><b>Co-Borrower / Guarantor:</b> ${esc(guar.name)}${guar.relation ? ' (' + esc(guar.relation) + ')' : ''}${guar.phone ? ' · Mob: ' + esc(guar.phone) : ''}${guar.address ? ' · ' + esc(guar.address) : ''}</div>` : ''}
+      </div>
+      ${(photoSafe || sigSafe) ? `<div style="display:flex;flex-direction:column;align-items:center;gap:6px;flex-shrink:0">
+        ${photoSafe ? `<img src="${photoSafe}" alt="KYC Photo" style="width:74px;height:86px;object-fit:cover;border:1.5px solid #404040;border-radius:4px">` : ''}
+        ${sigSafe ? `<img src="${sigSafe}" alt="Digital Sign" style="max-width:96px;max-height:36px;border:1px solid #dddddd;border-radius:3px;padding:2px;background:#ffffff">` : ''}
+      </div>` : ''}
+    </div>
+    <div style="font-size:10px;color:${muteCol};margin-top:7px">Identity proofs and KYC audit trail v${kycVer || 1} verified against Gangaya Finance registry prior to loan disbursement.</div>
+  </div>`;
+}
+
 function printReceiptDoc(r) {
   if (!r) return;
   const m = mem(r.mid) || { name: 'Member', te: '', phone: '', vid: '' };
@@ -9503,15 +9617,17 @@ function printPassbookDoc(m) {
       </tbody>
     </table>
 
-    <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:28px;padding-top:16px;border-top:1px dashed #cccccc">
-      <div style="font-size:11px;color:#525252">
-        Official digital passbook generated on ${ist()} IST.<br>
-        All entries synchronized with Gangaya Finance Cloud Registry.
-      </div>
-      <div class="seal-box">
-        <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#E50914">GANGAYA FINANCE</div>
-        <div style="font-size:12px;font-weight:800;color:#141414;margin:4px 0">OFFICIAL LEDGER</div>
-        <div style="font-size:9px;color:#525252">Certified True Copy</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:28px;padding-top:16px;border-top:1px dashed #cccccc;align-items:flex-end">
+      ${buildDocQrFooterHtml('vd-passbook-' + m.id, 'Scan QR to Get Live Latest Statement', 'తాజా పాస్‌బుక్ & నిల్వ వివరాలకు స్కాన్ చేయండి', 'KHATA-' + m.id.toUpperCase())}
+      <div style="display:flex;justify-content:flex-end;align-items:flex-end;gap:12px">
+        <div style="font-size:10.5px;color:#525252;text-align:right">
+          Generated on ${ist()} IST.<br>Live balance via QR scanner.
+        </div>
+        <div class="seal-box">
+          <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#E50914">GANGAYA FINANCE</div>
+          <div style="font-size:12px;font-weight:800;color:#141414;margin:4px 0">OFFICIAL LEDGER</div>
+          <div style="font-size:9px;color:#525252">Certified True Copy</div>
+        </div>
       </div>
     </div>
   `;
@@ -9521,6 +9637,8 @@ function printAgreementDoc(m) {
   if (!m) return;
   const l = loanOf(m), v = vil(m.vid), d = due(m);
   const sigDate = m.consent ? new Date(m.consent.ts).toLocaleDateString('en-IN') : ist();
+  const k = (S.kyc && S.kyc[m.id]) || {};
+  const sigImgSafe = safeMediaUrl(k.digSign);
   const html = `
     <div style="display:flex;justify-content:space-between;align-items:center;background:#141414;color:#ffffff;padding:16px 20px;border-radius:6px;border-bottom:3px solid #E50914;margin-bottom:18px">
       <div>
@@ -9533,7 +9651,7 @@ function printAgreementDoc(m) {
       </div>
     </div>
 
-    <div style="background:#f7f7f7;border:1px solid #dddddd;border-left:4px solid #E50914;border-radius:6px;padding:14px 18px;margin-bottom:18px;font-size:13px;line-height:1.7">
+    <div style="background:#f7f7f7;border:1px solid #dddddd;border-left:4px solid #E50914;border-radius:6px;padding:14px 18px;margin-bottom:16px;font-size:13px;line-height:1.7">
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
         <div><b>Borrower Name:</b> ${esc(nm(m))}</div>
         <div><b>Khata Number:</b> #${esc(m.id.toUpperCase())}</div>
@@ -9546,22 +9664,24 @@ function printAgreementDoc(m) {
       </div>
     </div>
 
+    ${renderAgreementKycSectionHtml(m, { forPrint: true })}
+
     <div style="font-size:12px;line-height:1.6;margin-bottom:18px">
       <h3 style="font-size:14px;margin-bottom:8px;color:#141414">Terms and Conditions / నిబంధనలు మరియు షరతులు:</h3>
       <ol style="margin:0 0 0 18px;padding:0;color:#333333">
         <li style="margin-bottom:6px"><b>Weekly Repayment Commitment:</b> The borrower agrees to pay the agreed installment amount (${inr(l.inst)}) promptly every week on the scheduled collection day (${day(v.day)}) to the authorized field officer or via official UPI.</li>
         <li style="margin-bottom:6px"><b>Official Receipts:</b> Every repayment shall be acknowledged by Gangaya Finance through an instant official digital receipt containing a verification QR code.</li>
         <li style="margin-bottom:6px"><b>Pre-closure Without Penalty:</b> The borrower is entitled to repay the entire remaining balance (${inr(d)}) in advance without any penalty, foreclosure charges, or lock-in fee.</li>
-        <li style="margin-bottom:6px"><b>Truthful Representation:</b> The borrower confirms that all provided personal information, address, and KYC details are accurate and truthful.</li>
+        <li style="margin-bottom:6px"><b>Truthful Representation:</b> The borrower confirms that all provided personal information, address, and KYC details above are accurate and truthful.</li>
         <li style="margin-bottom:6px"><b>Dispute Resolution:</b> In case of any dispute or payment mismatch, the entries recorded in the official Gangaya Finance ledger and verified UPI UTR references shall serve as binding proof.</li>
       </ol>
     </div>
 
-    <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:14px;margin-top:32px;padding-top:20px;border-top:1px dashed #cccccc">
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:14px;margin-top:24px;padding-top:16px;border-top:1px dashed #cccccc">
       <div style="display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap">
         <div>
           <div style="border-bottom:2px solid #141414;width:200px;margin-bottom:6px;padding-bottom:4px;font-weight:800">
-            ${(S.kyc && S.kyc[m.id] && S.kyc[m.id].digSign) ? `<img src="${S.kyc[m.id].digSign}" alt="Signature" style="max-height:42px;display:block;margin-bottom:2px">` : ''}${esc(nm(m))}
+            ${sigImgSafe ? `<img src="${sigImgSafe}" alt="Signature" style="max-height:42px;display:block;margin-bottom:2px">` : ''}${esc(nm(m))}
           </div>
           <div style="font-size:11px;color:#404040">
             <b>Borrower Signature / Digital Auth</b><br>
@@ -9578,6 +9698,10 @@ function printAgreementDoc(m) {
         <div style="font-size:12px;font-weight:800;color:#141414;margin:4px 0">EXECUTED & SEALED</div>
         <div style="font-size:9px;color:#525252">Managing Proprietor</div>
       </div>
+    </div>
+
+    <div style="margin-top:16px;padding-top:14px;border-top:1px dashed #cccccc;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+      ${buildDocQrFooterHtml('vd-agr-' + m.id, 'Scan QR for Latest Live Agreement, KYC & Loan Balance', 'తాజా లోన్ & KYC వివరాలకు QR స్కాన్ చేయండి', 'AGR-' + m.id.toUpperCase())}
     </div>
   `;
   printIsolatedDoc(`Agreement_${m.id.toUpperCase()}_Gangaya_Finance`, html, {
@@ -9597,7 +9721,7 @@ function printNocDoc(m) {
   const c = loanCycle(m);
   const v = vil(m.vid);
   const nocRef = 'NOC-' + m.id.toUpperCase() + '-' + ist().replace(/-/g, '');
-  const verifyText = (typeof location !== 'undefined' ? location.origin + location.pathname : 'https://gangaya-money-lending.vercel.app/') + '#noc-' + nocRef;
+  const verifyText = buildDocVerifyUrl('noc-' + nocRef);
   const qrHtml = buildQrSvg(verifyText, 86);
   const html = `
     <div style="display:flex;justify-content:space-between;align-items:center;background:#141414;color:#ffffff;padding:16px 20px;border-radius:6px;border-bottom:3px solid #E50914;margin-bottom:18px">
@@ -9630,13 +9754,7 @@ function printNocDoc(m) {
     </div>
 
     <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:28px;padding-top:16px;border-top:1px dashed #cccccc">
-      <div style="display:flex;align-items:center;gap:14px">
-        ${qrHtml ? `<div style="border:1px solid #cccccc;padding:4px;border-radius:4px;background:#ffffff">${qrHtml}</div>` : ''}
-        <div style="font-size:11px;color:#525252;max-width:260px">
-          <b style="color:#141414">Verified Closure Registry</b><br>
-          All obligations under Khata #${esc(m.id.toUpperCase())} stand settled in full. Eligible for fresh credit cycles anytime.
-        </div>
-      </div>
+      ${buildDocQrFooterHtml('noc-' + nocRef, 'Scan QR to Verify Live Zero-Due Status', 'తాజా బకాయి ₹0 స్థితిని స్కాన్ చేసి నిర్ధారించుకోండి', nocRef)}
       <div class="seal-box">
         <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#E50914">GANGAYA FINANCE</div>
         <div style="font-size:12px;font-weight:800;color:#15803D;margin:4px 0">LOAN CLOSED ✓</div>
@@ -10037,12 +10155,12 @@ ${renderAdminDepositDeskHtml()}
 </div>`}
 function verifyView(id){
   const r = S.rcpts.find(x => x.id === id);
-  const vr = !r && (typeof window !== 'undefined' && window.__verifiedRcpts && window.__verifiedRcpts[id]);
-  if (!r && !vr && id && typeof safeFetch === 'function') {
+  const vr = typeof window !== 'undefined' && window.__verifiedRcpts && window.__verifiedRcpts[id];
+  if (!vr && id && typeof safeFetch === 'function') {
     window.__verifiedRcpts = window.__verifiedRcpts || {};
     if (window.__verifyingRcptId !== id) {
       window.__verifyingRcptId = id;
-      safeFetch('/api/db?verifyReceipt=' + encodeURIComponent(id), { cache: 'no-store', credentials: 'same-origin' })
+      safeFetch('/api/db?verifyReceipt=' + encodeURIComponent(id) + '&t=' + Date.now(), { cache: 'no-store', credentials: 'same-origin' })
         .then(res => safeJson(res))
         .then(out => {
           window.__verifyingRcptId = '';
@@ -10053,21 +10171,144 @@ function verifyView(id){
   }
   if (r) setTimeout(() => renderQrBox('#rqr', location.origin + location.pathname + '#vr-' + id, 116), 0);
   const okFound = Boolean(r || (vr && vr.ok));
-  return head(tr('Receipt Verification','రసీదు ధృవీకరణ'), '') + `<main><div class="card" style="max-width:480px;margin:20px auto;border-top:4px solid ${okFound ? 'var(--ok)' : 'var(--bad)'}">
+  const liveDue = (vr && vr.ok && vr.liveCurrentDue !== undefined) ? vr.liveCurrentDue : (r && mem(r.mid) ? due(mem(r.mid)) : (r ? r.bal : 0));
+  const syncTxt = (vr && vr.syncedAt) ? new Date(vr.syncedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST' : tr('Synced Live', 'లైవ్ డేటా');
+  return head(tr('Receipt Verification','రసీదు ధృవీకరణ'), '') + `<main><div class="card" style="max-width:500px;margin:20px auto;border-top:4px solid ${okFound ? 'var(--ok)' : 'var(--bad)'}">
     ${r ? `
-      <div class="chip ok" style="margin-bottom:12px">${tr('Verified official receipt','ధృవీకరించబడిన అధికారిక రసీదు')} ✓</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:12px">
+        <span class="chip ok">${tr('Verified official receipt','ధృవీకరించబడిన అధికారిక రసీదు')} ✓</span>
+        <span class="mute" style="font-size:11px">${esc(syncTxt)}</span>
+      </div>
       ${rcptBody(r)}
+      <div class="item"><span>${tr('Latest Live Loan Balance Today','ప్రస్తుత తాజా నిల్వ బకాయి')}</span><b style="color:${liveDue>0?'var(--red)':'var(--ok)'}">${inr(liveDue)}</b></div>
     ` : (vr && vr.ok ? `
-      <div class="chip ok" style="margin-bottom:12px">${tr('Verified official receipt','ధృవీకరించబడిన అధికారిక రసీదు')} ✓</div>
-      <div style="text-align:center;padding:10px 0"><small style="letter-spacing:1px;color:var(--mute)">GANGAYA FINANCE</small><h2 style="margin:4px 0">${tr('Official Receipt','అధికారిక రసీదు')}</h2><b class="amt" style="font-size:32px">${inr(vr.amt)}</b><div class="mute">${esc(vr.d)} · ${vr.mode==='upi'?'UPI':'Cash'}</div></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:12px">
+        <span class="chip ok">${tr('Verified official receipt','ధృవీకరించబడిన అధికారిక రసీదు')} ✓</span>
+        <span class="mute" style="font-size:11px">${esc(syncTxt)}</span>
+      </div>
+      <div style="text-align:center;padding:10px 0"><small style="letter-spacing:1px;color:var(--mute)">GANGAYA FINANCE · LIVE SCANNER</small><h2 style="margin:4px 0">${tr('Official Receipt','అధికారిక రసీదు')}</h2><b class="amt" style="font-size:32px">${inr(vr.amt)}</b><div class="mute">${esc(vr.d)} · ${vr.mode==='upi'?'UPI':'Cash'}${vr.utr ? ' · UTR ' + esc(vr.utr) : ''}</div></div>
       <div class="item"><span>${tr('Receipt Code','రసీదు కోడ్')}</span><code>${esc(vr.id)}</code></div>
       <div class="item"><span>${tr('Borrower (Masked)','సభ్యుడు')}</span><b>${esc(vr.maskedName)}</b></div>
+      ${vr.village ? `<div class="item"><span>${tr('Village Center','గ్రామం')}</span><b>${esc(vr.village)}</b></div>` : ''}
+      ${vr.by ? `<div class="item"><span>${tr('Collected By','వసూలు చేసినవారు')}</span><b>${esc(vr.by)}</b></div>` : ''}
+      <div class="item"><span>${tr('Latest Live Loan Balance Today','ప్రస్తుత తాజా నిల్వ బకాయి')}</span><b style="color:${Number(vr.liveCurrentDue||0)>0?'var(--red)':'var(--ok)'}">${inr(Number(vr.liveCurrentDue || 0))} (${esc(vr.loanStatus || '')})</b></div>
     ` : (!r && !vr && typeof fetch === 'function' ? `<div class="mute" style="padding:12px 0">${tr('Verifying official receipt...','రసీదు తనిఖీ చేస్తోంది...')}</div>` : `
       <div class="chip bad-t" style="margin-bottom:10px">${tr('404 · RECEIPT NOT FOUND','404 · రసీదు కనబడలేదు')} ✕</div>
       <h2 style="font-size:22px;margin:4px 0 8px">${tr('Invalid or Unknown Receipt ID','చెల్లని లేదా కనబడని రసీదు ID')}</h2>
       <p class="mute">${tr('Receipt ID','రసీదు ID')} <code>${esc(id || '-')}</code> ${tr('was not found in the Gangaya Finance official ledger. Verify the code on the printed receipt.','గంగయ్య ఫైనాన్స్ అధికారిక లెడ్జర్‌లో కనబడలేదు.')}</p>
     `))}
-    <div class="row no-print" style="margin-top:14px"><button class="gold grow" onclick="goHomeClean(false)">${tr('Back to home','హోమ్‌కు తిరిగి వెళ్లు')}</button></div>
+    <div class="row no-print" style="margin-top:14px">
+      ${typeof safeFetch === 'function' ? `<button class="ghost" onclick="if(window.__verifiedRcpts)delete window.__verifiedRcpts['${esc(id)}'];draw()">↻ ${tr('Refresh Latest Data','తాజా వివరాలు')}</button>` : ''}
+      <button class="gold grow" onclick="goHomeClean(false)">${tr('Back to home','హోమ్‌కు తిరిగి వెళ్లు')}</button>
+    </div>
+  </div></main>`;
+}
+
+function verifyDocView(docType, refId) {
+  const dt = String(docType || 'passbook').toLowerCase();
+  const rClean = String(refId || '').trim();
+  const cacheKey = dt + ':' + rClean;
+  const vr = typeof window !== 'undefined' && window.__verifiedDocs && window.__verifiedDocs[cacheKey];
+  if (!vr && rClean && typeof safeFetch === 'function') {
+    window.__verifiedDocs = window.__verifiedDocs || {};
+    if (window.__verifyingDocKey !== cacheKey) {
+      window.__verifyingDocKey = cacheKey;
+      safeFetch('/api/db?verifyDoc=' + encodeURIComponent(cacheKey) + '&t=' + Date.now(), { cache: 'no-store', credentials: 'same-origin' })
+        .then(res => safeJson(res))
+        .then(out => {
+          window.__verifyingDocKey = '';
+          window.__verifiedDocs[cacheKey] = (out && out.ok) ? out : { ok: false, error: (out && out.error) || '' };
+          draw();
+        }).catch(() => { window.__verifyingDocKey = ''; });
+    }
+  }
+  const okFound = Boolean(vr && vr.ok);
+  const titleMap = {
+    passbook: tr('Official Passbook & Statement Verification', 'పాస్‌బుక్ & స్టేట్‌మెంట్ ధృవీకరణ'),
+    agr: tr('Loan Agreement & KYC Verification', 'రుణ ఒప్పందం & KYC ధృవీకరణ'),
+    noc: tr('No Dues Certificate (NOC) Verification', 'నో డ్యూస్ సర్టిఫికెట్ (NOC) ధృవీకరణ'),
+    trust: tr('Trust & Credit Certificate Verification', 'ట్రస్ట్ సర్టిఫికెట్ ధృవీకరణ'),
+    pay: tr('GangayaPay Payment Receipt Verification', 'GangayaPay చెల్లింపు రసీదు ధృవీకరణ'),
+    pnote: tr('Promissory Note / Legal Document Verification', 'ప్రామిసరీ నోట్ / ఒప్పంద పత్రం ధృవీకరణ'),
+    report: tr('Monthly Ledger Report Verification', 'నెలవారీ లెడ్జర్ నివేదిక ధృవీకరణ')
+  };
+  const pageTitle = titleMap[dt] || tr('Official Document Verification', 'డాక్యుమెంట్ ధృవీకరణ');
+  const syncTxt = (vr && vr.syncedAt) ? (new Date(vr.syncedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST') : '';
+  let detailsHtml = '';
+  if (okFound) {
+    if (dt === 'passbook' || dt === 'agr' || dt === 'noc' || dt === 'trust') {
+      detailsHtml = `
+        <div class="item"><span>${tr('Khata / Document Ref','ఖాతా / రిఫరెన్స్')}</span><code>${esc(vr.khataId || vr.refId)}</code></div>
+        <div class="item"><span>${tr('Account Holder','సభ్యుడు')}</span><b>${esc(vr.maskedName)} ${vr.maskedPhone ? '· ' + esc(vr.maskedPhone) : ''}</b></div>
+        ${vr.village ? `<div class="item"><span>${tr('Village Center','గ్రామం')}</span><b>${esc(vr.village)}${vr.collectionDay ? ' (' + esc(vr.collectionDay) + ')' : ''}</b></div>` : ''}
+        <div class="item"><span>${tr('Live Loan Status','తాజా రుణ స్థితి')}</span><b style="color:${vr.isZeroDue ? 'var(--ok)' : 'var(--brass)'}">${esc(vr.loanStatus)}</b></div>
+        <div class="item"><span>${tr('Active Principal / Total Paid','అసలు / మొత్తం చెల్లించినది')}</span><b>${inr(vr.principal || 0)} · <span style="color:var(--ok)">${inr(vr.totalPaid || 0)} paid</span></b></div>
+        <div class="item"><span>${tr('Latest Live Net Due Today','నేటి తాజా నిల్వ బకాయి')}</span><b style="color:${Number(vr.currentDue || 0) > 0 ? 'var(--red)' : 'var(--ok)'};font-size:18px">${inr(vr.currentDue || 0)}</b></div>
+        ${vr.weeklyInst > 0 ? `<div class="item"><span>${tr('Weekly Installment / Remaining Wks','వారపు వాయిదా / మిగిలిన వారాలు')}</span><b>${inr(vr.weeklyInst)} · ${Number(vr.remWeeks || 0)} wks</b></div>` : ''}
+        ${(dt === 'agr' || dt === 'passbook') ? `
+          <div class="item"><span>${tr('KYC Verification Status','KYC ధృవీకరణ స్థితి')}</span><b style="color:${vr.kycVerified ? 'var(--ok)' : 'var(--warn)'}">${esc(vr.kycStatus || 'PENDING')}${vr.kycVersion ? ' (v' + vr.kycVersion + ')' : ''}</b></div>
+          ${vr.aadhaarLast4 ? `<div class="item"><span>${tr('Aadhaar Verified (Masked)','ఆధార్ నం.')}</span><code>${esc(vr.aadhaarLast4)}</code></div>` : ''}
+          <div class="item"><span>${tr('KYC Documents On File','KYC డాక్యుమెంట్లు')}</span><b>Photo:${vr.hasPhoto ? '✓' : '—'} · Aadhaar:${vr.hasAadhar ? '✓' : '—'} · Xerox:${vr.hasXerox ? '✓' : '—'} · Sign:${vr.hasSign ? '✓' : '—'}</b></div>
+          ${vr.guarantorLinked ? `<div class="item"><span>${tr('Guarantor / Co-Borrower','హామీదారు')}</span><b>Linked ✓ (${esc(vr.guarantorNameMasked)})</b></div>` : ''}
+          ${vr.dueEndDate ? `<div class="item"><span>${tr('Schedule End Date','గడువు తేదీ')}</span><b>${esc(vr.dueEndDate)}${vr.restructured ? ' (Restructured ✓)' : ''}</b></div>` : ''}
+        ` : ''}
+        ${dt === 'trust' ? `
+          <div class="item"><span>${tr('Live Credit Trust Score','ట్రస్ట్ స్కోర్')}</span><b>${Number(vr.trustScore || 0)}/900 · ${esc(vr.trustTier || '')}</b></div>
+          <div class="item"><span>${tr('Unlocked Loan Limit','రుణ పరిమితి')}</span><b style="color:var(--ok)">${inr(vr.trustLimit || 0)}</b></div>
+        ` : ''}
+        ${Array.isArray(vr.recentTxns) && vr.recentTxns.length ? `
+          <div style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)">
+            <div class="mute" style="font-size:11px;font-weight:700;margin-bottom:6px">${tr('LATEST SYNCED TRANSACTIONS','తాజా లావాదేవీలు')} (${vr.recentTxns.length})</div>
+            ${vr.recentTxns.map(tx => `<div class="item" style="font-size:12px"><span>${esc(tx.d)} · ${tx.type === 'loan' ? 'Disbursed' : esc(tx.mode)}</span><b style="color:${tx.type==='loan'?'var(--ink)':'var(--ok)'}">${tx.type==='loan'?'+':'-'}${inr(tx.amt)} <small class="mute">(Due: ${inr(tx.runningBal)})</small></b></div>`).join('')}
+          </div>
+        ` : ''}
+      `;
+    } else if (dt === 'pay') {
+      detailsHtml = `
+        <div class="item"><span>${tr('Receipt / Order Ref','రసీదు / ఆర్డర్ నం.')}</span><code>${esc(vr.refId)}</code></div>
+        <div class="item"><span>${tr('Account Holder','సభ్యుడు')}</span><b>${esc(vr.maskedName)}${vr.village ? ' · ' + esc(vr.village) : ''}</b></div>
+        <div class="item"><span>${tr('Amount Paid','చెల్లించిన మొత్తం')}</span><b style="color:var(--ok);font-size:18px">${inr(vr.amt || 0)}</b></div>
+        <div class="item"><span>${tr('Gateway App / Mode','పేమెంట్ యాప్')}</span><b>${esc(vr.gatewayApp || vr.mode || 'UPI')}</b></div>
+        ${vr.utr ? `<div class="item"><span>${tr('Bank Ref / UTR','UTR నంబర్')}</span><code>${esc(vr.utr)}</code></div>` : ''}
+        <div class="item"><span>${tr('Verification Status','స్థితి')}</span><b style="color:var(--ok)">${esc(vr.status || 'VERIFIED')}</b></div>
+        <div class="item"><span>${tr('Latest Live Balance Today','ప్రస్తుత తాజా బకాయి')}</span><b>${inr(vr.liveCurrentDue || 0)}</b></div>
+      `;
+    } else if (dt === 'pnote') {
+      detailsHtml = `
+        <div class="item"><span>${tr('Document Ref / Type','డాక్యుమెంట్ నం.')}</span><code>${esc(vr.refId)}</code> · <b>${esc(String(vr.subType || 'pnote').toUpperCase())}</b></div>
+        <div class="item"><span>${tr('Approval Status','ఆమోద స్థితి')}</span><b style="color:var(--ok)">${esc(vr.noteStatus)}</b></div>
+        <div class="item"><span>${tr('Executant (Masked)','సభ్యుడు')}</span><b>${esc(vr.maskedName)}</b></div>
+        <div class="item"><span>${tr('Executed Date & Place','తేదీ & స్థలం')}</span><b>${esc(vr.date || '')}${vr.place ? ' · ' + esc(vr.place) : ''}</b></div>
+        <div class="item"><span>${tr('Principal / Repayable','అసలు / చెల్లించాల్సినది')}</span><b>${inr(vr.amt || 0)}${vr.repay ? ' · ' + inr(vr.repay) : ''}</b></div>
+        ${vr.liveCurrentDue !== null && vr.liveCurrentDue !== undefined ? `<div class="item"><span>${tr('Live Current Balance Today','ప్రస్తుత తాజా నిల్వ బకాయి')}</span><b style="color:${vr.liveCurrentDue>0?'var(--red)':'var(--ok)'}">${inr(vr.liveCurrentDue)} (${esc(vr.liveLoanStatus || '')})</b></div>` : ''}
+        ${vr.kycStatus ? `<div class="item"><span>${tr('Borrower KYC Status','KYC స్థితి')}</span><b>${esc(vr.kycStatus)}${vr.aadhaarLast4 ? ' · ' + esc(vr.aadhaarLast4) : ''}</b></div>` : ''}
+      `;
+    } else if (dt === 'report') {
+      detailsHtml = `
+        <div class="item"><span>${tr('Report Month','నెల')}</span><code>${esc(vr.monthKey)}</code></div>
+        <div class="item"><span>${tr('Active Borrowers / Villages','సభ్యులు / గ్రామాలు')}</span><b>${Number(vr.activeBorrowers || 0)} borrowers · ${Number(vr.villagesCount || 0)} villages</b></div>
+        <div class="item"><span>${tr('Live Month Collections','నెల వసూళ్లు')}</span><b style="color:var(--ok)">${inr(vr.monthCollectionsTotal || 0)}</b></div>
+        <div class="item"><span>${tr('Live Month Disbursed','నెల రుణ మంజూరు')}</span><b>${inr(vr.monthDisbursedTotal || 0)}</b></div>
+        <div class="item"><span>${tr('Live Portfolio Outstanding','ప్రస్తుత మొత్తం బకాయి')}</span><b>${inr(vr.activePortfolioDue || 0)}</b></div>
+        <div class="item"><span>${tr('Live Active FD/RD Pool','క్రియాశీల FD/RD మొత్తం')}</span><b>${inr(vr.activeFdTotal || 0)}</b></div>
+      `;
+    }
+  }
+  return head(pageTitle, '') + `<main><div class="card" style="max-width:520px;margin:20px auto;border-top:4px solid ${okFound ? 'var(--ok)' : 'var(--bad)'}">
+    ${okFound ? `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:10px">
+        <span class="chip ok">VERIFIED LIVE RECORD ✓</span>
+        ${syncTxt ? `<span class="mute" style="font-size:11px">Updated: ${esc(syncTxt)}</span>` : ''}
+      </div>
+      <h2 style="margin:0 0 10px;font-size:20px">${esc(pageTitle)}</h2>
+      ${detailsHtml}
+    ` : (!vr && typeof fetch === 'function'
+      ? `<div class="mute" style="padding:14px 0">${tr('Fetching live document status from Gangaya Finance cloud registry...','తాజా డాక్యుమెంట్ వివరాలు తనిఖీ చేస్తోంది...')}</div>`
+      : `<span class="chip bad-t">404 · RECORD NOT FOUND ✕</span><h2 style="margin:8px 0">Invalid or Unverified Document</h2><p class="mute">${esc((vr && vr.error) || 'Could not locate this document in the official Gangaya Finance registry.')} (<code>${esc(dt + ':' + rClean)}</code>)</p>`)}
+    <div class="row no-print" style="margin-top:14px">
+      ${typeof safeFetch === 'function' ? `<button class="ghost" onclick="if(window.__verifiedDocs)delete window.__verifiedDocs['${esc(cacheKey)}'];draw()">↻ ${tr('Refresh Latest Data','తాజా వివరాలు')}</button>` : ''}
+      <button class="gold grow" onclick="goHomeClean(false)">${tr('Back to home','హోమ్‌కు తిరిగి వెళ్లు')}</button>
+    </div>
   </div></main>`;
 }
 const rcptUI=m=>{const R=S.rcpts.filter(r=>r.mid===m.id).reverse();return `<div class="card"><h3>${tr('Official receipts','అధికారిక రసీదులు')}</h3>${R.map(r=>`<div class="item"><div><b>${inr(r.amt)}</b> · ${r.d}<div class="mute"><code>${r.id}</code></div></div><button class="ghost" onclick="showR('${r.id}')">${tr('View','చూడు')}</button><button class="gold" onclick="printReceiptDoc(S.rcpts.find(x=>x.id==='${r.id}'))">${tr('PDF','PDF')}</button></div>`).join('')||emptyStateHtml({compact:true,tag:tr('NO RECEIPTS','రసీదులు లేవు'),title:tr('No official receipts yet','ఇంకా రసీదులు లేవు'),desc:tr('Verified installment payments will appear here with instant PDF download & QR verification.','మీరు చెల్లించిన వాయిదాలకు తక్షణ PDF & QR రసీదులు ఇక్కడ వస్తాయి.')})}</div>`};
@@ -11469,7 +11710,7 @@ function printDepositCertificate(depId) {
   const met = computeDepositMetricsClient(dep);
   const firm = (S.settings && S.settings.firm) || 'Gangaya Finance';
   const v = m ? vil(m.vid) : null;
-  const verifyUrl = (typeof location !== 'undefined' ? (location.origin + location.pathname) : 'https://gangaya-money-lending.vercel.app/') + '#vc-' + encodeURIComponent(dep.certNo || dep.id);
+  const verifyUrl = buildDocVerifyUrl('vc-' + encodeURIComponent(dep.certNo || dep.id));
   const qrHtml = buildQrSvg(verifyUrl, 96);
   const isVerifiedDep = ['active', 'matured', 'closed_matured', 'closed_early'].includes(met.effectiveStatus || dep.status) && dep.certIssued !== false;
   if (!isVerifiedDep) {
@@ -11486,7 +11727,7 @@ function printDepositCertificate(depId) {
     `);
   }
   const kindTitle = (dep.type || dep.kind) === 'rd' ? 'RECURRING DEPOSIT (RD) CERTIFICATE' : 'FIXED DEPOSIT (FD) CERTIFICATE';
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(dep.certNo || dep.id)} - ${kindTitle}</title><style>body{font-family:Georgia,serif;background:#fff;color:#111;margin:0;padding:24px} .cert{max-width:740px;margin:0 auto;border:6px double #B8860B;padding:28px;background:#FFFCF5;position:relative} .hdr{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #B8860B;padding-bottom:14px;margin-bottom:18px} h1{margin:4px 0;font-size:24px;color:#8B0000;letter-spacing:1px} .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0;font-size:14px} .box{background:#fff;border:1px solid #D8C79B;padding:10px 12px;border-radius:4px} .sig{display:flex;justify-content:space-between;align-items:flex-end;margin-top:34px;font-size:13px} @media print{body{padding:0}.no-p{display:none}}</style></head><body><div class="cert"><div class="hdr"><div><div style="font-size:11px;font-weight:bold;letter-spacing:1.5px;color:#666">${esc(firm.toUpperCase())} · EST. 1992 · ANDHRA PRADESH</div><h1>${kindTitle}</h1><div style="font-size:12px;color:#555">Certificate No: <b>${esc(dep.certNo || dep.id)}</b> · Issued: ${esc(met.startDate)}</div></div><div style="text-align:center">${qrHtml}<div style="font-size:9px;margin-top:2px">Scan to Verify</div></div></div><p style="font-size:15px;line-height:1.6">This certifies that <b>${esc(m ? m.name : dep.mid)}</b> (Mobile: <b>${esc(m ? m.phone : '-')}</b>, Village: <b>${esc(v ? vl(v) : '-')}</b>) holds an official <b>${esc(dep.planCode || dep.planId || '')}</b> deposit account bearing Certificate Number <b>${esc(dep.certNo || dep.id)}</b> with ${esc(firm)}.</p><div class="grid"><div class="box"><b>Deposited / Verified Amount:</b><br><span style="font-size:20px;color:#0A7E2E">${inr(met.totalDeposited)}</span></div><div class="box"><b>Guaranteed Interest Rate:</b><br><span style="font-size:20px;color:#8B0000">${met.ratePct}% p.a.</span> <small>(Outside Banks ~${met.bankRatePct}%)</small></div><div class="box"><b>Fixed Maturity Date:</b><br><b>${esc(met.maturityDate)}</b> (${met.tenureDays} days)</div><div class="box"><b>Projected Maturity Value:</b><br><span style="font-size:20px">${inr(met.maturityValue)}</span> <small>(+${inr(met.bankExtraRs)} over bank)</small></div></div><p style="font-size:12px;color:#444;border-top:1px dashed #ccc;padding-top:10px"><b>Terms &amp; Premature Closure Policy:</b> Deposit earns ${met.ratePct}% p.a. upon completing full fixed tenure through ${esc(met.maturityDate)}. Early withdrawal / premature closure prior to maturity carries a <b>${met.penaltyPct}% premature closure charge</b> and reduced interest payout. Full maturity payout carries 0% closure charge.</p><div class="sig"><div>Account Status: <b>${esc(String(dep.status || 'active').toUpperCase())}</b></div><div style="text-align:right"><b>Authorised Signatory</b><br>${esc(firm)}</div></div><div class="no-p" style="text-align:center;margin-top:20px"><button onclick="window.print()" style="padding:10px 20px;background:#8B0000;color:#fff;border:none;border-radius:4px;cursor:pointer;font-weight:bold">Print / Save Certificate PDF</button></div></div></body></html>`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(dep.certNo || dep.id)} - ${kindTitle}</title><style>body{font-family:Georgia,serif;background:#fff;color:#111;margin:0;padding:24px} .cert{max-width:740px;margin:0 auto;border:6px double #B8860B;padding:28px;background:#FFFCF5;position:relative} .hdr{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #B8860B;padding-bottom:14px;margin-bottom:18px} h1{margin:4px 0;font-size:24px;color:#8B0000;letter-spacing:1px} .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0;font-size:14px} .box{background:#fff;border:1px solid #D8C79B;padding:10px 12px;border-radius:4px} .sig{display:flex;justify-content:space-between;align-items:flex-end;margin-top:34px;font-size:13px} @media print{body{padding:0}.no-p{display:none}}</style></head><body><div class="cert"><div class="hdr"><div><div style="font-size:11px;font-weight:bold;letter-spacing:1.5px;color:#666">${esc(firm.toUpperCase())} · EST. 1992 · ANDHRA PRADESH</div><h1>${kindTitle}</h1><div style="font-size:12px;color:#555">Certificate No: <b>${esc(dep.certNo || dep.id)}</b> · Issued: ${esc(met.startDate)}</div></div><div style="text-align:center">${qrHtml}<div style="font-size:9px;margin-top:2px;font-weight:bold">Scan for Live FD/RD Status<br><code>#vc-${esc(dep.certNo || dep.id)}</code></div></div></div><p style="font-size:15px;line-height:1.6">This certifies that <b>${esc(m ? m.name : dep.mid)}</b> (Mobile: <b>${esc(m ? m.phone : '-')}</b>, Village: <b>${esc(v ? vl(v) : '-')}</b>) holds an official <b>${esc(dep.planCode || dep.planId || '')}</b> deposit account bearing Certificate Number <b>${esc(dep.certNo || dep.id)}</b> with ${esc(firm)}.</p><div class="grid"><div class="box"><b>Deposited / Verified Amount:</b><br><span style="font-size:20px;color:#0A7E2E">${inr(met.totalDeposited)}</span></div><div class="box"><b>Guaranteed Interest Rate:</b><br><span style="font-size:20px;color:#8B0000">${met.ratePct}% p.a.</span> <small>(Outside Banks ~${met.bankRatePct}%)</small></div><div class="box"><b>Fixed Maturity Date:</b><br><b>${esc(met.maturityDate)}</b> (${met.tenureDays} days)</div><div class="box"><b>Projected Maturity Value:</b><br><span style="font-size:20px">${inr(met.maturityValue)}</span> <small>(+${inr(met.bankExtraRs)} over bank)</small></div></div><p style="font-size:12px;color:#444;border-top:1px dashed #ccc;padding-top:10px"><b>Terms &amp; Premature Closure Policy:</b> Deposit earns ${met.ratePct}% p.a. upon completing full fixed tenure through ${esc(met.maturityDate)}. Early withdrawal / premature closure prior to maturity carries a <b>${met.penaltyPct}% premature closure charge</b> and reduced interest payout. Full maturity payout carries 0% closure charge.</p><div class="sig"><div>Account Status: <b>${esc(String(dep.status || 'active').toUpperCase())}</b></div><div style="text-align:right"><b>Authorised Signatory</b><br>${esc(firm)}</div></div><div class="no-p" style="text-align:center;margin-top:20px"><button onclick="window.print()" style="padding:10px 20px;background:#8B0000;color:#fff;border:none;border-radius:4px;cursor:pointer;font-weight:bold">Print / Save Certificate PDF</button></div></div></body></html>`;
   if (typeof window !== 'undefined' && typeof window.open === 'function') {
     const w = window.open('', '_blank', 'width=820,height=720');
     if (w) { w.document.open(); w.document.write(html); w.document.close(); setTimeout(() => { try { w.print(); } catch (e) {} }, 250); return; }
@@ -11496,29 +11737,44 @@ function printDepositCertificate(depId) {
 function verifyDepositCertView(certNo) {
   const cClean = String(certNo || '').trim().toUpperCase();
   const localDep = (S.deposits || []).find(d => d && String(d.certNo || '').toUpperCase() === cClean);
-  const vr = !localDep && typeof window !== 'undefined' && window.__verifiedCerts && window.__verifiedCerts[cClean];
-  if (!localDep && !vr && cClean && typeof safeFetch === 'function') {
+  const vr = typeof window !== 'undefined' && window.__verifiedCerts && window.__verifiedCerts[cClean];
+  if (!vr && cClean && typeof safeFetch === 'function') {
     window.__verifiedCerts = window.__verifiedCerts || {};
     if (window.__verifyingCertNo !== cClean) {
       window.__verifyingCertNo = cClean;
-      safeFetch('/api/db?verifyCert=' + encodeURIComponent(cClean), { cache: 'no-store', credentials: 'same-origin' })
+      safeFetch('/api/db?verifyCert=' + encodeURIComponent(cClean) + '&t=' + Date.now(), { cache: 'no-store', credentials: 'same-origin' })
         .then(r => safeJson(r))
         .then(out => { window.__verifyingCertNo = ''; window.__verifiedCerts[cClean] = (out && out.ok) ? out : { ok: false }; draw(); })
         .catch(() => { window.__verifyingCertNo = ''; });
     }
   }
-  const dObj = localDep ? computeDepositMetricsClient(localDep) : null;
+  const srcDep = (vr && vr.ok) ? vr : localDep;
+  const dObj = srcDep ? computeDepositMetricsClient(srcDep) : null;
   const okFound = Boolean(localDep || (vr && vr.ok));
-  return head(tr('FD / RD Certificate Verification','FD / RD సర్టిఫికెట్ ధృవీకరణ'), '') + `<main><div class="card" style="max-width:500px;margin:20px auto;border-top:4px solid ${okFound ? 'var(--ok)' : 'var(--bad)'}">
+  const syncTxt = (vr && vr.syncedAt) ? (new Date(vr.syncedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST') : '';
+  const curEffStatus = (dObj && dObj.effectiveStatus) || (vr && vr.status) || (localDep && localDep.status) || 'active';
+  return head(tr('FD / RD Certificate Verification','FD / RD సర్టిఫికెట్ ధృవీకరణ'), '') + `<main><div class="card" style="max-width:520px;margin:20px auto;border-top:4px solid ${okFound ? 'var(--ok)' : 'var(--bad)'}">
     ${okFound ? `
-      <span class="chip ok">${tr('VERIFIED OFFICIAL DEPOSIT CERTIFICATE ✓','ధృవీకరించబడిన డిపాజిట్ సర్టిఫికెట్ ✓')}</span>
-      <h2 style="margin:10px 0 4px">${esc(localDep ? localDep.certNo : vr.certNo)}</h2>
-      <div class="item"><span>${tr('Deposit Type','రకం')}</span><b>${esc(String(localDep ? (localDep.type || localDep.kind) : (vr.type || vr.kind)).toUpperCase())} (${esc(localDep ? (localDep.planCode || localDep.planId) : (vr.planCode || vr.planId))})</b></div>
-      <div class="item"><span>${tr('Verified Deposited','జమ మొత్తం')}</span><b>${inr(localDep ? dObj.totalDeposited : (vr.totalDeposited ?? vr.depositedAmt ?? 0))}</b></div>
-      <div class="item"><span>${tr('Interest Rate','వడ్డీ రేటు')}</span><b>${localDep ? dObj.ratePct : (vr.ratePa ?? vr.ratePct)}% p.a.</b></div>
-      <div class="item"><span>${tr('Maturity Date','మెచ్యూరిటీ తేదీ')}</span><b>${esc(localDep ? dObj.maturityDate : vr.maturityDate)}</b></div>
-      <div class="item"><span>${tr('Status','స్థితి')}</span><b>${esc(String(localDep ? localDep.status : vr.status).toUpperCase())}</b></div>
-    ` : `<span class="chip bad-t">${tr('CERTIFICATE NOT FOUND OR VERIFYING...','సర్టిఫికెట్ కనుగొనబడలేదు')}</span><p class="mute" style="margin-top:8px">${tr('Checking certificate record against Gangaya Finance ledger...','సర్వర్‌లో సర్టిఫికెట్ వివరాలను తనిఖీ చేస్తోంది...')}</p>`}
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+        <span class="chip ok">${tr('VERIFIED OFFICIAL FD / RD CERTIFICATE ✓','ధృవీకరించబడిన డిపాజిట్ సర్టిఫికెట్ ✓')}</span>
+        ${syncTxt ? `<span class="mute" style="font-size:11px">Live: ${esc(syncTxt)}</span>` : ''}
+      </div>
+      <h2 style="margin:6px 0 10px">${esc((vr && vr.certNo) || (localDep && localDep.certNo) || cClean)}</h2>
+      ${(vr && vr.maskedName) ? `<div class="item"><span>${tr('Account Holder','ఖాతాదారు')}</span><b>${esc(vr.maskedName)}${vr.village ? ' · ' + esc(vr.village) : ''}</b></div>` : ''}
+      <div class="item"><span>${tr('Deposit Type & Plan','రకం & ప్లాన్')}</span><b>${esc(String((vr && vr.type) || (localDep && (localDep.type || localDep.kind))).toUpperCase())} (${esc((vr && vr.planCode) || (localDep && (localDep.planCode || localDep.planId)))})</b></div>
+      <div class="item"><span>${tr('Verified Deposited Principal','ధృవీకరించిన డిపాజిట్ మొత్తం')}</span><b>${inr(vr && vr.ok ? vr.totalDeposited : dObj.totalDeposited)}</b></div>
+      <div class="item"><span>${tr('Accrued Interest Up To Today','నేటి వరకు వచ్చిన వడ్డీ')}</span><b style="color:var(--ok)">+${inr(vr && vr.ok ? Number(vr.accruedInterestNow || 0) : dObj.accruedInterestNow)}</b></div>
+      <div class="item"><span>${tr('Live Current Value Today','ప్రస్తుత మొత్తం విలువ')}</span><b style="color:var(--ok);font-size:17px">${inr(vr && vr.ok ? Number(vr.currentValueRs || 0) : dObj.currentValueRs)}</b></div>
+      <div class="item"><span>${tr('Interest Rate','వడ్డీ రేటు')}</span><b>${(vr && vr.ok ? vr.ratePa : dObj.ratePct)}% p.a.</b></div>
+      <div class="item"><span>${tr('Maturity Date & Projected Value','మెచ్యూరిటీ తేదీ & మొత్తం')}</span><b>${esc(vr && vr.ok ? vr.maturityDate : dObj.maturityDate)} · ${inr(vr && vr.ok ? Number(vr.expectedMaturityAmt || 0) : dObj.maturityValue)}</b></div>
+      <div class="item"><span>${tr('Live Account Status','తాజా స్థితి')}</span><b>${esc(String(curEffStatus).toUpperCase())}</b></div>
+      ${((vr && vr.closedDate) || (localDep && localDep.closedDate)) ? `<div class="item"><span>${tr('Closure Settlement','క్లోజర్ సెటిల్‌మెంట్')}</span><b>Closed ${esc((vr && vr.closedDate) || localDep.closedDate)} · Payout ${inr((vr && vr.finalPayout) || localDep.finalPayout || 0)} (${esc(String((vr && vr.payoutStatus) || localDep.payoutStatus || 'scheduled').toUpperCase())})</b></div>` : ''}
+      ${(vr && vr.verifiedReceiptsCount !== undefined) ? `<div class="item"><span>${tr('Verified UPI Receipts & KYC','ధృవీకరించిన రసీదులు & KYC')}</span><b>${Number(vr.verifiedReceiptsCount)} receipts · KYC ${vr.kycVerified ? 'Verified ✓' : 'On File'}</b></div>` : ''}
+    ` : `<span class="chip bad-t">${tr('CERTIFICATE NOT FOUND OR VERIFYING...','సర్టిఫికెట్ కనుగొనబడలేదు')}</span><p class="mute" style="margin-top:8px">${tr('Checking certificate record against Gangaya Finance live ledger...','సర్వర్‌లో సర్టిఫికెట్ వివరాలను తనిఖీ చేస్తోంది...')}</p>`}
+    <div class="row no-print" style="margin-top:14px">
+      ${typeof safeFetch === 'function' ? `<button class="ghost" onclick="if(window.__verifiedCerts)delete window.__verifiedCerts['${esc(cClean)}'];draw()">↻ ${tr('Refresh Live FD/RD Data','తాజా FD/RD వివరాలు')}</button>` : ''}
+      <button class="gold grow" onclick="goHomeClean(false)">${tr('Back to home','హోమ్‌కు తిరిగి వెళ్లు')}</button>
+    </div>
   </div></main>`;
 }
 
@@ -13358,6 +13614,9 @@ function client(){
     const agr = m.agreement || (m.consent ? {signed:true,ts:m.consent.ts} : null);
     const sigDate = m.consent ? new Date(m.consent.ts).toLocaleDateString('en-IN') : ist();
     const k = (S.kyc || {})[m.id] || null;
+    if (k && typeof queueKycMediaLoad === 'function' && ((k.hasPhoto && !k.photo) || (k.hasAadhar && !k.aadharPhoto) || (k.hasXerox && !k.xeroxPhoto) || (k.hasSign && !k.digSign))) {
+      queueKycMediaLoad(m.id);
+    }
     const isVerifiedLocked = Boolean(k && k.status === 'verified' && !k.redo);
     const isSubmittedLocked = Boolean(k && k.status === 'submitted' && !k.redo);
     const canUploadDocs = !k || Boolean(k.redo || k.signRequested || k.status === 'requested');
@@ -13632,20 +13891,32 @@ function openAgreementM(mid){
   const m=mem(mid);
   if(!m)return;
   const l=loanOf(m), v=vil(m.vid), d=due(m), p=paidOf(m);
+  const k=(S.kyc&&S.kyc[m.id])||{};
+  if (k && typeof queueKycMediaLoad === 'function' && ((k.hasPhoto && !k.photo) || (k.hasSign && !k.digSign))) queueKycMediaLoad(m.id);
+  const aad4=String(k.aadhaar||k.aadhar||'').replace(/\D+/g,'').slice(-4);
   const sigDate=m.consent?new Date(m.consent.ts).toLocaleDateString('en-IN'):ist();
   openM(`
     <div style="text-align:center;border-bottom:2px solid var(--brass);padding-bottom:10px;margin-bottom:12px">
       <small style="letter-spacing:1px;color:var(--mute)">GANGAYA FINANCE · ANDHRA PRADESH</small>
       <h2 style="margin:4px 0">${tr('Digital Microfinance Agreement','డిజిటల్ మైక్రోఫైనాన్స్ రుణ ఒప్పందం')}</h2>
-      <div class="mute">Weekly Community Microfinance Facility</div>
+      <div class="mute">Weekly Community Microfinance Facility · QR Live Verification Enabled</div>
     </div>
-    <div style="background:var(--paper);padding:10px;border-radius:4px;font-size:13px;line-height:1.6;margin-bottom:12px">
+    <div style="background:var(--paper);padding:10px;border-radius:4px;font-size:13px;line-height:1.6;margin-bottom:10px">
       <div><b>${tr('Borrower Name','రుణగ్రహీత పేరు')}:</b> ${esc(nm(m))}</div>
       <div><b>${tr('Khata Number','ఖాతా సంఖ్య')}:</b> #${esc(m.id.toUpperCase())}</div>
       <div><b>${tr('Registered Phone','మొబైల్ సంఖ్య')}:</b> ${esc(m.phone)}</div>
       <div><b>${tr('Village & Collection Day','గ్రామం & వసూలు రోజు')}:</b> ${esc(vl(v))} (${day(v.day)})</div>
       <div><b>${tr('Principal Disbursed','అసలు మొత్తం')}:</b> ${inr(l.amt)}</div>
       <div><b>${tr('Total Repayable','చెల్లించాల్సిన మొత్తం')}:</b> ${inr(l.repay)} · <b>${tr('Weekly Installment','వారపు వాయిదా')}:</b> ${inr(l.inst)}</div>
+    </div>
+    <div style="background:var(--well);border:1px solid var(--line);border-left:4px solid ${k.status==='verified'?'var(--ok)':'var(--brass)'};padding:10px;border-radius:4px;font-size:12.5px;line-height:1.6;margin-bottom:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+        <b>${tr('KYC Verification Details','KYC ధృవీకరణ వివరాలు')}</b>
+        <span class="chip ${k.status==='verified'?'ok':'warn'}" style="font-size:10px">${k.status==='verified'?'VERIFIED ✓':esc(String(k.status||'PENDING').toUpperCase())}</span>
+      </div>
+      <div><b>${tr('Aadhaar (Masked)','ఆధార్ నం.')}:</b> <code>${aad4 ? 'XXXX-XXXX-' + esc(aad4) : tr('Pending','పెండింగ్')}</code></div>
+      <div><b>${tr('Verified Address','చిరునామా')}:</b> ${esc(k.addr || v.name || 'On file')}</div>
+      ${(m.guarantor && m.guarantor.name) ? `<div><b>${tr('Guarantor / Co-Borrower','హామీదారు')}:</b> ${esc(m.guarantor.name)}${m.guarantor.phone?' ('+esc(m.guarantor.phone)+')':''}</div>` : ''}
     </div>
     <div style="max-height:220px;overflow:auto;font-size:12px;line-height:1.6;border:1px solid var(--line);padding:10px;border-radius:4px;margin-bottom:12px">
       <b>${tr('Key Terms & Conditions:','ముఖ్య నిబంధనలు & షరతులు:')}</b>
@@ -14533,6 +14804,7 @@ function renderGatewaySuccessModal(res) {
 function printGatewayReceipt() {
   const r = _lastGwSuccess;
   if (!r || (!r[_GW_VERIFIED_SYM] && !_isTestMode)) return toast(tr('No verified gateway receipt', 'ధృవీకరించబడిన గేట్‌వే రసీదు లేదు'));
+  const payRef = encodeURIComponent(r.orderId || r.submissionReceiptNo || '');
   const html = `
     <div style="border:2px solid #16a34a;border-radius:8px;padding:22px;max-width:620px;margin:0 auto;background:#FFF;color:#111">
       <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #E50914;padding-bottom:10px">
@@ -14547,6 +14819,10 @@ function printGatewayReceipt() {
         <div><b>Merchant UPI VPA:</b> ${esc(r.vpa)}</div>
         <div><b>Date (IST):</b> ${esc(r.d)}</div>
         <div><b>Admin Ledger Sync:</b> Verified & Credited to Live Ledger ✓</div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px;margin-top:16px;padding-top:12px;border-top:1px dashed #cccccc">
+        ${buildDocQrFooterHtml('vd-pay-' + payRef, 'Scan QR for Live Gateway Payment & Balance', 'తాజా చెల్లింపు & నిల్వ వివరాలకు స్కాన్ చేయండి', r.submissionReceiptNo || r.orderId)}
+        <div class="seal-box"><div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#E50914">GANGAYA FINANCE</div><div style="font-size:12px;font-weight:800;color:#16a34a;margin:4px 0">PAYMENT VERIFIED</div><div style="font-size:9px;color:#525252">Live Ledger Sync</div></div>
       </div>
     </div>`;
   printIsolatedDoc(`GangayaPay-${r.submissionReceiptNo}`, html);
@@ -14578,7 +14854,7 @@ const _uiExports = {
   acceptCookieConsent, addCustomField, addMM, addVM, adjustPayBoost, appP, appeal,
   applyBroadcastTemplate, applyFromHomeCalc, applyL, approveApplicationLocal, approvePNote,
   apv, apvM, archM, askExistingApplicants, askKhataAiStream, autoCalcPNoteWeekly, blockPhonePrompt,
-  bugR, bugReopen, bugS, buildQrSvg, bulkSendReminders, cLogin, calcAppPreview, calcDynamicLoanOfferClient, calcNewLoanPreview,
+  buildDocQrFooterHtml, buildDocVerifyUrl, bugR, bugReopen, bugS, buildQrSvg, bulkSendReminders, cLogin, calcAppPreview, calcDynamicLoanOfferClient, calcNewLoanPreview,
   calcRepayPreview, cancelReq, cGoogleLogin, checkAdminIpGate, checkCustomerPhone, checkGatewayStatus, clearBootLoginCache, closeDepositClient,
   clearKycSigPad, closeAdminNoticeAdmin, closeFieldRequestAdmin, closeM, compressProofImage, confirmBlockDevice, confirmGatewayOrderAdmin, confirmRequestSignDocs, consumeEmailPortalToken, copyRem, copyTextSafe,
   debounceInput, deleteAnnouncement, deleteCustomField, deleteSavedPNote, disb, dismissOfflineMode, dlP,
@@ -14592,7 +14868,7 @@ const _uiExports = {
   openForgotPassModal, openGatewayM, openGuarantorM, openOnSiteQrCollectM, openPNoteForMember, openPassbookM, openPhoneInstallM, openPrivacyModal,
   openQuickJumpM, openRequiredFieldsPrompt, openRestructureM, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, pkGoogleAdminLogin, previewUrgencyImgFile,
   printAgreementDoc, printDepositCertificate, printGatewayReceipt, printMonthlyTable, printNocDoc, printPassbookDoc, printPromissoryNoteById,
-  printPromissoryNoteDoc, printReceiptDoc, printTrustCertificate,
+  printPromissoryNoteDoc, printReceiptDoc, printTrustCertificate, queueKycMediaLoad, renderAgreementKycSectionHtml, verifyDocView,
   processDpdpRequest, publishAnnouncement, readPNoteFromDom, refreshLocks, refreshLoginCaptcha,
   rejL, rejLM, rejP, rejPM, rejectApplicationLocal, rejectGatewayOrderAdmin, rejectPNoteConfirm, rejectPNotePrompt, removeSelectedAdminIps, reqL,
   requestGatewayAdminConfirm, requestPhoneIpApproval, requestSignDocsM, resendAdmin2faCode, resendCustomerLoginOtp, resetFaFilters, resetMemFilters,
@@ -14631,7 +14907,7 @@ if (_isTestMode) {
     get tab() { return tab; },
     set tab(v) { tab = v; },
     staff, client, passkey, login, openApplicationForm, mergeUnique, dedupeApplicationsClient, updateRobotsMeta, writeBootLoginCache, mem, draw,
-    isInstalledNativeApp, setU, getCustomerToken, setCustomerToken,
+    isInstalledNativeApp, setU, getCustomerToken, setCustomerToken, buildDocQrFooterHtml, buildDocVerifyUrl, renderAgreementKycSectionHtml, verifyDocView, verifyView, verifyDepositCertView,
     renderGatewaySuccessModal, expireGatewayCheckout, maybeOpenMandatoryPrompts, openPendingFieldRequestModal, openPendingAdminNoticeModal, renderLinkExpiryView
   });
 }

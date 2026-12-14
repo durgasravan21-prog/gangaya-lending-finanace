@@ -287,7 +287,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v58',
+      appVer: 'v59',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -331,7 +331,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v58', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v59', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -372,7 +372,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v58',
+      appVer: 'v59',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -513,7 +513,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v58',
+    appVer: 'v59',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -1021,49 +1021,274 @@ module.exports = async (req, res) => {
 
     if (q.verifyCert) {
       const cid = String(q.verifyCert || '').trim();
-      const dep = (db.deposits || []).find((d) => d && (d.certNo === cid || d.id === cid));
+      const dep = (db.deposits || []).find((d) => d && (d.certNo === cid || d.id === cid || String(d.certNo || '').toUpperCase() === cid.toUpperCase()));
       if (!dep) return res.status(404).json({ ok: false, error: 'Deposit certificate not found' });
       const dm = (db.members || []).find((x) => x && x.id === dep.mid);
+      const dv = dm && Array.isArray(db.villages) ? db.villages.find((vx) => vx && vx.id === dm.vid) : null;
+      const dKyc = dm && db.kyc ? db.kyc[dm.id] : null;
+      const depProofs = (Array.isArray(db.depositProofs) ? db.depositProofs : []).filter((p) => p && (p.depositId === dep.id || p.certNo === dep.certNo));
+      const verifiedProofs = depProofs.filter((p) => p.status === 'verified');
       const met = computeDepositMetrics(dep, istDate());
       const effectiveStatus = (met && met.effectiveStatus) || dep.status || 'pending_proof';
       const isVerifiedCert = ['active', 'matured', 'closed_matured', 'closed_early'].includes(effectiveStatus);
+      res.setHeader('Cache-Control', 'no-store');
       trace.finish({ status: 200 });
       return res.status(200).json({
         ok: true,
+        docType: 'deposit',
         verified: isVerifiedCert,
         certIssued: isVerifiedCert && dep.certIssued !== false,
         certNo: dep.certNo,
         type: dep.type,
         planCode: dep.planCode,
         maskedName: maskPublicName(dm && dm.name),
+        village: dv ? dv.name : '',
         principal: Number(dep.principal || 0),
         installmentAmt: Number(dep.installmentAmt || 0),
         totalDeposited: Number(dep.totalDeposited || 0),
         ratePa: Number(dep.ratePa || 0),
+        bankCompareRatePa: Number(dep.bankCompareRatePa || 0),
         startDate: dep.startDate || '',
         maturityDate: dep.maturityDate || '',
         expectedMaturityAmt: Number(dep.expectedMaturityAmt || 0),
         accruedInterestNow: met ? met.accruedInterestNow : 0,
         currentValueRs: met ? met.currentValueRs : Number(dep.totalDeposited || 0),
-        status: effectiveStatus
+        status: effectiveStatus,
+        closedDate: dep.closedDate || '',
+        penaltyCharged: Number(dep.penaltyCharged || 0),
+        finalPayout: Number(dep.finalPayout || 0),
+        payoutStatus: dep.payoutStatus || '',
+        verifiedReceiptsCount: verifiedProofs.length,
+        lastReceiptDate: verifiedProofs.length ? (verifiedProofs[verifiedProofs.length - 1].d || '') : '',
+        kycVerified: Boolean(dKyc && dKyc.status === 'verified'),
+        syncedAt: Date.now()
       });
     }
 
     if (q.verifyReceipt) {
       const rid = String(q.verifyReceipt || '').trim();
-      const rcpt = (db.rcpts || []).find((r) => r && r.id === rid);
+      const rcpt = (db.rcpts || []).find((r) => r && (r.id === rid || String(r.id || '').toUpperCase() === rid.toUpperCase()));
       if (!rcpt) return res.status(404).json({ ok: false, error: 'Receipt not found' });
       const m = (db.members || []).find((x) => x && x.id === rcpt.mid);
+      const v = m && Array.isArray(db.villages) ? db.villages.find((vx) => vx && vx.id === m.vid) : null;
+      const liveBal = m ? computeBorrowerBalancesPaise(db, m.id) : null;
+      res.setHeader('Cache-Control', 'no-store');
       trace.finish({ status: 200 });
       return res.status(200).json({
         ok: true,
+        docType: 'receipt',
         id: rcpt.id,
         maskedName: maskPublicName(m && m.name),
+        village: v ? v.name : '',
         amt: Number(rcpt.amt || 0),
         mode: rcpt.mode || 'cash',
+        utr: rcpt.utr ? String(rcpt.utr) : '',
+        by: rcpt.by || 'Field Collector',
         d: rcpt.d || '',
-        verified: true
+        ts: Number(rcpt.ts || 0),
+        balAtReceipt: Number(rcpt.bal || 0),
+        liveCurrentDue: liveBal ? Number(liveBal.dueRs || 0) : 0,
+        loanStatus: liveBal ? (liveBal.dueRs <= 0 ? 'CLEARED ✓' : 'ACTIVE') : 'RECORDED',
+        verified: true,
+        syncedAt: Date.now()
       });
+    }
+
+    if (q.verifyDoc) {
+      const rawSpec = String(q.verifyDoc || '').trim();
+      const sepIdx = rawSpec.indexOf(':');
+      const docType = sepIdx >= 0 ? rawSpec.slice(0, sepIdx).trim().toLowerCase() : 'passbook';
+      const refRaw = (sepIdx >= 0 ? rawSpec.slice(sepIdx + 1) : rawSpec).trim();
+      if (!refRaw) return res.status(400).json({ ok: false, error: 'Document reference required' });
+      res.setHeader('Cache-Control', 'no-store');
+
+      const findMemberByRef = (idOrNoc) => {
+        const cleaned = String(idOrNoc || '').trim();
+        let targetMid = cleaned;
+        const nocM = /^NOC-([A-Za-z0-9_-]+)-\d{8}$/i.exec(cleaned);
+        if (nocM) targetMid = nocM[1];
+        else if (/^MID-/i.test(cleaned)) targetMid = cleaned.slice(4);
+        const low = targetMid.toLowerCase();
+        return (db.members || []).find((x) => x && !x.arch && String(x.id || '').toLowerCase() === low) || null;
+      };
+
+      const buildKycSummaryPublic = (m) => {
+        const k = (db.kyc && db.kyc[m.id]) || {};
+        const kHist = (db.kycHistory && Array.isArray(db.kycHistory[m.id])) ? db.kycHistory[m.id] : [];
+        const aad = String(k.aadhaar || k.aadhar || '').replace(/\D+/g, '').slice(-4);
+        const guarantor = (m.guarantor && typeof m.guarantor === 'object' && m.guarantor.name) ? m.guarantor : null;
+        return {
+          kycStatus: k.status === 'verified' ? 'VERIFIED & LOCKED ✓' : (k.status ? String(k.status).toUpperCase() : 'PENDING'),
+          kycVerified: k.status === 'verified',
+          kycVersion: Number(k.version || kHist.length || 0),
+          aadhaarLast4: aad ? ('XXXX-XXXX-' + aad) : '',
+          hasAddr: Boolean(k.addr),
+          hasPhoto: Boolean(k.photo || k.hasPhoto),
+          hasAadhar: Boolean(k.aadharPhoto || k.hasAadhar),
+          hasXerox: Boolean(k.xeroxPhoto || k.hasXerox),
+          hasSign: Boolean(k.digSign || k.hasSign),
+          kycDate: k.verifiedAt ? istDate(new Date(k.verifiedAt)) : (k.submittedAt ? istDate(new Date(k.submittedAt)) : ''),
+          guarantorLinked: Boolean(guarantor),
+          guarantorNameMasked: guarantor ? maskPublicName(guarantor.name) : ''
+        };
+      };
+
+      const maskPhoneSafe = (ph) => {
+        const s = String(ph || '').replace(/\D+/g, '');
+        return s.length === 10 ? `${s.slice(0, 2)}******${s.slice(-2)}` : '';
+      };
+
+      if (docType === 'passbook' || docType === 'agr' || docType === 'noc' || docType === 'trust') {
+        const m = findMemberByRef(refRaw);
+        if (!m) return res.status(404).json({ ok: false, error: 'Document holder not found in Gangaya Finance ledger' });
+        const v = Array.isArray(db.villages) ? db.villages.find((vx) => vx && vx.id === m.vid) : null;
+        const bal = computeBorrowerBalancesPaise(db, m.id);
+        const txList = (db.txns || []).filter((t) => t && t.mid === m.id).sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+        const loanCount = txList.filter((t) => t.type === 'loan').length;
+        const payList = txList.filter((t) => t.type === 'pay');
+        let runBal = 0;
+        const recentTxns = txList.map((t) => {
+          if (t.type === 'loan') runBal += Number(t.repay || t.amt || 0);
+          else runBal = Math.max(0, runBal - Number(t.amt || 0));
+          return {
+            d: t.d || '',
+            type: t.type === 'loan' ? 'loan' : 'pay',
+            mode: t.type === 'loan' ? (t.by || 'Disbursement') : (t.mode === 'upi' ? 'UPI' : 'Cash'),
+            amt: Number(t.amt || 0),
+            runningBal: runBal
+          };
+        }).slice(-8).reverse();
+        const kycSummary = buildKycSummaryPublic(m);
+        const rrList = (db.restructureReqs || []).filter((r) => r && r.mid === m.id);
+        const latestRr = rrList.length ? rrList[0] : null;
+        const score = Math.min(900, 580 + Math.min(200, payList.length * 10) + (kycSummary.kycVerified ? 60 : 0) + (bal.dueRs <= 0 && loanCount > 0 ? 60 : 0));
+        const tier = score >= 820 ? 'Platinum' : score >= 740 ? 'Gold' : score >= 650 ? 'Silver' : 'Starter';
+        const limit = tier === 'Platinum' ? 50000 : tier === 'Gold' ? 30000 : tier === 'Silver' ? 18000 : 10000;
+
+        trace.finish({ status: 200 });
+        return res.status(200).json(Object.assign({
+          ok: true,
+          docType,
+          refId: refRaw.toUpperCase(),
+          khataId: m.id.toUpperCase(),
+          maskedName: maskPublicName(m.name),
+          maskedPhone: maskPhoneSafe(m.phone),
+          village: v ? v.name : '',
+          collectionDay: v ? (v.day || '') : '',
+          principal: bal.activePrincipalRs,
+          repayable: bal.activeRepayableRs,
+          allPrincipal: bal.allPrincipalRs,
+          allRepayable: bal.allRepayableRs,
+          totalPaid: bal.totalPaidRs,
+          currentDue: bal.dueRs,
+          weeklyInst: bal.activeInstRs,
+          remWeeks: bal.remWeeks,
+          dueEndDate: bal.dueEndDate || '',
+          holidayUntilDate: bal.holidayUntilDate || '',
+          restructured: Boolean(bal.restructuredAt || (latestRr && latestRr.status === 'approved')),
+          loanStatus: bal.dueRs <= 0 ? (loanCount > 0 ? 'CLEARED / NO DUES ✓' : 'NO ACTIVE LOAN') : 'ACTIVE',
+          isZeroDue: bal.dueRs <= 0,
+          txnsCount: txList.length,
+          paysCount: payList.length,
+          loansCount: loanCount,
+          trustScore: score,
+          trustTier: tier,
+          trustLimit: limit,
+          recentTxns: docType === 'passbook' ? recentTxns : recentTxns.slice(0, 3),
+          syncedAt: Date.now()
+        }, kycSummary));
+      }
+
+      if (docType === 'pay') {
+        const cleanRef = refRaw.trim();
+        const rcpt = (db.rcpts || []).find((r) => r && (String(r.id || '').toUpperCase() === cleanRef.toUpperCase() || String(r.orderId || '').toUpperCase() === cleanRef.toUpperCase()));
+        const ord = (db.pgwOrders || []).find((o) => o && (String(o.orderId || '').toUpperCase() === cleanRef.toUpperCase() || String(o.submissionReceiptNo || '').toUpperCase() === cleanRef.toUpperCase()));
+        if (!rcpt && !ord) return res.status(404).json({ ok: false, error: 'Gateway payment receipt not found' });
+        const mid = (rcpt && rcpt.mid) || (ord && ord.mid);
+        const m = mid ? (db.members || []).find((x) => x && x.id === mid) : null;
+        const v = m && Array.isArray(db.villages) ? db.villages.find((vx) => vx && vx.id === m.vid) : null;
+        const liveBal = m ? computeBorrowerBalancesPaise(db, m.id) : null;
+        trace.finish({ status: 200 });
+        return res.status(200).json({
+          ok: true,
+          docType: 'pay',
+          refId: (ord && (ord.submissionReceiptNo || ord.orderId)) || (rcpt && rcpt.id) || cleanRef,
+          orderId: (ord && ord.orderId) || (rcpt && rcpt.orderId) || '',
+          receiptId: (rcpt && rcpt.id) || (ord && ord.receiptId) || '',
+          maskedName: maskPublicName(m && m.name),
+          village: v ? v.name : '',
+          amt: Number((rcpt && rcpt.amt) || (ord && ord.amt) || 0),
+          mode: 'UPI',
+          gatewayApp: (ord && ord.gatewayApp) || 'GangayaPay UPI',
+          utr: (rcpt && rcpt.utr) || (ord && ord.utr) || '',
+          d: (rcpt && rcpt.d) || (ord && ord.d) || '',
+          status: rcpt ? 'CREDITED TO LIVE LEDGER ✓' : String((ord && ord.status) || 'PENDING').toUpperCase(),
+          liveCurrentDue: liveBal ? Number(liveBal.dueRs || 0) : 0,
+          syncedAt: Date.now()
+        });
+      }
+
+      if (docType === 'pnote') {
+        const cleanRef = refRaw.trim();
+        const pn = (db.pnotes || []).find((x) => x && (x.id === cleanRef || String(x.noteNo || '').toUpperCase() === cleanRef.toUpperCase()));
+        const m = pn && pn.mid ? (db.members || []).find((x) => x && x.id === pn.mid) : (/^MID-/i.test(cleanRef) ? findMemberByRef(cleanRef) : null);
+        if (!pn && !m) return res.status(404).json({ ok: false, error: 'Promissory note / agreement record not found in cloud registry' });
+        const bal = m ? computeBorrowerBalancesPaise(db, m.id) : null;
+        const kycSummary = m ? buildKycSummaryPublic(m) : {};
+        trace.finish({ status: 200 });
+        return res.status(200).json(Object.assign({
+          ok: true,
+          docType: 'pnote',
+          subType: (pn && pn.docType) || 'pnote',
+          refId: (pn && (pn.noteNo || pn.id)) || cleanRef,
+          noteStatus: pn ? String(pn.status || 'approved').toUpperCase() : 'DRAFT / MEMBER LINKED',
+          date: (pn && pn.date) || istDate(),
+          place: (pn && pn.place) || '',
+          amt: Number((pn && pn.amt) || (bal && bal.activePrincipalRs) || 0),
+          repay: Number((pn && pn.repay) || (bal && bal.activeRepayableRs) || 0),
+          inst: Number((pn && pn.inst) || (bal && bal.activeInstRs) || 0),
+          weeks: Number((pn && pn.weeks) || 0),
+          termType: (pn && pn.termType) || 'weekly',
+          maskedName: m ? maskPublicName(m.name) : maskPublicName(pn && pn.bName),
+          liveCurrentDue: bal ? Number(bal.dueRs || 0) : null,
+          liveTotalPaid: bal ? Number(bal.totalPaidRs || 0) : null,
+          liveLoanStatus: bal ? (bal.dueRs <= 0 ? 'CLEARED ✓' : 'ACTIVE') : '',
+          syncedAt: Date.now()
+        }, kycSummary));
+      }
+
+      if (docType === 'report') {
+        const monthPrefix = /^\d{4}-\d{2}/.test(refRaw) ? refRaw.slice(0, 7) : istDate().slice(0, 7);
+        const activeMems = (db.members || []).filter((x) => x && !x.arch);
+        let monthPayRs = 0;
+        let monthLoanRs = 0;
+        let portfolioDueRs = 0;
+        for (const x of activeMems) {
+          const b = computeBorrowerBalancesPaise(db, x.id);
+          portfolioDueRs += Number(b.dueRs || 0);
+        }
+        for (const t of (db.txns || [])) {
+          if (!t || !String(t.d || '').startsWith(monthPrefix)) continue;
+          if (t.type === 'pay') monthPayRs += Number(t.amt || 0);
+          else if (t.type === 'loan') monthLoanRs += Number(t.amt || 0);
+        }
+        const activeFdTotal = (db.deposits || []).filter((d) => d && ['active', 'matured'].includes(d.status)).reduce((s, d) => s + Number(d.totalDeposited || 0), 0);
+        trace.finish({ status: 200 });
+        return res.status(200).json({
+          ok: true,
+          docType: 'report',
+          monthKey: monthPrefix,
+          villagesCount: Array.isArray(db.villages) ? db.villages.length : 0,
+          activeBorrowers: activeMems.length,
+          monthCollectionsTotal: monthPayRs,
+          monthDisbursedTotal: monthLoanRs,
+          activePortfolioDue: portfolioDueRs,
+          activeFdTotal,
+          syncedAt: Date.now()
+        });
+      }
+
+      return res.status(400).json({ ok: false, error: 'Unsupported document type' });
     }
 
     if (q.media === 'proof' && q.id) {
