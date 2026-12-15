@@ -139,7 +139,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v62';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v63';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -3282,7 +3282,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v62')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v63')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -7953,14 +7953,130 @@ function exportNoticeResponsesCSV(noticeId) {
   toast(tr('Notice responses CSV exported ✓', 'ఫారమ్ స్పందనల CSV డౌన్‌లోడ్ అయింది ✓'));
 }
 
+function toggleHubCreateFormCard(openFlag) {
+  if (typeof window !== 'undefined') {
+    window.ntShowHubCreate = (openFlag === undefined) ? !Boolean(window.ntShowHubCreate) : Boolean(openFlag);
+    if (window.ntShowHubCreate) {
+      const rows = getDraftFormFields('hub');
+      if (rows.length === 0) rows.push({ id: 'ff_' + uid(), label: '', type: 'choices', optionsText: '', required: true });
+    }
+  }
+  draw();
+}
+
+async function submitHubMandatoryFormAdmin() {
+  if (!isStaff() || U.role !== 'a') return;
+  const title = ($('#hub_fb_title')?.value || '').trim().slice(0, 140);
+  const message = ($('#hub_fb_msg')?.value || '').trim().slice(0, 1000);
+  const tone = ($('#hub_fb_tone')?.value || 'urgent').trim();
+  const targetMode = ($('#hub_fb_tmode')?.value || 'all').trim();
+  const targetVid = targetMode === 'village' ? ($('#hub_fb_vid')?.value || '').trim() : '';
+  const targetMid = targetMode === 'member' ? ($('#hub_fb_mid')?.value || '').trim() : '';
+  const sendEmail = Boolean($('#hub_fb_email')?.checked);
+  const errEl = $('#hub_fb_err');
+  if (errEl) errEl.textContent = '';
+  if (!title || !message) {
+    if (errEl) errEl.textContent = tr('Enter both Form Title and Instructions / Message', 'ఫారమ్ శీర్షిక మరియు సందేశం నమోదు చేయండి');
+    return;
+  }
+  const parsedForm = readDraftFeedbackFields('hub');
+  if (!parsedForm.ok) {
+    if (errEl) errEl.textContent = parsedForm.error;
+    return;
+  }
+  const btn = $('#hub_fb_btn');
+  const prevTxt = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = tr('Creating Form & Notifying...', 'ఫారమ్ పంపబడుతోంది...'); }
+  try {
+    const res = await safeFetch('/api/db', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(Object.assign({
+        action: 'send_admin_notice',
+        title,
+        message,
+        tone,
+        targetMode,
+        targetVid,
+        targetMid,
+        requireFeedback: true,
+        feedbackFormFields: parsedForm.fields,
+        sendEmail
+      }, getApiAuthPayload()))
+    });
+    const out = await safeJson(res);
+    if (!res || !res.ok || !out || !out.ok) {
+      if (errEl) errEl.textContent = (out && out.error) || tr('Could not create form', 'ఫారమ్ పంపడం విఫలమైంది');
+      return;
+    }
+    if (Array.isArray(out.adminNotices)) S.adminNotices = out.adminNotices;
+    if (typeof window !== 'undefined') {
+      if (window.gfFormDrafts) window.gfFormDrafts.hub = [];
+      if (out.adminNotice && out.adminNotice.id) window.ntActiveFormId = out.adminNotice.id;
+      window.ntShowHubCreate = false;
+    }
+    if ($('#hub_fb_title')) $('#hub_fb_title').value = '';
+    if ($('#hub_fb_msg')) $('#hub_fb_msg').value = '';
+    const emailNote = sendEmail ? tr(` · Emailed ${out.emailsSent || 0}/${out.emailsAttempted || 0}`, ` · ఈమెయిల్: ${out.emailsSent || 0}/${out.emailsAttempted || 0}`) : '';
+    toast(tr(`Mandatory form sent to ${out.matchedCount || 0} borrower(s)${emailNote} ✓`, `${out.matchedCount || 0} మందికి తప్పనిసరి ఫారమ్ పంపబడింది${emailNote} ✓`));
+    draw();
+  } catch (e) {
+    if (errEl) errEl.textContent = tr('Network error creating form', 'నెట్‌వర్క్ లోపం');
+  } finally {
+    if (btn) { btn.disabled = false; if (prevTxt) btn.textContent = prevTxt; }
+  }
+}
+
 function renderAdminNoticeFormsHub() {
   const allNotices = (Array.isArray(S.adminNotices) ? S.adminNotices : []).filter(Boolean);
+  const showCreate = typeof window !== 'undefined' && (window.ntShowHubCreate !== undefined ? Boolean(window.ntShowHubCreate) : !allNotices.length);
+  const createBuilderRows = getDraftFormFields('hub');
+  if (showCreate && createBuilderRows.length === 0) {
+    createBuilderRows.push({ id: 'ff_' + uid(), label: '', type: 'choices', optionsText: '', required: true });
+  }
+  const createFormCard = `
+    <div class="card" style="border-top:4px solid var(--ok)">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div>
+          <h3 style="margin:0">+ ${tr('Create Mandatory Feedback Form (Custom Questions + Email Notify)', 'కొత్త తప్పనిసరి ఫీడ్‌బ్యాక్ ఫారమ్ తయారుచేయండి (ఈమెయిల్‌తో సహా)')}</h3>
+          <div class="mute" style="font-size:12.5px">${tr('Design all questions yourself below. Borrowers must open, click & submit it to continue using the app (and optionally receive an Email alert).', 'మీ స్వంత ప్రశ్నలతో ఫారమ్ రూపొందించండి. సభ్యులు దీనిని తప్పనిసరిగా పూర్తి చేసి సమర్పిస్తేనే యాప్ కొనసాగించగలరు.')}</div>
+        </div>
+        ${allNotices.length ? `<button type="button" class="${showCreate ? 'ghost' : 'gold'}" onclick="toggleHubCreateFormCard()">${showCreate ? tr('Hide Form Creator', 'మూసివేయి') : '+ ' + tr('Create New Form', '+ కొత్త ఫారమ్ తయారుచేయి')}</button>` : ''}
+      </div>
+      ${showCreate ? `
+        <div style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));gap:10px">
+            <div><label for="hub_fb_title"><b>${tr('Form / Notice Title *', 'ఫారమ్ శీర్షిక *')}</b></label><input id="hub_fb_title" placeholder="${tr('e.g. Monthly Service Check / Feedback', 'ఉదా: నెలవారీ సేవ & ఫీడ్‌బ్యాక్')}"></div>
+            <div><label for="hub_fb_tone">${tr('Highlight', 'రంగు')}</label><select id="hub_fb_tone"><option value="urgent">${tr('Red (Mandatory)', 'ఎరుపు (తప్పనిసరి)')}</option><option value="warn">${tr('Amber (Reminder)', 'ఆంబర్')}</option><option value="ok">${tr('Green (Survey)', 'ఆకుపచ్చ')}</option></select></div>
+            <div><label for="hub_fb_tmode">${tr('Target Borrowers', 'ఎవరికి పంపాలి')}</label><select id="hub_fb_tmode" onchange="if($('#hub_fb_vwrap'))$('#hub_fb_vwrap').style.display=this.value==='village'?'block':'none';if($('#hub_fb_mwrap'))$('#hub_fb_mwrap').style.display=this.value==='member'?'block':'none'">
+              <option value="all">${tr('All Active Borrowers', 'అందరు సభ్యులు')}</option>
+              <option value="village">${tr('Specific Village', 'ప్రత్యేక గ్రామం')}</option>
+              <option value="member">${tr('Specific Borrower', 'ప్రత్యేక సభ్యుడు')}</option>
+            </select></div>
+            <div id="hub_fb_vwrap" style="display:none"><label for="hub_fb_vid">${tr('Select Village', 'గ్రామం')}</label><select id="hub_fb_vid">${S.villages.map(v => `<option value="${esc(v.id)}">${esc(vl(v))}</option>`).join('')}</select></div>
+            <div id="hub_fb_mwrap" style="display:none"><label for="hub_fb_mid">${tr('Select Borrower', 'సభ్యుడు')}</label><select id="hub_fb_mid">${active().map(m => `<option value="${esc(m.id)}">${esc(nm(m))} (${esc(m.phone)})</option>`).join('')}</select></div>
+          </div>
+          <label for="hub_fb_msg" style="margin-top:8px"><b>${tr('Notice Message / Form Instructions *', 'సందేశం / సూచనలు *')}</b></label>
+          <textarea id="hub_fb_msg" rows="2" placeholder="${tr('Explain why borrowers must submit this form before continuing...', 'సభ్యులు ఈ ఫారమ్ ఎందుకు పూర్తి చేయాలో వ్రాయండి...')}"></textarea>
+          <div id="hub_fb_wrap" style="margin-top:10px;padding:12px;border-radius:6px;background:var(--well);border:1.5px solid var(--brass)">
+            ${renderFeedbackFormBuilderHtml('hub')}
+          </div>
+          <label class="chk" style="margin-top:10px;padding:8px 10px;border-radius:6px;background:var(--well);border:1px solid var(--line)">
+            <input type="checkbox" id="hub_fb_email" checked>
+            <span><b>${tr('Also Notify Targeted Borrower(s) via Email to Submit Mandatory Feedback Link ✓', 'ఈమెయిల్ ద్వారా కూడా తప్పనిసరి ఫీడ్‌బ్యాక్ సమర్పించమని లింక్ పంపండి ✓')}</b></span>
+          </label>
+          <div class="err" id="hub_fb_err" style="margin-top:6px"></div>
+          <button type="button" id="hub_fb_btn" class="gold" style="width:100%;margin-top:8px" onclick="submitHubMandatoryFormAdmin()">${tr('Create Mandatory Form & Send Alerts ✓', 'తప్పనిసరి ఫారమ్ పంపండి ✓')}</button>
+        </div>
+      ` : ''}
+    </div>
+  `;
   if (!allNotices.length) {
-    return emptyStateHtml({
+    return createFormCard + emptyStateHtml({
       tag: tr('NO FORMS OR NOTICES YET', 'ఇంకా ఫారమ్‌లు లేవు'),
       title: tr('No Custom Notice Forms Created Yet', 'ఇంకా ఎటువంటి కస్టమ్ నోటీసు ఫారమ్‌లు రూపొందించలేదు'),
-      desc: tr('Create a Notice with your own Custom Mandatory Form in "Publish in App" or "Send Emails & Alerts", then see every borrower response for that notice here in one place.', '"యాప్‌లో ప్రచురించండి" లేదా "ఈమెయిల్స్ పంపండి" ద్వారా మీ స్వంత ప్రశ్నలతో తప్పనిసరి ఫారమ్ పంపితే, అన్ని స్పందనలు ఇక్కడ ఒకే చోట కనిపిస్తాయి.'),
-      actionsHtml: `<button type="button" class="gold" onclick="window.ntSubTab='publish';draw()">+ ${tr('Create Notice / Form', '+ కొత్త ఫారమ్ తయారుచేయి')}</button>`
+      desc: tr('Use the "+ Create Mandatory Feedback Form" box above to build your own form and email borrowers.', 'పైన ఉన్న ఫారమ్ బిల్డర్‌తో మీ స్వంత ఫారమ్‌ను తయారుచేసి పంపండి.')
     });
   }
   const activeId = (typeof window !== 'undefined' && window.ntActiveFormId && allNotices.some(x => x.id === window.ntActiveFormId))
@@ -7990,7 +8106,7 @@ function renderAdminNoticeFormsHub() {
     return hay.includes(rSearch);
   });
 
-  return `
+  return createFormCard + `
     <div class="card" style="border-top:4px solid var(--brass)">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
         <div>
@@ -15599,9 +15715,9 @@ const _uiExports = {
   sendRem, sendTestAdminEmail, setA, setAppStatusAdmin, setCollectorPasskey, setHomePlanCat, setListPage, setMemVillage,
   setPNoteActionPreset, setPayStep, setRemFilter, setRemVillage, setSearchQ, settleDepositPayoutAdmin, shareDueSummary,
   shareR, showR, showDepositClosedPayoutModal, submitAdmin2faCode, submitAdminNoticeAck, submitApplicationForm, submitClientDeposit, submitClientRestructure, submitCreateFieldRequestAdmin, submitCustomerLoginOtp, submitDepositProofClient,
-  submitDirectAdminNoticeAdmin, submitDpdpRequest, submitFirebaseEmailAuth, submitForgotPass, submitPendingFieldRequest, submitReplacementLinkRequest, submitResetTokenPassword, submitUrgencyLoan, switchCollectorView,
+  submitDirectAdminNoticeAdmin, submitDpdpRequest, submitFirebaseEmailAuth, submitForgotPass, submitHubMandatoryFormAdmin, submitPendingFieldRequest, submitReplacementLinkRequest, submitResetTokenPassword, submitUrgencyLoan, switchCollectorView,
   switchGatewayQrMode, switchPNoteTermMode, syncOfflinePaymentQueue, thm, toast, toggleA11y, toggleAdmin2faSetting, toggleAdminDemoPortal, toggleAnnouncement,
-  toggleBroadcastField, toggleBroadcastMember, toggleCustomField, toggleCustomerDeviceLock, toggleCustomerOtpSetting, toggleFeedbackFormBuilder,
+  toggleBroadcastField, toggleBroadcastMember, toggleCustomField, toggleCustomerDeviceLock, toggleCustomerOtpSetting, toggleFeedbackFormBuilder, toggleHubCreateFormCard,
   toggleEpView, toggleFaq, toggleFcPayoutMode, togglePNoteSelectAndRedraw, toggleShowAllList, triggerPwaInstall, unblockDevice, unblockPhone,
   unlockAllDevices, unlockDevice, updateCalcValues, updateClientCalcM, updateClientLoanPreview, updateDraftFeedbackField, updateDynamicFormFieldVal, updatePNoteLive,
   updatePayPreview, updatePendingAdminNoticeBtnState, updateQrPreview, updateUrgencyPreview, verifyBackupRestoreNow, verifyDepositProofAdmin, viewCustomerDetailsM, viewDepositClosureDetails, viewDepositProof, viewP, viewUrgencyProof, waitM, withBtnBusy

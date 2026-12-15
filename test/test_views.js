@@ -1038,8 +1038,10 @@ vm.runInContext(`
     }
   }];
   window.ntSubTab = 'forms';
+  window.ntShowHubCreate = true;
   window.ntActiveFormId = 'antc_v62_form';
   __v62FormsHub = staff();
+  window.ntShowHubCreate = false;
   U = { role: 'c', phone: fbM.phone };
   S.pendingAdminNotices = [{
     id: 'antc_v61_fb',
@@ -1060,7 +1062,7 @@ vm.runInContext(`
 `, context);
 assert.ok(context.__v61NtPub.includes('pub_req_feedback') && context.__v61NtPub.includes('an_adm_feedback') && context.__v61NtPub.includes('addDraftFeedbackField'), 'Publish tab must expose Admin-created Custom Mandatory Form Builder');
 assert.ok(context.__v61NtEmail.includes('nt_req_feedback') && context.__v61NtEmail.includes('nt_fb_wrap') && context.__v61NtEmail.includes('addDraftFeedbackField'), 'Email tab must expose Custom Mandatory Form Builder');
-assert.ok(context.__v62FormsHub.includes('Weekly Visit Verification') && context.__v62FormsHub.includes('Did collector visit today?') && context.__v62FormsHub.includes('Collected smoothly'), 'Forms & Responses hub must display per-notice Admin questions & borrower answers in one place');
+assert.ok(context.__v62FormsHub.includes('Weekly Visit Verification') && context.__v62FormsHub.includes('Did collector visit today?') && context.__v62FormsHub.includes('Collected smoothly') && context.__v62FormsHub.includes('hub_fb_email') && context.__v62FormsHub.includes('submitHubMandatoryFormAdmin'), 'Forms & Responses hub must display inline Mandatory Form Creator with Email option plus per-notice answers in one place');
 assert.ok(context.__v61ClientLocked.includes('MANDATORY FEEDBACK FORM PENDING') && context.__v61ClientLocked.includes('Open Mandatory Feedback Form to Continue'), 'Customer Portal must lock access while mandatory custom form is pending');
 
 console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');

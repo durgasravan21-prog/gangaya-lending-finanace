@@ -298,7 +298,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v62',
+      appVer: 'v63',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -342,7 +342,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v62', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v63', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -383,7 +383,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v62',
+      appVer: 'v63',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -524,7 +524,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v62',
+    appVer: 'v63',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -2087,23 +2087,47 @@ module.exports = async (req, res) => {
           if (process.env.VERCEL && !saveRes.cloud) {
             return res.status(503).json({ ok: false, error: 'Cloud database sync failed' });
           }
+          let emailsAttempted = 0;
+          let emailsSent = 0;
+          let emailsFailed = 0;
           if (body.sendEmail) {
             const emailTargets = matchedMembers.filter((m) => m && m.email && isValidEmail(m.email));
+            emailsAttempted = emailTargets.length;
             if (emailTargets.length) {
-              runInBackground(() => Promise.allSettled(emailTargets.map((m) => sendCustomerEmail(m.email, {
+              const qSummary = feedbackFormFields.length
+                ? feedbackFormFields.map((f, idx) => `${idx + 1}. ${f.label}`).join(' | ')
+                : '';
+              const mailResults = await Promise.allSettled(emailTargets.map((m) => sendCustomerEmail(m.email, {
                 member: m,
                 targetTab: 'helpdesk',
                 openPay: false,
-                badge: requireFeedback ? 'MANDATORY FEEDBACK · ACTION REQUIRED' : 'OFFICIAL NOTICE · ACK REQUIRED',
+                badge: requireFeedback ? 'MANDATORY FORM · ACTION REQUIRED' : 'OFFICIAL NOTICE · ACK REQUIRED',
                 title,
                 subtitle: 'Gangaya Finance · Direct Notice from Admin',
-                subject: `[Gangaya Finance] ${requireFeedback ? 'Mandatory Feedback: ' : 'Notice: '}${title}`,
-                pairs: [['Borrower', m.name], ['Notice', message]],
-                ctaLabel: requireFeedback ? 'Open Portal & Submit Mandatory Feedback →' : 'Open Portal & Acknowledge Notice →'
-              }, db).catch(() => {}))), 'admin_notice_emails');
+                subject: `[Gangaya Finance] ${requireFeedback ? 'Mandatory Feedback Required: ' : 'Notice: '}${title}`,
+                pairs: [
+                  ['Borrower', m.name],
+                  ['Notice', message],
+                  ...(qSummary ? [['Form Questions (' + feedbackFormFields.length + ')', qSummary]] : [])
+                ],
+                ctaLabel: requireFeedback ? 'Open Portal & Submit Mandatory Form →' : 'Open Portal & Acknowledge Notice →'
+              }, db).catch((e) => ({ ok: false, error: (e && e.message) || 'Mail error' }))));
+              for (const r of mailResults) {
+                if (r.status === 'fulfilled' && r.value && r.value.ok) emailsSent++;
+                else emailsFailed++;
+              }
+              await saveDb(db).catch(() => {});
             }
           }
-          return res.status(200).json({ ok: true, adminNotice: nRec, adminNotices: db.adminNotices, matchedCount: matchedMembers.length });
+          return res.status(200).json({
+            ok: true,
+            adminNotice: nRec,
+            adminNotices: db.adminNotices,
+            matchedCount: matchedMembers.length,
+            emailsAttempted,
+            emailsSent,
+            emailsFailed
+          });
         }
 
         if (body.action === 'close_admin_notice') {
