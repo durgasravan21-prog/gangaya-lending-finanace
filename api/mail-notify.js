@@ -1,7 +1,7 @@
 // Real-Time Event & Broadcast Email Dispatcher to Admin & Borrowers
 const crypto = require('crypto');
 const { loadDb, saveDb, clientIpOf } = require('../lib/store');
-const { BASE_URL, inr, isValidEmail, verifyStoredPassword, parseJsonBody, setApiHeaders, checkRateLimitAsync } = require('../lib/security');
+const { BASE_URL, inr, isValidEmail, verifyStoredPassword, parseJsonBody, setApiHeaders, checkRateLimitAsync, sanitizeFeedbackFormFields } = require('../lib/security');
 const { getStaffSession, extractCustomerTokenFromReq, verifyCustomerTokenWithDb } = require('../lib/session');
 const { isDemoMember, isDemoPhone, isDemoPortalOpen } = require('../lib/demoAccount');
 const { computeBorrowerBalancesPaise } = require('../lib/ledgerMath');
@@ -138,11 +138,15 @@ module.exports = async (req, res) => {
       const feedbackOptions = Array.isArray(payload.feedbackOptions)
         ? payload.feedbackOptions.map((x) => String(x || '').trim().slice(0, 60)).filter(Boolean).slice(0, 6)
         : [];
+      const feedbackFormFields = sanitizeFeedbackFormFields(payload.feedbackFormFields);
       const sendEmail = payload.sendEmail !== false;
       const sendInApp = requireFeedback ? true : (payload.sendInApp !== false);
 
       if (!subjectBase || !message) {
         return res.status(400).json({ ok: false, error: 'Subject and notification message are required' });
+      }
+      if (requireFeedback && feedbackFormFields.length === 0 && !feedbackQuestion && feedbackOptions.length === 0) {
+        return res.status(400).json({ ok: false, error: 'Add at least one custom question / field for the mandatory form' });
       }
 
       const villagesMap = new Map((db.villages || []).filter(Boolean).map((v) => [v.id, v]));
@@ -179,6 +183,7 @@ module.exports = async (req, res) => {
           requireFeedback,
           feedbackQuestion,
           feedbackOptions,
+          feedbackFormFields,
           active: true,
           sentBy: 'Admin',
           createdAt: Date.now(),

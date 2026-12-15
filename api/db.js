@@ -12,7 +12,7 @@ const {
   hashPasswordSha256, hashPasswordScrypt, verifyStoredPassword, sanitizeImageUpload,
   OTP_COOLDOWN_MS, checkDbCooldown, touchDbCooldown,
   isValidPositiveRupees, parseValidDob, validateStrongPassword,
-  istDate, getIstQuarterInfo, sanitizeUrgencyLoanFields
+  istDate, getIstQuarterInfo, sanitizeUrgencyLoanFields, sanitizeFeedbackFormFields
 } = require('../lib/security');
 const { startRequestTrace } = require('../lib/otel');
 const { runInBackground } = require('../lib/bgQueue');
@@ -189,6 +189,7 @@ function computePendingAdminNotices(db, member) {
       requireFeedback: Boolean(n.requireFeedback),
       feedbackQuestion: String(n.feedbackQuestion || '').slice(0, 240),
       feedbackOptions: Array.isArray(n.feedbackOptions) ? n.feedbackOptions.slice(0, 6) : [],
+      feedbackFormFields: Array.isArray(n.feedbackFormFields) ? n.feedbackFormFields.slice(0, 15) : [],
       createdAt: Number(n.createdAt || Date.now())
     }));
 }
@@ -297,7 +298,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v61',
+      appVer: 'v62',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -341,7 +342,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v61', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v62', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -382,7 +383,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v61',
+      appVer: 'v62',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -523,7 +524,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v61',
+    appVer: 'v62',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -2040,6 +2041,10 @@ module.exports = async (req, res) => {
           const feedbackOptions = Array.isArray(body.feedbackOptions)
             ? body.feedbackOptions.map((x) => String(x || '').trim().slice(0, 60)).filter(Boolean).slice(0, 6)
             : [];
+          const feedbackFormFields = sanitizeFeedbackFormFields(body.feedbackFormFields);
+          if (requireFeedback && feedbackFormFields.length === 0 && !feedbackQuestion && feedbackOptions.length === 0) {
+            return res.status(400).json({ ok: false, error: 'Add at least one custom question / field to create a mandatory form.' });
+          }
           db.adminNotices = Array.isArray(db.adminNotices) ? db.adminNotices : [];
           const nRec = {
             id: 'antc_' + crypto.randomBytes(4).toString('hex'),
@@ -2056,6 +2061,7 @@ module.exports = async (req, res) => {
             requireFeedback,
             feedbackQuestion,
             feedbackOptions,
+            feedbackFormFields,
             active: true,
             sentBy: 'Admin',
             createdAt: Date.now(),
@@ -2138,18 +2144,46 @@ module.exports = async (req, res) => {
           const validRating = Number.isInteger(fbRating) && fbRating >= 1 && fbRating <= 5 ? fbRating : 0;
           const fbChoice = String(body.feedbackChoice || '').trim().slice(0, 80);
           const fbComment = String(body.feedbackComment || '').trim().slice(0, 500);
+          const rawAns = (body.feedbackAnswers && typeof body.feedbackAnswers === 'object' && !Array.isArray(body.feedbackAnswers))
+            ? body.feedbackAnswers
+            : {};
+          const formFields = Array.isArray(n.feedbackFormFields) ? n.feedbackFormFields : [];
+          let normalizedAnswers = [];
           if (n.requireFeedback === true) {
-            if (body.feedbackSubmitted !== true || (!validRating && !fbChoice)) {
+            if (body.feedbackSubmitted !== true) {
+              return res.status(400).json({ ok: false, error: 'Please complete and submit the mandatory form before continuing.' });
+            }
+            if (formFields.length > 0) {
+              for (const ff of formFields) {
+                const rawVal = String(rawAns[ff.id] ?? '').trim().slice(0, 500);
+                if (ff.required !== false && !rawVal) {
+                  return res.status(400).json({ ok: false, error: `Required form field "${ff.label}" must be completed.` });
+                }
+                if (rawVal && (ff.type === 'choices' || ff.type === 'select') && Array.isArray(ff.options) && ff.options.length && !ff.options.includes(rawVal)) {
+                  return res.status(400).json({ ok: false, error: `Select a valid option for "${ff.label}".` });
+                }
+                if (rawVal && ff.type === 'yesno' && !['Yes', 'No'].includes(rawVal)) {
+                  return res.status(400).json({ ok: false, error: `Please select Yes or No for "${ff.label}".` });
+                }
+                if (rawVal && ff.type === 'rating' && !['1', '2', '3', '4', '5'].includes(rawVal)) {
+                  return res.status(400).json({ ok: false, error: `Please select a 1–5 rating for "${ff.label}".` });
+                }
+                normalizedAnswers.push({ id: ff.id, label: ff.label, type: ff.type, value: rawVal });
+              }
+            } else if (!validRating && !fbChoice) {
               return res.status(400).json({ ok: false, error: 'Please select a mandatory feedback option and confirm before continuing.' });
             }
+            const vObj = (db.villages || []).find((v) => v && v.id === m.vid);
             n.feedbackBy = (n.feedbackBy && typeof n.feedbackBy === 'object') ? n.feedbackBy : {};
             n.feedbackBy[m.id] = {
               submitted: true,
               rating: validRating,
-              choice: fbChoice,
+              choice: fbChoice || (normalizedAnswers[0] ? normalizedAnswers[0].value : ''),
               comment: fbComment,
+              answers: normalizedAnswers,
               memberName: m.name || '',
               phone: m.phone || '',
+              villageName: vObj ? vObj.name : '',
               ts: Date.now(),
               ip: callerIp,
               ua: String(reqMeta(req).uaRaw || '').slice(0, 120)

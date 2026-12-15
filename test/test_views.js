@@ -998,7 +998,7 @@ vm.runInContext(`
 assert.ok(context.__v60StaffFa.includes('GANGAYAPAY BANK CONFIRMATION ALERT') && context.__v60StaffFa.includes('GPAY-V60TEST1') && context.__v60StaffFa.includes('confirmGatewayOrderAdmin'), 'Admin Dashboard must render prominent GangayaPay Bank Confirmation Alert banner with 1-click confirm');
 assert.ok(context.__v60StaffNf.includes('GangayaPay Alert') && context.__v60StaffNf.includes('GPAY-V60TEST1') && context.__v60StaffNf.includes('confirmGatewayOrderAdmin'), 'Admin Notifications Center (#nf) must include GangayaPay alerts with inline Confirm Received button');
 
-// v61: Verify Mandatory Feedback Form options in Publish & Email + Customer Portal blocking
+// v61/v62: Verify Admin-created Custom Mandatory Form Builder in Publish & Email + Unified Forms & Responses Hub + Customer Portal blocking
 vm.runInContext(`
   U = { role: 'a', owner: true, phone: '9000000000' };
   tab = 'nt';
@@ -1007,24 +1007,61 @@ vm.runInContext(`
   window.ntSubTab = 'email';
   __v61NtEmail = staff();
   const fbM = S.members[0];
+  S.adminNotices = [{
+    id: 'antc_v62_form',
+    title: 'Weekly Visit Verification',
+    message: 'Please answer Admin questions below.',
+    tone: 'urgent',
+    targetMode: 'member',
+    targetMid: fbM.id,
+    targetMids: [fbM.id],
+    requireAck: true,
+    requireFeedback: true,
+    feedbackFormFields: [
+      { id: 'ff_q1', label: 'Did collector visit today?', type: 'yesno', options: ['Yes', 'No'], required: true },
+      { id: 'ff_q2', label: 'Your remark', type: 'text', options: [], required: true }
+    ],
+    active: true,
+    createdAt: Date.now(),
+    acknowledgedBy: { [fbM.id]: { confirmed: true, ts: Date.now() } },
+    feedbackBy: {
+      [fbM.id]: {
+        submitted: true,
+        answers: [
+          { id: 'ff_q1', label: 'Did collector visit today?', type: 'yesno', value: 'Yes' },
+          { id: 'ff_q2', label: 'Your remark', type: 'text', value: 'Collected smoothly' }
+        ],
+        memberName: fbM.name,
+        phone: fbM.phone,
+        ts: Date.now()
+      }
+    }
+  }];
+  window.ntSubTab = 'forms';
+  window.ntActiveFormId = 'antc_v62_form';
+  __v62FormsHub = staff();
   U = { role: 'c', phone: fbM.phone };
   S.pendingAdminNotices = [{
     id: 'antc_v61_fb',
-    title: 'Service Experience Check',
-    message: 'Please share quick mandatory feedback before continuing.',
+    title: 'Weekly Visit Check',
+    message: 'Please answer all fields before continuing.',
     tone: 'urgent',
     requireFeedback: true,
-    feedbackQuestion: 'How was your weekly doorstep service?',
-    feedbackOptions: ['5 ★ Excellent', '4 ★ Good', 'Need Callback']
+    feedbackFormFields: [
+      { id: 'ff_c1', label: 'Confirmed Receipt?', type: 'yesno', options: ['Yes', 'No'], required: true },
+      { id: 'ff_c2', label: 'Custom Choice', type: 'choices', options: ['Paid Full', 'Need 2 Days'], required: true }
+    ]
   }];
   __v61ClientLocked = client();
   openPendingAdminNoticeModal(S.pendingAdminNotices[0]);
   S.pendingAdminNotices = [];
+  S.adminNotices = [];
   closeM(true);
 `, context);
-assert.ok(context.__v61NtPub.includes('pub_req_feedback') && context.__v61NtPub.includes('an_adm_feedback'), 'Publish tab must expose Mandatory Feedback Form toggles for both Broadcast Announcements and Direct Notices');
-assert.ok(context.__v61NtEmail.includes('nt_req_feedback') && context.__v61NtEmail.includes('nt_fb_q'), 'Email tab must expose Mandatory Feedback Form toggle & prompt');
-assert.ok(context.__v61ClientLocked.includes('MANDATORY FEEDBACK FORM PENDING') && context.__v61ClientLocked.includes('Open Mandatory Feedback Form to Continue'), 'Customer Portal must lock access while mandatory feedback form is pending');
+assert.ok(context.__v61NtPub.includes('pub_req_feedback') && context.__v61NtPub.includes('an_adm_feedback') && context.__v61NtPub.includes('addDraftFeedbackField'), 'Publish tab must expose Admin-created Custom Mandatory Form Builder');
+assert.ok(context.__v61NtEmail.includes('nt_req_feedback') && context.__v61NtEmail.includes('nt_fb_wrap') && context.__v61NtEmail.includes('addDraftFeedbackField'), 'Email tab must expose Custom Mandatory Form Builder');
+assert.ok(context.__v62FormsHub.includes('Weekly Visit Verification') && context.__v62FormsHub.includes('Did collector visit today?') && context.__v62FormsHub.includes('Collected smoothly'), 'Forms & Responses hub must display per-notice Admin questions & borrower answers in one place');
+assert.ok(context.__v61ClientLocked.includes('MANDATORY FEEDBACK FORM PENDING') && context.__v61ClientLocked.includes('Open Mandatory Feedback Form to Continue'), 'Customer Portal must lock access while mandatory custom form is pending');
 
 console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

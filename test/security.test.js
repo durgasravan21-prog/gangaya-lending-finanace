@@ -1799,20 +1799,23 @@ async function run() {
     const preservedRcpt = (dbAfterTamper.rcpts || []).find((r) => r && r.id === issuedRcptV61.id);
     assert.strictEqual(preservedRcpt.amt, 500, 'Server must prevent editing/overwriting issued receipts');
 
-    // Verify Mandatory Feedback Form Notice creation, blocking, and server-validated submission
+    // Verify Admin-created Custom Mandatory Form Notice creation, blocking, and per-field server-validated submission
     const createFbRes = createMockRes();
     await dbHandler({
       method: 'POST',
       headers: { 'x-staff-token': admTokenV60 },
       body: {
         action: 'send_admin_notice',
-        title: 'Mandatory Feedback V61',
-        message: 'Rate our service to unlock your portal',
+        title: 'Custom Notice Form V62',
+        message: 'Answer all Admin questions to continue',
         targetMode: 'member',
         targetMid: targetM.id,
         requireFeedback: true,
-        feedbackQuestion: 'How was our service?',
-        feedbackOptions: ['5 ★ Excellent', '4 ★ Good'],
+        feedbackFormFields: [
+          { id: 'ff_visit', label: 'Did collector visit this week?', type: 'yesno', options: ['Yes', 'No'], required: true },
+          { id: 'ff_plan', label: 'Payment status choice', type: 'choices', options: ['Paid Full', 'Need 2 Days'], required: true },
+          { id: 'ff_note', label: 'Your remark', type: 'text', required: true }
+        ],
         sendEmail: false
       }
     }, createFbRes);
@@ -1823,15 +1826,23 @@ async function run() {
     const custPendingRes = createMockRes();
     await dbHandler({ method: 'GET', headers: { 'x-cust-token': custTokV61 }, query: { lite: '1' } }, custPendingRes);
     assert.strictEqual(custPendingRes.statusCode, 200);
-    assert.ok(custPendingRes.body.pendingAdminNotices.some((n) => n && n.id === fbNoticeId && n.requireFeedback === true), 'Customer must receive pending mandatory feedback form');
+    const pendFormN = custPendingRes.body.pendingAdminNotices.find((n) => n && n.id === fbNoticeId);
+    assert.ok(pendFormN && pendFormN.requireFeedback === true && Array.isArray(pendFormN.feedbackFormFields) && pendFormN.feedbackFormFields.length === 3, 'Customer must receive Admin-created 3-field mandatory custom form');
 
     const failFbSubmit = createMockRes();
     await dbHandler({
       method: 'POST',
       headers: { 'x-cust-token': custTokV61 },
-      body: { action: 'acknowledge_admin_notice', noticeId: fbNoticeId, acknowledged: true, custToken: custTokV61 }
+      body: {
+        action: 'acknowledge_admin_notice',
+        noticeId: fbNoticeId,
+        acknowledged: true,
+        feedbackSubmitted: true,
+        feedbackAnswers: { ff_visit: 'Yes' },
+        custToken: custTokV61
+      }
     }, failFbSubmit);
-    assert.strictEqual(failFbSubmit.statusCode, 400, 'Server must reject acknowledging mandatory feedback notice without clicking a feedback option');
+    assert.strictEqual(failFbSubmit.statusCode, 400, 'Server must reject incomplete Admin-created custom form answers');
 
     const okFbSubmit = createMockRes();
     await dbHandler({
@@ -1842,15 +1853,22 @@ async function run() {
         noticeId: fbNoticeId,
         acknowledged: true,
         feedbackSubmitted: true,
-        feedbackRating: 5,
-        feedbackChoice: '5 ★ Excellent',
-        feedbackComment: 'Very fast receipt!',
+        feedbackAnswers: {
+          ff_visit: 'Yes',
+          ff_plan: 'Paid Full',
+          ff_note: 'Receipt received smoothly'
+        },
         custToken: custTokV61
       }
     }, okFbSubmit);
     assert.strictEqual(okFbSubmit.statusCode, 200);
     assert.strictEqual(okFbSubmit.body.feedbackSubmitted, true);
-    assert.strictEqual(okFbSubmit.body.pendingAdminNotices.some((n) => n && n.id === fbNoticeId), false, 'Submitted mandatory feedback must clear from pendingAdminNotices');
+    assert.strictEqual(okFbSubmit.body.pendingAdminNotices.some((n) => n && n.id === fbNoticeId), false, 'Submitted custom form must clear from pendingAdminNotices');
+
+    const dbWithResp = await storeMod.loadDb({ fresh: true });
+    const savedNoticeV62 = (dbWithResp.adminNotices || []).find((n) => n && n.id === fbNoticeId);
+    const savedRespV62 = savedNoticeV62 && savedNoticeV62.feedbackBy && savedNoticeV62.feedbackBy[targetM.id];
+    assert.ok(savedRespV62 && Array.isArray(savedRespV62.answers) && savedRespV62.answers.length === 3 && savedRespV62.answers[1].value === 'Paid Full', 'Admin notice must store structured per-question answers for unified viewing');
   }
 
   console.log('[PASS] Admin receipt isolation, FD/RD workflow, ?verifyCert=, restructure, app status, Redis KV fallback & late-fee config verified.');
