@@ -28,6 +28,44 @@ if (_isRealBrowserDom && typeof window !== 'undefined') {
 const _nativeFetch = (typeof fetch === 'function') ? fetch.bind(global) : null;
 const _inflightGetMap = new Map();
 const _inflightPostMap = new Map();
+const _postDedupeWindowMap = new Map();
+let _dbPostQueue = Promise.resolve();
+let _dbPostQueueDepth = 0;
+let _activeGlobalApiCount = 0;
+let _activeUiMutationOps = 0;
+let _lastActionToastAt = 0;
+let _lastDomClickCtx = null;
+
+function makeSyntheticThrottledResponse(errMsg) {
+  const payload = { ok: false, throttled: true, error: errMsg || 'Please wait — previous request is still processing.' };
+  return {
+    ok: false,
+    status: 429,
+    headers: { get: () => null },
+    json: async () => payload,
+    text: async () => JSON.stringify(payload),
+    clone() { return this; }
+  };
+}
+
+function quickBodyHash(str) {
+  const s = String(str || '');
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return s.length + ':' + (h >>> 0);
+}
+
+function showThrottledWaitToast(msg) {
+  if (typeof window === 'undefined' || typeof toast !== 'function') return;
+  const now = Date.now();
+  if (now - _lastActionToastAt < 1800) return;
+  _lastActionToastAt = now;
+  toast(msg || tr('Please wait · finishing previous request...', 'దయచేసి వేచి ఉండండి · ముందు పని పూర్తవుతోంది...'));
+}
+
 const WEB_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 const WEB_CLOSE_GAP_MS = 12000;
 const isInstalledNativeApp = () => {
@@ -50,35 +88,132 @@ const safeFetch = (url, opts) => {
   const o = Object.assign({}, opts || {});
   const method = String(o.method || 'GET').toUpperCase();
   const uStr = String(url || '');
-  if (/^\/api\//.test(uStr)) {
+  const isApiReq = /^\/api\//.test(uStr);
+  const isTelemetryOrAi = uStr.startsWith('/api/rum') || uStr.startsWith('/api/ai-chat');
+  if (isApiReq) {
     const appHdrs = Object.assign({}, o.headers || {});
     if (!appHdrs['X-GF-App'] && !appHdrs['x-gf-app']) {
       appHdrs['X-GF-App'] = isInstalledNativeApp() ? 'native' : 'web';
     }
     o.headers = appHdrs;
   }
+
+  // Automatic 20s timeout safety for any non-streaming API call without caller AbortSignal
+  let ownCtrl = null;
+  let ownTimer = null;
+  if (!o.signal && !isTelemetryOrAi && typeof AbortController === 'function') {
+    ownCtrl = new AbortController();
+    o.signal = ownCtrl.signal;
+    ownTimer = setTimeout(() => { try { ownCtrl.abort(); } catch (e) {} }, 20000);
+  }
+  const clearOwnTimeout = () => { if (ownTimer) { clearTimeout(ownTimer); ownTimer = null; } };
+
+  // Bind any button clicked within 150ms so spamming the same or 10 different buttons cannot fire extra mutations
+  let trackedBtn = null;
+  let trackedPrevDisabled = false;
+  let countsAsUiMutation = false;
+  if (_isRealBrowserDom && isApiReq && !isTelemetryOrAi && method === 'POST') {
+    countsAsUiMutation = true;
+    _activeUiMutationOps += 1;
+    if (typeof window !== 'undefined') window.__activeUiMutationCount = _activeUiMutationOps;
+    if (_lastDomClickCtx && !_lastDomClickCtx.isHarmless && (Date.now() - _lastDomClickCtx.ts < 150) && _lastDomClickCtx.el) {
+      trackedBtn = _lastDomClickCtx.el;
+      try {
+        trackedPrevDisabled = Boolean(trackedBtn.disabled);
+        if (trackedBtn.dataset) trackedBtn.dataset.gfBusy = '1';
+        trackedBtn.disabled = true;
+      } catch (e) {}
+    }
+  }
+  const releaseUiTracking = () => {
+    clearOwnTimeout();
+    if (countsAsUiMutation) {
+      _activeUiMutationOps = Math.max(0, _activeUiMutationOps - 1);
+      if (typeof window !== 'undefined') window.__activeUiMutationCount = _activeUiMutationOps;
+    }
+    if (trackedBtn) {
+      try {
+        if (trackedBtn.dataset) trackedBtn.dataset.gfBusy = '0';
+        trackedBtn.disabled = trackedPrevDisabled;
+      } catch (e) {}
+      trackedBtn = null;
+    }
+  };
+
+  if (isApiReq && !isTelemetryOrAi && _activeGlobalApiCount >= 10) {
+    releaseUiTracking();
+    return Promise.resolve(makeSyntheticThrottledResponse(tr('Too many simultaneous requests. Please wait a moment.', 'ఒకేసారి ఎక్కువ అభ్యర్థనలు పంపబడినవి. దయచేసి కొద్దిగా వేచి ఉండండి.')));
+  }
+
   if (method === 'GET' && !o.noDedupe) {
     const cleanKey = o._dedupeKey || uStr.replace(/([?&])t=\d+(&|$)/, '$1').replace(/[?&]$/, '');
     if (_inflightGetMap.has(cleanKey)) {
+      releaseUiTracking();
       return _inflightGetMap.get(cleanKey).then((r) => (r && typeof r.clone === 'function' ? r.clone() : r));
     }
-    const p = Promise.resolve(fn(uStr, o)).finally(() => { _inflightGetMap.delete(cleanKey); });
+    _activeGlobalApiCount += 1;
+    const p = Promise.resolve(fn(uStr, o)).finally(() => {
+      _activeGlobalApiCount = Math.max(0, _activeGlobalApiCount - 1);
+      _inflightGetMap.delete(cleanKey);
+      releaseUiTracking();
+    });
     _inflightGetMap.set(cleanKey, p);
     return p.then((r) => (r && typeof r.clone === 'function' ? r.clone() : r));
   }
-  if (method === 'POST' && o._actionKey) {
-    if (_inflightPostMap.has(o._actionKey)) {
-      return _inflightPostMap.get(o._actionKey).then((r) => (r && typeof r.clone === 'function' ? r.clone() : r));
+
+  if (method === 'POST' && isApiReq && !isTelemetryOrAi) {
+    const bodyStr = typeof o.body === 'string' ? o.body : '';
+    let actName = '';
+    if (bodyStr.startsWith('{')) {
+      const mAct = bodyStr.match(/"action"\s*:\s*"([^"]+)"/);
+      if (mAct) actName = mAct[1];
+    }
+    const postKey = o._actionKey || (uStr.split('?')[0] + '|' + actName + '|' + quickBodyHash(bodyStr));
+    if (_inflightPostMap.has(postKey)) {
+      releaseUiTracking();
+      return _inflightPostMap.get(postKey).then((r) => (r && typeof r.clone === 'function' ? r.clone() : r));
     }
     const hdrs = Object.assign({}, o.headers || {});
     if (!hdrs['X-Idempotency-Key']) {
-      hdrs['X-Idempotency-Key'] = 'gf_' + o._actionKey + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+      hdrs['X-Idempotency-Key'] = 'gf_' + quickBodyHash(postKey) + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
     }
-    const p = Promise.resolve(fn(uStr, Object.assign({}, o, { headers: hdrs }))).finally(() => { _inflightPostMap.delete(o._actionKey); });
-    _inflightPostMap.set(o._actionKey, p);
+    const reqOpts = Object.assign({}, o, { headers: hdrs });
+    const execFetch = () => {
+      _activeGlobalApiCount += 1;
+      return Promise.resolve(fn(uStr, reqOpts)).finally(() => {
+        _activeGlobalApiCount = Math.max(0, _activeGlobalApiCount - 1);
+      });
+    };
+
+    let p;
+    if (uStr.startsWith('/api/db')) {
+      if (_dbPostQueueDepth >= 4) {
+        releaseUiTracking();
+        showThrottledWaitToast();
+        return Promise.resolve(makeSyntheticThrottledResponse(tr('Too many simultaneous actions — please wait for current save to finish.', 'దయచేసి కొద్దిగా వేచి ఉండండి — ముందు అభ్యర్థన పూర్తి అవుతోంది.')));
+      }
+      _dbPostQueueDepth += 1;
+      p = _dbPostQueue.then(() => execFetch(), () => execFetch()).finally(() => {
+        _dbPostQueueDepth = Math.max(0, _dbPostQueueDepth - 1);
+        _inflightPostMap.delete(postKey);
+        releaseUiTracking();
+      });
+      _dbPostQueue = p.catch(() => {});
+    } else {
+      p = execFetch().finally(() => {
+        _inflightPostMap.delete(postKey);
+        releaseUiTracking();
+      });
+    }
+    _inflightPostMap.set(postKey, p);
     return p.then((r) => (r && typeof r.clone === 'function' ? r.clone() : r));
   }
-  return fn(uStr, o);
+
+  _activeGlobalApiCount += 1;
+  return Promise.resolve(fn(uStr, o)).finally(() => {
+    _activeGlobalApiCount = Math.max(0, _activeGlobalApiCount - 1);
+    releaseUiTracking();
+  });
 };
 const safeJson = async (res) => { try { return res ? await res.json() : null; } catch (e) { return null; } };
 const _debounceTimers = {};
@@ -96,9 +231,13 @@ async function withBtnBusy(btnOrSel, busyLabel, fn) {
     el.disabled = true;
     el.innerHTML = `<span class="gf-spin" aria-hidden="true"></span>${esc(busyLabel || tr('Working...', 'పని చేస్తోంది...'))}`;
   }
+  _activeUiMutationOps += 1;
+  if (typeof window !== 'undefined') window.__activeUiMutationCount = _activeUiMutationOps;
   try {
     return await fn();
   } finally {
+    _activeUiMutationOps = Math.max(0, _activeUiMutationOps - 1);
+    if (typeof window !== 'undefined') window.__activeUiMutationCount = _activeUiMutationOps;
     if (el) {
       el.dataset.gfBusy = '0';
       el.disabled = prevDisabled;
@@ -139,7 +278,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v64';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v65';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -364,6 +503,35 @@ function isKnownPathname(p) {
   const lp = String(p || '/').toLowerCase();
   return lp === '/' || lp === '/index.html' || lp === '/admin' || lp.startsWith('/admin/') || lp === '/apply' || lp === '/privacy' || /^\/(vr-[a-z0-9_-]{3,60}|vc-[a-z0-9_-]{3,60}|vd-[a-z]+-[a-z0-9_.:%-]{1,80}|noc-[a-z0-9_-]{3,60}|verify\/[a-z0-9_.:%-]{3,80})$/i.test(lp);
 }
+function goBrandHome() {
+  try { if (typeof closeM === 'function') closeM(true); } catch (e) {}
+  if (typeof U !== 'undefined' && U && U.role === 'c') {
+    window.__appFatalError = null;
+    if (window.appNet) {
+      window.appNet.loadError = null;
+      window.appNet.booting = false;
+      window.appNet.slow = false;
+    }
+    try { if (typeof history !== 'undefined' && history.replaceState) history.replaceState(null, '', '/'); } catch (e) {}
+    tab = '';
+    if (typeof window !== 'undefined') window.cTab = 'loan';
+    draw();
+    try { if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) {}
+    return;
+  }
+  if (typeof isStaff === 'function' && isStaff()) {
+    goHomeClean(true);
+    try { if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) {}
+    return;
+  }
+  const curP = normalizePathname().toLowerCase();
+  if ((curP !== '/' && curP !== '/index.html') || (tab && tab !== '')) {
+    goHomeClean(false);
+    return;
+  }
+  try { if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) {}
+  focusLoginPhone();
+}
 function goHomeClean(isAdmTarget) {
   window.__appFatalError = null;
   if (window.appNet) {
@@ -379,7 +547,14 @@ function goHomeClean(isAdmTarget) {
   if (typeof window !== 'undefined') window.cTab = 'loan';
   draw();
 }
+let _lastRetrySyncAt = 0;
 function retryCloudSync(manual) {
+  const now = Date.now();
+  if (manual && now - _lastRetrySyncAt < 1800) {
+    showThrottledWaitToast(tr('Sync already in progress...', 'సర్వర్ సింక్ జరుగుతోంది...'));
+    return;
+  }
+  if (manual) _lastRetrySyncAt = now;
   if (typeof window !== 'undefined' && window.appNet) {
     window.appNet.loadError = null;
     window.appNet.dismissedOffline = false;
@@ -502,6 +677,10 @@ const save=(opts)=>{
     if(typeof fetch!=='function')return;
     const authPart = getApiAuthPayload(opts);
     if (!isStaff() && !authPart._auth) return;
+    if (typeof window!=='undefined' && window.__saveInFlight) {
+      window.__saveReschedule = Object.assign({}, window.__saveReschedule || {}, opts || {}, { immediate: true });
+      return;
+    }
     if (isStaff() && typeof window!=='undefined' && !window.__staffSyncedOnce && (!S.members || S.members.length<=1)) {
       if (typeof loadServerDB === 'function') await loadServerDB(true);
     }
@@ -539,7 +718,14 @@ const save=(opts)=>{
         if(typeof navigator!=='undefined'&&navigator.onLine===false)window.appNet.online=false;
       }
     } finally {
-      if(typeof window!=='undefined')window.__saveInFlight=false;
+      if(typeof window!=='undefined'){
+        window.__saveInFlight=false;
+        if(window.__saveReschedule){
+          const nextOpts = window.__saveReschedule;
+          window.__saveReschedule = null;
+          save(nextOpts);
+        }
+      }
     }
   },delay);
 };
@@ -938,6 +1124,58 @@ if (isAppInstalled()) {
 if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof location !== 'undefined' && /^https?:/.test(location.protocol || '')) {
   try { navigator.serviceWorker.register('/sw.js').catch(() => {}); } catch (e) {}
 }
+if (_isRealBrowserDom && typeof document !== 'undefined' && document.addEventListener && !window.__gfClickGuardInstalled) {
+  window.__gfClickGuardInstalled = true;
+  const _sigCooldowns = new Map();
+  const _burstTs = [];
+  const _harmlessClickRe = /^(closeM|scrollEpStrip|toggleFaq|thm|lng|toggleA11y|setA|updateCalcValues|updatePayPreview|setHomePlanCat|setRemFilter|setRemVillage|reset|selectCalcPlan|jumpToNextDueEp|toggleEpView|setListPage|toggleShowAllList|selectGatewayApp|toggleFcPayoutMode|setPayStep|autoCalcPNoteWeekly|updatePNoteLive|goBrandHome|window\.cTab=|go\()/;
+  document.addEventListener('click', (ev) => {
+    const t = ev && ev.target;
+    const btn = (t && typeof t.closest === 'function')
+      ? t.closest('button, a[onclick], [role="button"][onclick], input[type="submit"]')
+      : null;
+    if (!btn) return;
+    if (btn.disabled || (btn.dataset && btn.dataset.gfBusy === '1')) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      return;
+    }
+    const oc = (btn.getAttribute ? (btn.getAttribute('onclick') || '') : '').trim();
+    const isHarmless = _harmlessClickRe.test(oc);
+    const now = Date.now();
+    if (!isHarmless && ((window.__activeUiMutationCount || 0) > 0 || _dbPostQueueDepth > 0)) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      showThrottledWaitToast();
+      return;
+    }
+    const sig = (btn.tagName + '|' + (btn.id || '') + '|' + oc + '|' + (btn.textContent || '').trim().slice(0, 36)).slice(0, 140);
+    const until = _sigCooldowns.get(sig) || 0;
+    if (until > now) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      if (!isHarmless) showThrottledWaitToast();
+      return;
+    }
+    _sigCooldowns.set(sig, now + (isHarmless ? 140 : 650));
+    if (_sigCooldowns.size > 140) {
+      for (const [k, exp] of _sigCooldowns.entries()) {
+        if (exp <= now) _sigCooldowns.delete(k);
+      }
+    }
+    if (!isHarmless) {
+      _burstTs.push(now);
+      while (_burstTs.length && now - _burstTs[0] > 1200) _burstTs.shift();
+      if (_burstTs.length > 4) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        showThrottledWaitToast(tr('Slow down · too many clicks at once', 'ఒకేసారి ఎక్కువ సార్లు నొక్కకండి · దయచేసి వేచి ఉండండి'));
+        return;
+      }
+    }
+    _lastDomClickCtx = { el: btn, ts: now, isHarmless };
+  }, true);
+}
 if (typeof addEventListener === 'function') {
   addEventListener('beforeinstallprompt', (e) => {
     try { e.preventDefault(); } catch (x) {}
@@ -1118,7 +1356,20 @@ function mergeUnique(localArr, remoteArr) {
   return [...map.values()];
 }
 
+let _loadDbPromise = null;
+let _loadDbStartedAt = 0;
 async function loadServerDB(manual){
+  if(typeof fetch!=='function')return;
+  if (_loadDbPromise && (!manual || (Date.now() - _loadDbStartedAt < 1800))) {
+    return _loadDbPromise;
+  }
+  _loadDbStartedAt = Date.now();
+  _loadDbPromise = _loadServerDbInner(manual).finally(() => {
+    _loadDbPromise = null;
+  });
+  return _loadDbPromise;
+}
+async function _loadServerDbInner(manual){
   if(typeof fetch!=='function')return;
   if(!manual && typeof window!=='undefined'){
     if((window.appNet && window.appNet.syncPending) || window.__saveInFlight || (Date.now() - (window.__lastLocalMutationTs || 0) < 3500)){
@@ -3142,7 +3393,15 @@ function draw(){
         toast(tr('Session signed out for your security. Please log in again.', 'భద్రత కోసం సెషన్ ముగిసింది. మళ్లీ లాగిన్ చేయండి.'));
         return;
       }
-      if (['loan','passbook','deposits','agreement','notices','helpdesk','profile'].includes(tab)) {
+      if (tab === 'apply' || curPathLow === '/apply') {
+        tab = '';
+        window.cTab = 'loan';
+        try { if (typeof history !== 'undefined' && history.replaceState) history.replaceState(null, '', '/'); } catch (e) {}
+        if (!window.__openedApplyOnce) {
+          window.__openedApplyOnce = true;
+          setTimeout(() => { if (typeof openLoanApplyGate === 'function') openLoanApplyGate(); }, 60);
+        }
+      } else if (['loan','passbook','deposits','agreement','notices','helpdesk','profile'].includes(tab)) {
         window.cTab = tab;
       } else if (tab && tab !== '') {
         commitAppHtml(a, head(tr('Page Not Found','పేజీ కనబడలేదు'), `<button class="ghost" onclick="out()">${tr('Sign out','సైన్ అవుట్')}</button>`) + `<div class="nf-state-shell">${notFoundView('#' + tab, 'client')}</div>`);
@@ -3256,7 +3515,7 @@ function head(sub,btns,midLinks){
   const a11yLarge = typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset.a11y === 'large';
   return `<header class="nf-topbar">
   <div style="display:flex;align-items:center;gap:14px;min-width:0">
-    <div class="nf-brand" title="${esc(sub)}" onclick="focusLoginPhone()">
+    <div class="nf-brand" title="${esc(sub)}" onclick="goBrandHome()">
       <div class="nf-brand-word">GANGAYA</div>
       <span class="nf-brand-tag">EST. 1992</span>
     </div>
@@ -3282,7 +3541,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v64')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v65')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -3341,6 +3600,10 @@ function selectCalcPlan(amt, weeks) {
 function applyFromHomeCalc() {
   window.prefillLoanAmt = window.calcAmt || 10000;
   window.prefillLoanWeeks = window.calcWeeks || 20;
+  if (typeof U !== 'undefined' && U && U.role === 'c' && typeof openLoanApplyGate === 'function') {
+    openLoanApplyGate();
+    return;
+  }
   toast(tr('Plan selected: Sign in to request ', 'ప్లాన్ ఎంచుకోబడింది: రుణం కోసం సైన్ ఇన్ చేయండి ') + inr(window.prefillLoanAmt));
   const ph = document.getElementById('ph');
   if (ph) {
@@ -3912,6 +4175,80 @@ const PASSWORD_RULES_HINT = () => tr(
   'కనీసం 8 అక్షరాలు · 1 క్యాపిటల్ (A-Z) · 1 స్మాల్ (a-z) · 1 అంకె (0-9) · 1 స్పెషల్ (@#$) · పేరు, పుట్టిన తేదీ, ఫోన్ వాడకూడదు.'
 );
 
+function openLoanApplyGate(existingMid) {
+  const m = existingMid
+    ? mem(existingMid)
+    : (typeof U !== 'undefined' && U && U.role === 'c' ? (S.members || []).find(x => x && x.phone === U.phone && !x.arch) : null);
+  if (!m) {
+    openApplicationForm('');
+    return;
+  }
+  const activeDue = due(m);
+  const pendReq = (S.reqs || []).find(r => r && r.mid === m.id && (r.status === 'pending' || r.status === 'waiting'));
+  const pendApp = (S.applications || []).find(a => a && (a.mid === m.id || a.phone === m.phone) && (a.status === 'pending' || a.status === 'under_review') && Number(a.amt || 0) > 0);
+  if (activeDue > 0 || pendReq || pendApp) {
+    const pendAmt = Number((pendReq && pendReq.amt) || (pendApp && pendApp.amt) || 0);
+    openM(`
+      <div style="border-bottom:2px solid #E50914;padding-bottom:10px;margin-bottom:12px">
+        <span class="chip bad-t">${tr('EXISTING LOAN ACTIVE','ప్రస్తుతం రుణం కొనసాగుతోంది')}</span>
+        <h3 style="margin:8px 0 0">${tr('You Already Have an Existing Loan','మీకు ఇప్పటికే ఒక రుణం ఉంది')}</h3>
+      </div>
+      <p style="font-size:14px;line-height:1.6;margin:0 0 12px">
+        ${activeDue > 0
+          ? tr(`You already have an existing loan with a remaining balance of <b>${inr(activeDue)}</b>. Clear it first, then you can apply for a new loan.`, `మీకు ఇప్పటికే <b>${inr(activeDue)}</b> బకాయితో రుణం కొనసాగుతోంది. ముందుగా దాన్ని పూర్తిగా చెల్లించండి — తర్వాతే మీరు కొత్త రుణం తీసుకోగలరు.`)
+          : tr(`You already have an existing/pending loan request${pendAmt > 0 ? ' (' + inr(pendAmt) + ')' : ''}. Clear it first, then you can apply for a new loan.`, `మీకు ఇప్పటికే ఒక రుణ అభ్యర్థన పెండింగ్‌లో ఉంది. దాన్ని క్లియర్ చేసిన తర్వాత మాత్రమే మీరు కొత్త రుణం తీసుకోగలరు.`)}
+      </p>
+      <div class="row" style="margin-top:14px">
+        ${activeDue > 0
+          ? `<button type="button" class="gold grow" onclick="closeM();window.cTab='loan';tab='';draw();setTimeout(()=>document.getElementById('pay-section')?.scrollIntoView({behavior:'smooth'}),80)">${tr('Clear Existing Loan First →','ప్రస్తుత రుణం చెల్లించండి →')}</button>`
+          : `<button type="button" class="gold grow" onclick="closeM();window.cTab='loan';tab='';draw()">${tr('View My Loan Status →','రుణ స్థితి చూడండి →')}</button>`}
+        <button type="button" class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
+      </div>
+    `);
+    return;
+  }
+  if (!isBorrowerKycDone(m)) {
+    toast(tr('Please complete KYC first before applying for a loan', 'రుణానికి దరఖాస్తు చేసే ముందు దయచేసి ముందుగా KYC పూర్తి చేయండి'));
+    kycM_client(m.id);
+    return;
+  }
+  if (m.email && m.appSubmitted) {
+    try { closeM(true); } catch (e) {}
+    window.cTab = 'loan';
+    tab = '';
+    draw();
+    if (typeof setTimeout === 'function') {
+      setTimeout(() => {
+        const el = document.getElementById('apply-loan-card');
+        if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const inp = document.getElementById('ra');
+        if (inp && typeof inp.focus === 'function') inp.focus();
+      }, 60);
+    }
+    return;
+  }
+  openApplicationForm(m.id);
+}
+
+function checkAppPhoneLoanWarn(phoneVal) {
+  const el = $('#ap_phone_warn');
+  const box = $('#ap_wantloan_wrap');
+  const chkEl = $('#ap_wantloan');
+  if (!el) return;
+  const phClean = String(phoneVal || '').trim();
+  const targetM = /^\d{10}$/.test(phClean) ? (S.members || []).find(x => x && x.phone === phClean && !x.arch) : null;
+  const hasEx = Boolean(targetM && (due(targetM) > 0 || (S.reqs || []).some(r => r && r.mid === targetM.id && (r.status === 'pending' || r.status === 'waiting'))));
+  if (hasEx) {
+    el.style.display = 'block';
+    el.textContent = tr('You already have an existing loan on this mobile number. Clear it first, then you can take a new loan.', 'ఈ మొబైల్ నంబర్‌పై ఇప్పటికే రుణం ఉంది. ముందుగా దాన్ని పూర్తిగా చెల్లించిన తర్వాతే కొత్త రుణం తీసుకోగలరు.');
+    if (chkEl) chkEl.checked = false;
+    if (box) box.style.display = 'none';
+  } else {
+    el.style.display = 'none';
+    if (box) box.style.display = '';
+  }
+}
+
 function openApplicationForm(existingMid) {
   const m = existingMid ? mem(existingMid) : (typeof U !== 'undefined' && U.role === 'c' ? S.members.find(x => x && x.phone === U.phone && !x.arch) : null);
   const vs = Array.isArray(S.villages) ? S.villages : [];
@@ -3924,7 +4261,7 @@ function openApplicationForm(existingMid) {
       <b style="color:var(--ink)">${tr('Active / Pending Loan Detected','ప్రస్తుతం కొనసాగుతున్న రుణం ఉంది')}:</b>
       ${tr('Submitting this form updates your customer profile & enables official email notifications. Additional loan requests are disabled while an active loan is open.','ఈ ఫారమ్ ద్వారా మీ కస్టమర్ వివరాలు & ఈమెయిల్ నోటిఫికేషన్లు అప్‌డేట్ అవుతాయి. ప్రస్తుత రుణం కొనసాగుతున్నందున కొత్త రుణ అభ్యర్థన అందుబాటులో ఉండదు.')}
     </div>` : `
-    <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:12px;margin-top:12px">
+    <div id="ap_wantloan_wrap" style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:12px;margin-top:12px">
       <label class="chk" style="margin:0 0 8px">
         <input type="checkbox" id="ap_wantloan" ${!m ? 'checked' : ''} onchange="calcAppPreview()">
         <b>${m ? tr('Also request a new loan amount right now','ఇప్పుడే కొత్త రుణం కూడా అభ్యర్థించండి') : tr('Request Loan Amount With This Application','ఈ దరఖాస్తుతో రుణం అభ్యర్థించండి')}</b>
@@ -3962,7 +4299,8 @@ function openApplicationForm(existingMid) {
       </div>
       <div>
         <label for="ap_phone"><b>${tr('Mobile Number (10 digits) *','మొబైల్ నంబర్ (10 అంకెలు) *')}</b></label>
-        <input id="ap_phone" maxlength="10" inputmode="numeric" value="${esc(m ? m.phone : (window.curPhone || ''))}" ${m ? 'readonly' : ''} placeholder="9494201305">
+        <input id="ap_phone" maxlength="10" inputmode="numeric" value="${esc(m ? m.phone : (window.curPhone || ''))}" ${m ? 'readonly' : ''} oninput="checkAppPhoneLoanWarn(this.value)" placeholder="9494201305">
+        <div id="ap_phone_warn" class="err" style="display:none;font-size:11.5px;margin-top:4px"></div>
       </div>
       <div>
         <label for="ap_email"><b>${tr('Email Address (For Notifications) *','ఈమెయిల్ చిరునామా (అలర్ట్స్ కోసం) *')}</b></label>
@@ -4062,6 +4400,8 @@ async function submitApplicationForm(existingMid) {
   if (!cfRead.ok) return setE(cfRead.error);
   if (!$('#ap_consent')?.checked) return setE(tr('Please accept consent to submit and receive email updates', 'ఈమెయిల్ అప్‌డేట్ల కోసం సమ్మతి ఇవ్వండి'));
 
+  const lockKey = 'submitApp_' + (existingMid || phone);
+  if (!takeActionLock(lockKey)) return;
   const btn = $('#ap_btn');
   if (btn) btn.disabled = true;
   setE('');
@@ -4097,6 +4437,7 @@ async function submitApplicationForm(existingMid) {
       if (tId) clearTimeout(tId);
       const out = await safeJson(res);
       if (!res || !res.ok || !out || !out.ok) {
+        releaseActionLock(lockKey);
         if (btn) btn.disabled = false;
         return setE((out && out.error) || tr('Failed to submit application', 'దరఖాస్తు సమర్పణలో లోపం'));
       }
@@ -4135,6 +4476,7 @@ async function submitApplicationForm(existingMid) {
       draw();
       loadServerDB(true);
     } catch (e) {
+      releaseActionLock(lockKey);
       if (btn) btn.disabled = false;
       setE(tr('Network error submitting application. Check connection and try again.', 'నెట్‌వర్క్ లోపం. మళ్లీ ప్రయత్నించండి.'));
     }
@@ -4187,6 +4529,10 @@ function takeActionLock(key) {
   if (window.__actLock[key] && (now - window.__actLock[key] < 2500)) return false;
   window.__actLock[key] = now;
   return true;
+}
+function releaseActionLock(key) {
+  if (typeof window === 'undefined' || !window.__actLock) return;
+  try { delete window.__actLock[key]; } catch (e) {}
 }
 
 function approveApplicationLocal(id) {
@@ -4297,7 +4643,7 @@ function login(){
 
   const villageCount = Math.max(3, (S.villages || []).length || 3);
   const topNavLinks = `
-    <a class="on" onclick="window.scrollTo({top:0,behavior:'smooth'})">${tr('Home','హోమ్')}</a>
+    <a class="on" onclick="goBrandHome()">${tr('Home','హోమ్')}</a>
     <a onclick="openApplicationForm()">${tr('Apply Now','కొత్త దరఖాస్తు')}</a>
     <a onclick="document.getElementById('plans-rail')?.scrollIntoView({behavior:'smooth',block:'center'})">${tr('Loans','రుణాలు')}</a>
     <a onclick="document.getElementById('savings-rail')?.scrollIntoView({behavior:'smooth',block:'center'})">${tr('FD & RD Savings','FD & RD పొదుపు')}</a>
@@ -7160,6 +7506,7 @@ async function savePay(id,mode){
   const e=m?chk(m,amtVal,utrVal):'Unknown member';
   if(e)return $('#pe').textContent=e;
   if(!['cash','upi'].includes(mode))return $('#pe').textContent='Invalid mode';
+  if (!takeActionLock('savePay_' + id)) return;
   if(forceOffline){
     queueOfflinePayment(id,amtVal,mode,utrVal);
     closeM();chime();
@@ -7187,6 +7534,7 @@ async function savePay(id,mode){
       });
       const out=res?await res.json().catch(()=>null):null;
       if(!res||!res.ok||!out||!out.ok){
+        releaseActionLock('savePay_' + id);
         if(btn){btn.disabled=false;btn.textContent=tr('Record payment','చెల్లింపు నమోదు');}
         return $('#pe').textContent=(out&&out.error)||tr('Could not record payment — please retry.','చెల్లింపు నమోదు విఫలమైంది — మళ్లీ ప్రయత్నించండి.');
       }
@@ -7279,7 +7627,7 @@ function renderMonthlyTracking() {
   const monthName = monthNames[parseInt(mo, 10) - 1] + ' ' + yr;
 
   return `
-    <div class="card" style="border-top:3px solid var(--brass)">
+    <div id="apply-loan-card" class="card" style="border-top:3px solid var(--brass)">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
         <div>
           <h2 style="font-size:22px">${tr('Monthly Microfinance Performance & Tracking', 'నెలవారీ మైక్రోఫైనాన్స్ ట్రాకింగ్ & నివేదికలు')}</h2>
@@ -9237,12 +9585,14 @@ function timeAgo(ts) {
   return d + 'd ' + tr('ago', 'క్రితం');
 }
 function cancelReq(id) {
+  if (!takeActionLock('cancelReq_' + id)) return;
   const p = S.reqs.find(x => x.id === id);
-  if (!p) return;
+  if (!p) { releaseActionLock('cancelReq_' + id); return; }
   if (p.status === 'waiting') {
+    releaseActionLock('cancelReq_' + id);
     return toast(tr('This loan has already been scheduled by Admin and cannot be cancelled.', 'ఈ రుణం అడ్మిన్ ద్వారా ఇప్పటికే షెడ్యూల్ చేయబడింది, రద్దు చేయడం వీలుకాదు.'));
   }
-  if (!confirm(tr('Are you sure you want to cancel this loan request?', 'మీరు ఈ రుణ అభ్యర్థనను రద్దు చేయాలనుకుంటున్నారా?'))) return;
+  if (!confirm(tr('Are you sure you want to cancel this loan request?', 'మీరు ఈ రుణ అభ్యర్థనను రద్దు చేయాలనుకుంటున్నారా?'))) { releaseActionLock('cancelReq_' + id); return; }
   const idx = S.reqs.findIndex(x => x.id === id);
   if (idx !== -1 && S.reqs[idx].status === 'pending') {
     S.reqs.splice(idx, 1);
@@ -9379,7 +9729,7 @@ const applyUI=m=>{
   const ts=borrowerTrustScore(m);
 
   return `
-    <div class="card" style="border-top:3px solid var(--brass)">
+    <div id="apply-loan-card" class="card" style="border-top:3px solid var(--brass)">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <h3 style="margin:0">${tr('Request a New Loan','కొత్త రుణం కావాలా?')}</h3>
         <span class="chip ok">${tr('Unlocked Limit','అర్హత పరిమితి')}: ${inr(ts.limit)}</span>
@@ -9407,6 +9757,10 @@ const applyUI=m=>{
 };
 function applyL(id){
   const m=mem(id);
+  if(m && (due(m) > 0 || (S.reqs || []).some(r => r && r.mid === m.id && (r.status === 'pending' || r.status === 'waiting')))){
+    openLoanApplyGate(m.id);
+    return;
+  }
   if(m && !isBorrowerKycDone(m)){
     if($('#re')) $('#re').textContent=tr('Please complete KYC first before applying for a loan.','రుణానికి దరఖాస్తు చేసే ముందు దయచేసి ముందుగా KYC పూర్తి చేయండి.');
     toast(tr('Please complete KYC first before applying for a loan','రుణానికి దరఖాస్తు చేసే ముందు ముందుగా KYC పూర్తి చేయండి'));
@@ -9415,6 +9769,7 @@ function applyL(id){
   }
   const a=+$('#ra').value;
   if(!(a>0))return $('#re').textContent=tr('Enter an amount above 0','0 కంటే ఎక్కువ మొత్తం నమోదు చేయండి');
+  if(!takeActionLock('applyL_'+id))return;
   const w=Number(window.prefillLoanWeeks||20);
   const c=calcLoanMetrics(a,w);
   const reqItem = {id:uid(),mid:id,amt:a,repay:c.repay,inst:c.weekly,tenure:c.weeks,by:'Borrower',status:'pending',d:ist(),ts:Date.now()};
@@ -10996,7 +11351,7 @@ function verifyView(id){
     `))}
     <div class="row no-print" style="margin-top:14px">
       ${typeof safeFetch === 'function' ? `<button class="ghost" onclick="if(window.__verifiedRcpts)delete window.__verifiedRcpts['${esc(id)}'];draw()">↻ ${tr('Refresh Latest Data','తాజా వివరాలు')}</button>` : ''}
-      <button class="gold grow" onclick="goHomeClean(false)">${tr('Back to home','హోమ్‌కు తిరిగి వెళ్లు')}</button>
+      <button class="gold grow" onclick="goBrandHome()">${tr('Back to home','హోమ్‌కు తిరిగి వెళ్లు')}</button>
     </div>
   </div></main>`;
 }
@@ -11104,7 +11459,7 @@ function verifyDocView(docType, refId) {
       : `<span class="chip bad-t">404 · RECORD NOT FOUND ✕</span><h2 style="margin:8px 0">Invalid or Unverified Document</h2><p class="mute">${esc((vr && vr.error) || 'Could not locate this document in the official Gangaya Finance registry.')} (<code>${esc(dt + ':' + rClean)}</code>)</p>`)}
     <div class="row no-print" style="margin-top:14px">
       ${typeof safeFetch === 'function' ? `<button class="ghost" onclick="if(window.__verifiedDocs)delete window.__verifiedDocs['${esc(cacheKey)}'];draw()">↻ ${tr('Refresh Latest Data','తాజా వివరాలు')}</button>` : ''}
-      <button class="gold grow" onclick="goHomeClean(false)">${tr('Back to home','హోమ్‌కు తిరిగి వెళ్లు')}</button>
+      <button class="gold grow" onclick="goBrandHome()">${tr('Back to home','హోమ్‌కు తిరిగి వెళ్లు')}</button>
     </div>
   </div></main>`;
 }
@@ -12570,7 +12925,7 @@ function verifyDepositCertView(certNo) {
     ` : `<span class="chip bad-t">${tr('CERTIFICATE NOT FOUND OR VERIFYING...','సర్టిఫికెట్ కనుగొనబడలేదు')}</span><p class="mute" style="margin-top:8px">${tr('Checking certificate record against Gangaya Finance live ledger...','సర్వర్‌లో సర్టిఫికెట్ వివరాలను తనిఖీ చేస్తోంది...')}</p>`}
     <div class="row no-print" style="margin-top:14px">
       ${typeof safeFetch === 'function' ? `<button class="ghost" onclick="if(window.__verifiedCerts)delete window.__verifiedCerts['${esc(cClean)}'];draw()">↻ ${tr('Refresh Live FD/RD Data','తాజా FD/RD వివరాలు')}</button>` : ''}
-      <button class="gold grow" onclick="goHomeClean(false)">${tr('Back to home','హోమ్‌కు తిరిగి వెళ్లు')}</button>
+      <button class="gold grow" onclick="goBrandHome()">${tr('Back to home','హోమ్‌కు తిరిగి వెళ్లు')}</button>
     </div>
   </div></main>`;
 }
@@ -12607,7 +12962,7 @@ async function saveLateFeeConfigAdmin() {
 
 /* Privacy */
 function privacyView(){const P=[[tr('Who we are','మేము ఎవరు'),tr('Gangaya Finance is a private village micro-credit and ledger management initiative in Andhra Pradesh (not a bank or RBI-regulated NBFC). Borrowers and local field teams should ensure mutual written consent and compliance with applicable Andhra Pradesh money-lending rules.','గంగయ్య ఫైనాన్స్ ఆంధ్రప్రదేశ్‌లోని ప్రైవేట్ గ్రామీణ మైక్రో-క్రెడిట్ సేవ. ఇది బ్యాంకు లేదా RBI సంస్థ కాదు. వర్తించే స్థానిక చట్టాలకు అనుగుణంగా పరస్పర సమ్మతితో నిర్వహిస్తాము.')],[tr('What we collect (DPDP Act 2023 Minimization)','మేము సేకరించేవి (DPDP 2023)'),tr('We practice strict data minimization: your name, 10-digit mobile number, village, occupation, Date of Birth (age/reset security), loan/repayment records, 12-digit UTR & payment images (max 2MB PNG/JPEG/WebP), and optional KYC address or masked last-4 reference digits. Full 12-digit Aadhaar numbers are never stored.','పేరు, మొబైల్ నంబర్, గ్రామం, వృత్తి, పుట్టిన తేదీ, రుణ/చెల్లింపు వివరాలు, 12-అంకెల UTR & రుజువు ఫోటోలు మరియు ఐచ్ఛికంగా చిరునామా / చివరి 4 అంకెలు మాత్రమే తీసుకుంటాము. పూర్తి ఆధార్ నంబర్ ఎప్పుడూ నిల్వ చేయబడదు.')],[tr('Why we use it & Data Retention','వినియోగం & కాలపరిమితి'),tr('Exclusively to manage your active Khata ledger, issue QR-verified digital receipts, send repayment alerts via our verified notification desk, and prevent unauthorized logins. We never sell personal data or run third-party ad trackers.','మీ ఖాతా నిర్వహణ, QR రసీదులు, చెల్లింపు అలర్ట్స్ మరియు మోస నివారణ కోసం మాత్రమే ఉపయోగిస్తాము. మీ డేటాను అమ్మము.')],[tr('DPDP Data Principal Rights & Access','DPDP హక్కులు & గోప్యత'),tr('Under India\'s Digital Personal Data Protection (DPDP) Act 2023, borrowers may request access, correction, consent withdrawal, or erasure after clearing open dues via the Helpdesk & Support tab. Borrowers can never view other members\' records (enforced server-side), and shared receipt URLs display only masked initials, amount, date, and mode.','DPDP చట్టం 2023 ప్రకారం రుణగ్రహీతలు హెల్ప్‌డెస్క్ ద్వారా తమ డేటా సవరణ, సమ్మతి ఉపసంహరణ లేదా ఖాతా క్లియరెన్స్ తర్వాత తొలగింపు కోరవచ్చు. ఇతర సభ్యుల రికార్డులు ఎవరికీ కనిపించవు.')]];
-return head(tr('Privacy Policy','గోప్యతా విధానం'),'')+`<main><div class="card"><h2>${tr('Privacy Policy','గోప్యతా విధానం')}</h2><p class="mute">${tr('Last updated: 2026-10-01 · Andhra Pradesh','చివరి నవీకరణ: 2026-10-01 · ఆంధ్రప్రదేశ్')}</p>${P.map(x=>`<div style="margin:14px 0"><b>${esc(x[0])}</b><p class="mute" style="margin:4px 0">${esc(x[1])}</p></div>`).join('')}<div class="row no-print" style="margin-top:16px"><button class="gold grow" onclick="goHomeClean(false)">${tr('Go back','వెనక్కి వెళ్లు')}</button></div></div></main>`}
+return head(tr('Privacy Policy','గోప్యతా విధానం'),'')+`<main><div class="card"><h2>${tr('Privacy Policy','గోప్యతా విధానం')}</h2><p class="mute">${tr('Last updated: 2026-10-01 · Andhra Pradesh','చివరి నవీకరణ: 2026-10-01 · ఆంధ్రప్రదేశ్')}</p>${P.map(x=>`<div style="margin:14px 0"><b>${esc(x[0])}</b><p class="mute" style="margin:4px 0">${esc(x[1])}</p></div>`).join('')}<div class="row no-print" style="margin-top:16px"><button class="gold grow" onclick="goBrandHome()">${tr('Go back','వెనక్కి వెళ్లు')}</button></div></div></main>`}
 
 const note=(mid,en,te)=>S.notifs.push({id:uid(),mid,ts:Date.now(),read:false,en,te});
 const sc=s=>`<span class="chip ${s==='approved'||s==='resolved'?'ok':s==='rejected'?'bad-t':'warn'}">${{pending:tr('Pending','పెండింగ్'),waiting:tr('Arranging Funds','నిధుల సర్దుబాటు'),approved:tr('Approved','ఆమోదించబడింది'),rejected:tr('Rejected','తిరస్కరించబడింది'),open:tr('Open','తెరిచి ఉంది'),resolved:tr('Resolved','పరిష్కరించబడింది')}[s]||s}</span>`;
@@ -12653,7 +13008,7 @@ function vNf(){
   }, { limit: 10 }) : null;
   const unreadNow = all.filter(x => x.unread).length;
   return `${renderMemberAutocompleteDatalist()}
-    <div class="card" style="border-top:3px solid var(--brass)">
+    <div id="apply-loan-card" class="card" style="border-top:3px solid var(--brass)">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
         <div>
           <h2 style="font-size:22px;margin:0">${tr('Admin Notifications Center','అడ్మిన్ నోటీసుల కేంద్రం')}</h2>
@@ -12801,7 +13156,7 @@ function vBg() {
   }, { limit: 10 });
 
   return `
-    <div class="card" style="border-top:3px solid var(--brass)">
+    <div id="apply-loan-card" class="card" style="border-top:3px solid var(--brass)">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <div>
           <h2 style="font-size:22px">${tr('Borrower Helpdesk & Bug Reports', 'సమస్యలు & బగ్ నివేదికలు')}</h2>
@@ -13082,7 +13437,7 @@ function vSt(){
       const needsKeyHint = mailLogs.some(x => x.code === 'NO_RESEND_KEY' || x.code === 'NO_MAIL_KEY');
       return `
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px">
-        <div class="card" style="border-top:3px solid var(--brass)">
+        <div id="apply-loan-card" class="card" style="border-top:3px solid var(--brass)">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
             <div>
               <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--brass)">${tr('EMAIL AUTOMATION & ACTION LINKS','ఈమెయిల్ అలర్ట్స్ & డైరెక్ట్ యాక్షన్స్')}</div>
@@ -13942,7 +14297,9 @@ function client(){
   const segCount = ts.score >= 820 ? 4 : ts.score >= 720 ? 3 : ts.score >= 580 ? 2 : 1;
 
   const topClientLinks = `
+    <a onclick="goBrandHome()">${tr('Home','హోమ్')}</a>
     <a class="${tab==='loan'?'on':''}" onclick="window.cTab='loan';draw()">${tr('My Khata','నా ఖాతా')}</a>
+    <a onclick="openLoanApplyGate('${m.id}')">${tr('Loan','రుణం')}</a>
     <a class="${tab==='passbook'?'on':''}" onclick="window.cTab='passbook';draw()">${tr('Passbook','పాస్‌బుక్')}</a>
     <a class="${tab==='deposits'?'on':''}" onclick="window.cTab='deposits';draw()">${tr('FD & RD','FD & RD')}</a>
     <a class="${tab==='agreement'?'on':''}" onclick="window.cTab='agreement';draw()">${tr('KYC','ఒప్పందం')}</a>
@@ -13953,7 +14310,9 @@ function client(){
 
   const mobClientNav = `
     <nav class="nf-mobile-nav hide-desk">
+      <a onclick="goBrandHome()">${tr('Home','హోమ్')}</a>
       <a class="${tab==='loan'?'on':''}" onclick="window.cTab='loan';draw()">${tr('My Khata','నా ఖాతా')}</a>
+      <a onclick="openLoanApplyGate('${m.id}')">${tr('Loan','రుణం')}</a>
       <a class="${tab==='passbook'?'on':''}" onclick="window.cTab='passbook';draw()">${tr('Passbook','పాస్‌బుక్')}</a>
       <a class="${tab==='deposits'?'on':''}" onclick="window.cTab='deposits';draw()">${tr('FD/RD','పొదుపు')}</a>
       <a class="${tab==='agreement'?'on':''}" onclick="window.cTab='agreement';draw()">${tr('KYC','ఒప్పందం')}</a>
@@ -14036,6 +14395,7 @@ function client(){
 
             <div class="row" style="margin-top:20px">
               ${d > 0 ? `<button class="nf-play" onclick="document.getElementById('pay-section')?.scrollIntoView({behavior:'smooth'})"><svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg> ${tr('Pay Installment Now','వాయిదా చెల్లించండి')}</button>` : ''}
+              <button onclick="openLoanApplyGate('${m.id}')">+ ${tr('Apply New Loan','కొత్త రుణం')}</button>
               <button onclick="openClientCalculatorM('${m.id}')">${tr('Loan Tier Calculator','రుణ క్యాలిక్యులేటర్')}</button>
               <button onclick="window.cTab='deposits';draw()">${tr('FD & RD (+1.5%)','FD & RD పొదుపు')}</button>
               <button onclick="printPassbookDoc(mem('${m.id}'))">${tr('Passbook (PDF)','పాస్‌బుక్ PDF')}</button>
@@ -15690,22 +16050,22 @@ const _uiExports = {
   applyBroadcastTemplate, applyFromHomeCalc, applyL, approveApplicationLocal, approvePNote,
   apv, apvM, archM, askExistingApplicants, askKhataAiStream, autoCalcPNoteWeekly, blockPhonePrompt,
   buildDocQrFooterHtml, buildDocVerifyUrl, bugR, bugReopen, bugS, buildQrSvg, bulkSendReminders, cLogin, calcAppPreview, calcDynamicLoanOfferClient, calcNewLoanPreview,
-  calcRepayPreview, cancelReq, cGoogleLogin, checkAdminIpGate, checkCustomerPhone, checkGatewayStatus, clearBootLoginCache, closeDepositClient,
+  calcRepayPreview, cancelReq, cGoogleLogin, checkAdminIpGate, checkAppPhoneLoanWarn, checkCustomerPhone, checkGatewayStatus, clearBootLoginCache, closeDepositClient,
   clearKycSigPad, closeAdminNoticeAdmin, closeFieldRequestAdmin, closeM, compressProofImage, confirmBlockDevice, confirmGatewayOrderAdmin, confirmRequestSignDocs, consumeEmailPortalToken, copyRem, copyTextSafe,
   debounceInput, deleteAnnouncement, deleteCustomField, deleteSavedPNote, disb, dismissOfflineMode, dlP,
   downloadBackup, downloadQrCard, draw, duplicateSavedPNote, editLoanM, editMM,
   enablePhoneNotifications, executeCloseDeposit, exportNoticeResponsesCSV, exportPassbookCSV, exportPortfolioCSV, fillNoticerySample, finishIntro, focusLoginPhone,
-  go, goHomeClean, hardRefreshApp, histM, isInstalledNativeApp, isStaff, jumpToNextDueEp, kycM, kycM_client, kycR,
+  go, goBrandHome, goHomeClean, hardRefreshApp, histM, isInstalledNativeApp, isStaff, jumpToNextDueEp, kycM, kycM_client, kycR,
   kycReuploadPrompt, lng, loadAiAssistantModule, loadSavedPNote, lodge, manageAdminIp, manualBlockSubmit,
   markAdminNotifsSeen, markNotifsRead, markPhoneAppInstalled, markSupportSeen, mem, onVListScroll, openAboutModal, openAgreementM,
-  openAmortModal, openApplicationForm, openBlockDeviceM, openChangePassM, openClientCalculatorM, openClientHelpdesk, openClientNotices, openCloseDepositM,
+  openAmortModal, openApplicationForm, openBlockDeviceM, openChangePassM, openClientCalculatorM, openClientHelpdesk, openClientNotices, openCloseDepositM, openLoanApplyGate,
   openCookieModal, openCustomFieldsManager, openCustomNoticeryForm, openDepositM, openDepositProofM, openFairModal, openFeatureSpotlight, openFirebaseEmailAuthM,
   openForgotPassModal, openGatewayM, openGuarantorM, openNoticeFeedbackM, openOnSiteQrCollectM, openPNoteForMember, openPassbookM, openPhoneInstallM, openPrivacyModal,
   openQuickJumpM, openPendingAdminNoticeModal, openRequiredFieldsPrompt, openRestructureM, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, pkGoogleAdminLogin, previewUrgencyImgFile,
   printAgreementDoc, printDepositCertificate, printGatewayReceipt, printMonthlyTable, printNocDoc, printPassbookDoc, printPromissoryNoteById,
   printPromissoryNoteDoc, printReceiptDoc, printTrustCertificate, queueKycMediaLoad, renderAgreementKycSectionHtml, verifyDocView,
   processDpdpRequest, publishAnnouncement, readPNoteFromDom, refreshLocks, refreshLoginCaptcha,
-  rejL, rejLM, rejP, rejPM, rejectApplicationLocal, rejectGatewayOrderAdmin, rejectPNoteConfirm, rejectPNotePrompt, removeDraftFeedbackField, removeSelectedAdminIps, reqL,
+  rejL, rejLM, rejP, rejPM, rejectApplicationLocal, rejectGatewayOrderAdmin, rejectPNoteConfirm, rejectPNotePrompt, releaseActionLock, removeDraftFeedbackField, removeSelectedAdminIps, reqL,
   requestGatewayAdminConfirm, requestPhoneIpApproval, requestSignDocsM, resendAdmin2faCode, resendCustomerLoginOtp, resetFaFilters, resetMemFilters,
   resetMemberDeviceLock, resetMemberPass, resetPNoteForm, resetRemFilters, resolveRestructureAdmin, retryCloudSync,
   revokeCustomerDevices, runAutoRemindersNow, runPaymentAgentNow, runServerBackupNow, saveEditLoan, saveEditM,
@@ -15741,7 +16101,7 @@ if (_isTestMode) {
     set U(v) { U = v; },
     get tab() { return tab; },
     set tab(v) { tab = v; },
-    staff, client, passkey, login, openApplicationForm, mergeUnique, dedupeApplicationsClient, updateRobotsMeta, writeBootLoginCache, mem, draw,
+    staff, client, passkey, login, openApplicationForm, openLoanApplyGate, goBrandHome, mergeUnique, dedupeApplicationsClient, updateRobotsMeta, writeBootLoginCache, mem, draw,
     isInstalledNativeApp, setU, getCustomerToken, setCustomerToken, buildDocQrFooterHtml, buildDocVerifyUrl, renderAgreementKycSectionHtml, verifyDocView, verifyView, verifyDepositCertView,
     renderGatewaySuccessModal, expireGatewayCheckout, maybeOpenMandatoryPrompts, openPendingFieldRequestModal, openPendingAdminNoticeModal, renderLinkExpiryView
   });

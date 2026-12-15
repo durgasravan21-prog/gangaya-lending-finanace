@@ -1065,5 +1065,51 @@ assert.ok(context.__v61NtEmail.includes('nt_req_feedback') && context.__v61NtEma
 assert.ok(context.__v62FormsHub.includes('Weekly Visit Verification') && context.__v62FormsHub.includes('Did collector visit today?') && context.__v62FormsHub.includes('Collected smoothly') && context.__v62FormsHub.includes('hub_fb_email') && context.__v62FormsHub.includes('submitHubMandatoryFormAdmin'), 'Forms & Responses hub must display inline Mandatory Form Creator with Email option plus per-notice answers in one place');
 assert.ok(context.__v61ClientLocked.includes('MANDATORY FEEDBACK FORM PENDING') && context.__v61ClientLocked.includes('Open Mandatory Feedback Form to Continue'), 'Customer Portal must lock access while mandatory custom form is pending');
 
+// Verify v65: Logged-in Home navigation persistence, Loan Existing-Due popup gate & rapid multi-click protection
+vm.runInContext(`
+  U = { role: 'c', phone: '9494201305' };
+  window.cTab = 'passbook';
+  tab = 'passbook';
+  goBrandHome();
+  __v65AfterHomeRole = U.role;
+  __v65AfterHomeCTab = window.cTab;
+  __v65AfterHomeTab = tab;
+
+  // Client with existing active loan clicks Loan -> popup warns & does NOT open application form
+  openLoanApplyGate('2dumvpew');
+`, context);
+const __v65ExistingLoanModal = lastModalEl.innerHTML;
+vm.runInContext(`
+  closeM(true);
+  // Client with cleared loan clicks Loan -> opens application form (or KYC if not done)
+  const clrMem = { id: 'clr_v65', name: 'Cleared Tester', phone: '9888811111', email: '', appSubmitted: false, vid: S.villages[0].id };
+  S.members.push(clrMem);
+  S.kyc['clr_v65'] = { status: 'verified', aadharPhoto: 'data:image/png;base64,iVBORw0KGgo=', xeroxPhoto: 'data:image/png;base64,iVBORw0KGgo=', digSign: 'data:image/png;base64,iVBORw0KGgo=', locked: true };
+  openLoanApplyGate('clr_v65');
+`, context);
+const __v65ClearedLoanModal = lastModalEl.innerHTML;
+vm.runInContext(`
+  closeM(true);
+  // Rapidly firing applyL 10 times for cleared member must create at most 1 pending request (takeActionLock)
+  const clrMem2 = S.members.find(x => x.id === 'clr_v65');
+  clrMem2.email = 'clr@example.com';
+  clrMem2.appSubmitted = true;
+  document.querySelector('#ra').value = '5000';
+  const reqsBefore = (S.reqs || []).filter(r => r && r.mid === 'clr_v65').length;
+  for (let i = 0; i < 10; i++) applyL('clr_v65');
+  __v65ReqDelta = (S.reqs || []).filter(r => r && r.mid === 'clr_v65').length - reqsBefore;
+  S.reqs = (S.reqs || []).filter(r => !r || r.mid !== 'clr_v65');
+  S.members = S.members.filter(x => x.id !== 'clr_v65');
+  delete S.kyc['clr_v65'];
+`, context);
+assert.strictEqual(context.__v65AfterHomeRole, 'c', 'goBrandHome while logged in as borrower must preserve logged-in role');
+assert.strictEqual(context.__v65AfterHomeCTab, 'loan', 'goBrandHome while logged in as borrower must navigate to My Khata home tab');
+assert.strictEqual(context.__v65AfterHomeTab, '', 'goBrandHome must clear sub-tab hash back to home');
+assert.ok(__v65ExistingLoanModal.includes('You Already Have an Existing Loan') && __v65ExistingLoanModal.includes('Clear it first'), 'Clicking Loan with active loan must show clear-first popup');
+assert.ok(!__v65ExistingLoanModal.includes('id="ap_amt"') && !__v65ExistingLoanModal.includes('id="ra"'), 'Existing-loan popup must NOT render new loan request inputs');
+assert.ok(__v65ClearedLoanModal.includes('ap_wantloan') || __v65ClearedLoanModal.includes('Apply for Gangaya Village Credit'), 'Member with zero dues must proceed cleanly to loan application form');
+assert.strictEqual(context.__v65ReqDelta, 1, 'Pressing Submit Loan Request 10 times rapidly must create only 1 request');
+console.log('[PASS] v65 Home Navigation Persistence, Existing-Loan Popup Gate & 10-Tap Action Lock verified.');
+
 console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');
