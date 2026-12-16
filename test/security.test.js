@@ -1869,6 +1869,47 @@ async function run() {
     const savedNoticeV62 = (dbWithResp.adminNotices || []).find((n) => n && n.id === fbNoticeId);
     const savedRespV62 = savedNoticeV62 && savedNoticeV62.feedbackBy && savedNoticeV62.feedbackBy[targetM.id];
     assert.ok(savedRespV62 && Array.isArray(savedRespV62.answers) && savedRespV62.answers.length === 3 && savedRespV62.answers[1].value === 'Paid Full', 'Admin notice must store structured per-question answers for unified viewing');
+
+    // v66: Live ?verifyDoc=kyc:<mid> scanner + Server Anti-Fake KYC Enforcement (identical Aadhaar/Xerox & duplicate AadhaarHash rejection)
+    const kycScanRes = await checkDoc(`kyc:${targetM.id}`);
+    assert.strictEqual(kycScanRes.statusCode, 200);
+    assert.strictEqual(kycScanRes.body.docType, 'kyc');
+    assert.strictEqual(kycScanRes.body.kycVerified, true);
+
+    const kycMissRes = await checkDoc('kyc:missing_fake_id_999');
+    assert.strictEqual(kycMissRes.statusCode, 404);
+
+    // Ensure duplicate Aadhaar / Xerox image and duplicate aadhaarHash across different members are blocked 400
+    const fakeImgSame = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFElEQVR42mP8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC';
+    const fakeSign = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNk+M9Qz0AEYBxVSF+FAJ8QAv4QAAAAASUVORK5CYII=';
+    const dupSameImgRes = createMockRes();
+    const dbKycTest = await storeMod.loadDb({ fresh: true });
+    if (dbKycTest.kyc && dbKycTest.kyc[targetM.id]) {
+      dbKycTest.kyc[targetM.id].redo = true;
+      dbKycTest.kyc[targetM.id].locked = false;
+      await storeMod.saveDb(dbKycTest);
+    }
+    await dbHandler({
+      method: 'POST',
+      headers: { 'x-cust-token': custTokV61 },
+      body: {
+        members: [],
+        villages: [],
+        kyc: {
+          [targetM.id]: {
+            addr: 'Test Street 1',
+            aadhaar: '4321',
+            aadhaarHash: 'a'.repeat(64),
+            aadharPhoto: fakeImgSame,
+            xeroxPhoto: fakeImgSame,
+            digSign: fakeSign,
+            consent: Date.now()
+          }
+        },
+        custToken: custTokV61
+      }
+    }, dupSameImgRes);
+    assert.strictEqual(dupSameImgRes.statusCode, 400, 'Server must reject KYC when Aadhaar Photo and Signed Xerox are the exact same image');
   }
 
   console.log('[PASS] Admin receipt isolation, FD/RD workflow, ?verifyCert=, restructure, app status, Redis KV fallback & late-fee config verified.');

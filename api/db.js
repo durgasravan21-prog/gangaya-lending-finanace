@@ -298,7 +298,7 @@ function sanitizeDbForResponse(db, opts) {
   // Strict unauthenticated public scope: ZERO borrower PII, loans, proofs, KYC, chats, or receipts
   if (!isAdmin && !custMember) {
     return {
-      appVer: 'v65',
+      appVer: 'v66',
       _rev: Number(db._rev || 1),
       scope: 'public',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -342,7 +342,7 @@ function sanitizeDbForResponse(db, opts) {
   // Scoped authenticated borrower view: ONLY that borrower's own records (zero IDOR)
   if (!isAdmin && custMember) {
     if (isDemoMember(custMember)) {
-      return buildDemoClientDbPayload('v65', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
+      return buildDemoClientDbPayload('v66', db, opts && opts.demoSandbox, Boolean(opts && opts.lite));
     }
     const mid = custMember.id;
     const selfCopy = Object.assign({}, custMember);
@@ -383,7 +383,7 @@ function sanitizeDbForResponse(db, opts) {
     }
 
     return {
-      appVer: 'v65',
+      appVer: 'v66',
       _rev: Number(db._rev || 1),
       scope: 'customer',
       villages: Array.isArray(db.villages) ? db.villages : [],
@@ -524,7 +524,7 @@ function sanitizeDbForResponse(db, opts) {
   }) : [];
 
   return {
-    appVer: 'v65',
+    appVer: 'v66',
     _rev: Number(db._rev || 1),
     scope: isAdminOnly ? 'staff' : 'collector',
     staffRole,
@@ -828,23 +828,62 @@ function applyScopedCustomerUpdate(cloudDb, member, incoming, callerIp) {
     if (!(curK.locked && !curK.redo)) {
       const incK = incoming.kyc[mid];
       const nextK = Object.assign({}, curK);
+      const hashDigest = (val) => val ? crypto.createHash('sha256').update(String(val)).digest('hex') : '';
       if (typeof incK.addr === 'string' && incK.addr.trim()) nextK.addr = incK.addr.trim().slice(0, 240);
       if (typeof incK.aadhaar === 'string') {
         const aad = incK.aadhaar.replace(/\D+/g, '').slice(-4);
         if (/^\d{4}$/.test(aad)) nextK.aadhaar = aad;
       }
+      if (typeof incK.aadhaarHash === 'string' && /^[a-f0-9]{64}$/i.test(incK.aadhaarHash.trim())) {
+        nextK.aadhaarHash = incK.aadhaarHash.trim().toLowerCase();
+      }
+      if (typeof incK.aadhaarVerhoeffOk === 'boolean') nextK.aadhaarVerhoeffOk = incK.aadhaarVerhoeffOk;
       if (incK.photo) { const s = sanitizeImageData(incK.photo); if (s) nextK.photo = s; }
       if (incK.aadharPhoto) { const s = sanitizeImageData(incK.aadharPhoto); if (s) nextK.aadharPhoto = s; }
       if (incK.xeroxPhoto) { const s = sanitizeImageData(incK.xeroxPhoto); if (s) nextK.xeroxPhoto = s; }
       if (incK.digSign) { const s = sanitizeImageData(incK.digSign); if (s) nextK.digSign = s; }
+
+      const aadImgHash = nextK.aadharPhoto ? hashDigest(nextK.aadharPhoto) : (curK.aadharImgHash || '');
+      const xrxImgHash = nextK.xeroxPhoto ? hashDigest(nextK.xeroxPhoto) : (curK.xeroxImgHash || '');
+      const sigImgHash = nextK.digSign ? hashDigest(nextK.digSign) : (curK.signImgHash || '');
+
+      if (aadImgHash && xrxImgHash && aadImgHash === xrxImgHash) {
+        cloudDb.__kycValidationError = 'Aadhaar photo and Signed Xerox copy cannot be the same image. Upload two distinct documents.';
+        return cloudDb;
+      }
+      for (const [otherMid, otherK] of Object.entries(cloudDb.kyc)) {
+        if (!otherK || otherMid === mid) continue;
+        const otherActive = (cloudDb.members || []).some((m) => m && m.id === otherMid && !m.arch);
+        if (!otherActive) continue;
+        if (nextK.aadhaarHash && otherK.aadhaarHash && otherK.aadhaarHash === nextK.aadhaarHash) {
+          cloudDb.__kycValidationError = 'Duplicate Aadhaar detected: this Aadhaar is already registered on another borrower account.';
+          return cloudDb;
+        }
+        if (aadImgHash && otherK.aadharImgHash && otherK.aadharImgHash === aadImgHash) {
+          cloudDb.__kycValidationError = 'Duplicate Aadhaar photo: already uploaded on another borrower account.';
+          return cloudDb;
+        }
+        if (xrxImgHash && otherK.xeroxImgHash && otherK.xeroxImgHash === xrxImgHash) {
+          cloudDb.__kycValidationError = 'Duplicate Signed Xerox photo: already uploaded on another borrower account.';
+          return cloudDb;
+        }
+      }
+
       if (incK.consent && !curK.consent) nextK.consent = Number(incK.consent) || Date.now();
       nextK.status = (curK.status === 'verified' && !curK.redo) ? 'verified' : 'submitted';
-      nextK.locked = false;
+      nextK.locked = true;
+      nextK.redo = false;
+      nextK.signRequested = false;
+      nextK.redoReason = '';
+      if (aadImgHash) nextK.aadharImgHash = aadImgHash;
+      if (xrxImgHash) nextK.xeroxImgHash = xrxImgHash;
+      if (sigImgHash) nextK.signImgHash = sigImgHash;
       cloudDb.kycHistory = cloudDb.kycHistory && typeof cloudDb.kycHistory === 'object' ? cloudDb.kycHistory : {};
       const histArr = Array.isArray(cloudDb.kycHistory[mid]) ? cloudDb.kycHistory[mid] : [];
       const nextVer = histArr.length + 1;
       nextK.version = nextVer;
       nextK.submittedAt = Date.now();
+      nextK.docIntegrityDigest = hashDigest([mid, nextK.aadhaar || '', nextK.aadhaarHash || '', aadImgHash, xrxImgHash, sigImgHash, nextVer].join('|')).slice(0, 20).toUpperCase();
       cloudDb.kyc[mid] = nextK;
       histArr.unshift({
         version: nextVer,
@@ -854,6 +893,9 @@ function applyScopedCustomerUpdate(cloudDb, member, incoming, callerIp) {
         status: nextK.status,
         addr: nextK.addr || '',
         aadhaar: nextK.aadhaar || '',
+        aadhaarHash: nextK.aadhaarHash || '',
+        aadhaarVerhoeffOk: Boolean(nextK.aadhaarVerhoeffOk),
+        docIntegrityDigest: nextK.docIntegrityDigest,
         hasPhoto: Boolean(nextK.photo),
         hasAadhar: Boolean(nextK.aadharPhoto),
         hasXerox: Boolean(nextK.xeroxPhoto),
@@ -1135,6 +1177,8 @@ module.exports = async (req, res) => {
           kycVerified: k.status === 'verified',
           kycVersion: Number(k.version || kHist.length || 0),
           aadhaarLast4: aad ? ('XXXX-XXXX-' + aad) : '',
+          aadhaarChecksumVerified: Boolean(k.aadhaarVerhoeffOk || k.status === 'verified'),
+          docIntegrityDigest: String(k.docIntegrityDigest || '').slice(0, 20),
           hasAddr: Boolean(k.addr),
           hasPhoto: Boolean(k.photo || k.hasPhoto),
           hasAadhar: Boolean(k.aadharPhoto || k.hasAadhar),
@@ -1151,7 +1195,7 @@ module.exports = async (req, res) => {
         return s.length === 10 ? `${s.slice(0, 2)}******${s.slice(-2)}` : '';
       };
 
-      if (docType === 'passbook' || docType === 'agr' || docType === 'noc' || docType === 'trust') {
+      if (docType === 'passbook' || docType === 'agr' || docType === 'noc' || docType === 'trust' || docType === 'kyc') {
         const m = findMemberByRef(refRaw);
         if (!m) return res.status(404).json({ ok: false, error: 'Document holder not found in Gangaya Finance ledger' });
         const v = Array.isArray(db.villages) ? db.villages.find((vx) => vx && vx.id === m.vid) : null;
@@ -3629,6 +3673,11 @@ module.exports = async (req, res) => {
             return res.status(200).json({ ok: true, cloud: Boolean(rSave.cloud), _rev: rSave._rev, restructureReq: rr });
           }
           const updated = applyScopedCustomerUpdate(cloudDb, custMember, body, callerIp);
+          if (updated && updated.__kycValidationError) {
+            const errMsg = updated.__kycValidationError;
+            delete updated.__kycValidationError;
+            return res.status(400).json({ ok: false, error: errMsg });
+          }
           const cSave = await saveDb(updated);
           const isNativeUpd = isNativeAppRequest(req, body);
           const freshCustTok = issueCustomerToken(custMember, cloudDb, isNativeUpd);

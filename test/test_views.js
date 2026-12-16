@@ -702,7 +702,7 @@ vm.runInContext(`
     { id: 'pn_agr_1', mid: __cm.id, docType: 'agreement', syncToMember: true, status: 'approved', ts: Date.now() }
   ];
   S.deposits = [
-    { id: 'dep_v1', certNo: 'GFFD112233', mid: __cm.id, type: 'fd', planCode: 'FD-12M', principal: 10000, totalDeposited: 10000, ratePa: 8.25, bankCompareRatePa: 7.0, tenureDays: 365, startDate: '2026-12-01', maturityDate: '2027-12-01', expectedMaturityAmt: 10825, earlyClosePenaltyPct: 2.0, certIssued: true, termsAccepted: true, status: 'active' },
+    { id: 'dep_v1', certNo: 'GFFD112233', mid: __cm.id, type: 'fd', planCode: 'FD-12M', principal: 10000, totalDeposited: 10000, ratePa: 8.25, bankCompareRatePa: 7.0, tenureDays: 365, startDate: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }), maturityDate: '2027-12-17', expectedMaturityAmt: 10825, earlyClosePenaltyPct: 2.0, certIssued: true, termsAccepted: true, status: 'active' },
     { id: 'dep_v2_unlocked', certNo: 'GFFD556677', mid: __cm.id, type: 'fd', planCode: 'FD-12M', principal: 10000, totalDeposited: 10000, ratePa: 8.25, bankCompareRatePa: 7.0, tenureDays: 365, startDate: '2026-11-15', maturityDate: '2027-11-15', expectedMaturityAmt: 10825, earlyClosePenaltyPct: 2.0, certIssued: true, termsAccepted: true, status: 'active' },
     { id: 'dep_pend', certNo: 'GFFD990011', mid: __cm.id, type: 'fd', planCode: 'FD-6M', principal: 5000, totalDeposited: 0, ratePa: 7.5, bankCompareRatePa: 6.5, tenureDays: 180, startDate: '2026-12-01', maturityDate: '2027-05-30', expectedMaturityAmt: 5185, earlyClosePenaltyPct: 2.0, certIssued: false, termsAccepted: true, status: 'pending_proof' }
   ];
@@ -1110,6 +1110,56 @@ assert.ok(!__v65ExistingLoanModal.includes('id="ap_amt"') && !__v65ExistingLoanM
 assert.ok(__v65ClearedLoanModal.includes('ap_wantloan') || __v65ClearedLoanModal.includes('Apply for Gangaya Village Credit'), 'Member with zero dues must proceed cleanly to loan application form');
 assert.strictEqual(context.__v65ReqDelta, 1, 'Pressing Submit Loan Request 10 times rapidly must create only 1 request');
 console.log('[PASS] v65 Home Navigation Persistence, Existing-Loan Popup Gate & 10-Tap Action Lock verified.');
+
+// Verify v66: Receipt View/PDF fixes (Admin + Client + popup-blocked fallback) & KYC Anti-Fake + Downloaded KYC Dossier
+vm.runInContext(`
+  // Receipt view & PDF print must work with string ID and even when member is archived/missing
+  S.rcpts.push({ id: 'RCPT_V66_ARCH', mid: 'archived_gone_99', amt: 1200, mode: 'cash', d: '2026-12-16', ts: Date.now(), by: 'Admin', bal: 0 });
+  showR('RCPT_V66_ARCH');
+`, context);
+const __v66ShowRArchHtml = lastModalEl.innerHTML;
+vm.runInContext(`
+  closeM(true);
+  printReceiptDoc('RCPT_V66_ARCH');
+  __v66PrintArchOk = true;
+  S.rcpts = S.rcpts.filter(x => x.id !== 'RCPT_V66_ARCH');
+
+  // Admin vRc and Client rcptUI must NOT expose private S. in inline onclick attributes
+  const rcMem = S.members.find(x => x && x.phone === '9494201305') || S.members[0];
+  S.rcpts.push({ id: 'RCPT_V66_LIVE', mid: rcMem.id, amt: 500, mode: 'cash', d: '2026-12-17', ts: Date.now(), by: 'Admin', bal: 0 });
+  U = { role: 'a', owner: true };
+  tab = 'rc';
+  __v66AdminRcHtml = staff();
+  U = { role: 'c', phone: '9494201305' };
+  window.cTab = 'passbook';
+  tab = '';
+  __v66ClientPbHtml = client();
+  S.rcpts = S.rcpts.filter(x => x.id !== 'RCPT_V66_LIVE');
+  window.cTab = 'agreement';
+  __v66ClientAgrHtml = client();
+
+  // Verhoeff 12-digit Aadhaar checksum validator: reject dummy/fake numbers, accept exactly 1 valid check digit per prefix
+  __v66BadAadhaar1 = isValidVerhoeffAadhaar('123456789012');
+  __v66BadAadhaar2 = isValidVerhoeffAadhaar('222222222222');
+  __v66BadAadhaar3 = isValidVerhoeffAadhaar('000000000000');
+  __v66ValidCheckCount = Array.from({ length: 10 }, (_, k) => isValidVerhoeffAadhaar('49876543210' + k)).filter(Boolean).length;
+
+  // KYC Dossier PDF + Agreement PDF + #vd-kyc verifyDocView must render cleanly
+  printKycDossierDoc('2dumvpew');
+  printAgreementDoc('2dumvpew');
+  __v66KycVerifyPendingHtml = verifyDocView('kyc', '2dumvpew');
+`, context);
+assert.ok(__v66ShowRArchHtml.includes('RCPT_V66_ARCH') && !__v66ShowRArchHtml.includes('S.rcpts.find'), 'showR modal must NOT reference private S.rcpts in onclick');
+assert.strictEqual(context.__v66PrintArchOk, true, 'printReceiptDoc must handle missing/archived members & string IDs without crashing');
+assert.ok(context.__v66AdminRcHtml.includes('showR(') && context.__v66AdminRcHtml.includes('printReceiptDoc('), 'Admin Receipts tab must include View Receipt & 1-click PDF buttons');
+assert.ok(!context.__v66ClientPbHtml.includes('S.rcpts.find'), 'Client passbook receipts must NOT reference private S.rcpts in onclick');
+assert.ok(context.__v66ClientAgrHtml.includes('printKycDossierDoc(') && context.__v66ClientAgrHtml.includes('printAgreementDoc('), 'Agreement & KYC tab must expose KYC Dossier PDF & Agreement PDF downloads');
+assert.strictEqual(context.__v66BadAadhaar1, false, 'Verhoeff validator must reject Aadhaar starting with 1');
+assert.strictEqual(context.__v66BadAadhaar2, false, 'Verhoeff validator must reject all-identical dummy Aadhaar');
+assert.strictEqual(context.__v66BadAadhaar3, false, 'Verhoeff validator must reject all-zero dummy Aadhaar');
+assert.strictEqual(context.__v66ValidCheckCount, 1, 'Verhoeff validator must accept exactly 1 true check digit out of 10');
+assert.ok(context.__v66KycVerifyPendingHtml.includes('Official KYC'), 'verifyDocView must support #vd-kyc verification route');
+console.log('[PASS] v66 Receipt View/PDF fixes, Anti-Fake Verhoeff Aadhaar & KYC Dossier PDF verified.');
 
 console.log('[PASS] Green Promissory Note (both sides + Green/White option) & Demo Client Portal sandbox UI verified.');
 console.log('ALL VIEWS AND TABS RENDERED WITH ZERO RUNTIME ERRORS! ✓');

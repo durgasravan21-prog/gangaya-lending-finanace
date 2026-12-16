@@ -278,7 +278,7 @@ const _GW_VERIFIED_SYM = Symbol('gangaya_gw_verified');
 let _gwOrder = null, _gwExpired = false, _gwAwaitingAdmin = false, _lastGwSuccess = null, _gwTimer = null, _gwPollTimer = null, _gwAppLaunched = false, _gwSelectedApp = 'PhonePe', _gwFocusBound = false;
 let _pendingCustOtp = null, _pending2fa = null, _custToken = '', _custAuthHash = '', _loginCaptcha = null, _ephemeralEmailSession = false, _urgProofCache1 = '', _urgProofCache2 = '';
 let _modalLocked = false, _dlgCancelBound = false, _ptConsumeInFlight = false, _expiredLinkContext = null;
-const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v65';
+const ADMIN_PHONE='9000000000',UPI_ID='gangaya@upi',VER='v2.2',CLIENT_APP_VER='v66';
 let _staffToken = '';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -731,24 +731,34 @@ const save=(opts)=>{
 };
 
 async function syncAndNotifyAdmin(event, payload) {
-  if (typeof safeFetch !== 'function') return;
+  if (typeof safeFetch !== 'function') return { ok: true };
   if (typeof window !== 'undefined') window.__localMutSeq = (window.__localMutSeq || 0) + 1;
   if (!(typeof U !== 'undefined' && U && U.role === 'c')) {
     try { localStorage.setItem('g_db', JSON.stringify(S)); } catch (e) {}
   }
   const authPart = getApiAuthPayload();
+  let dbOut = { ok: true };
   try {
     clearTimeout(syncTimer);
     if (isStaff() || authPart._auth) {
-      await safeFetch('/api/db', {
+      const dbRes = await safeFetch('/api/db', {
         method: 'POST',
         credentials: 'same-origin',
         headers: getStaffHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(Object.assign({}, S, authPart))
       });
+      const parsed = dbRes ? await dbRes.json().catch(() => null) : null;
+      if (!dbRes || !dbRes.ok || (parsed && parsed.ok === false)) {
+        return { ok: false, status: dbRes ? dbRes.status : 500, error: (parsed && parsed.error) || tr('Server rejected request', 'సర్వర్ అభ్యర్థనను తిరస్కరించింది') };
+      }
+      if (parsed && parsed._rev) S._rev = Number(parsed._rev);
+      if (parsed && parsed.custToken && typeof setCustomerToken === 'function') setCustomerToken(parsed.custToken);
       if (window.appNet) { window.appNet.syncPending = false; window.appNet.online = true; window.appNet.lastSyncAt = Date.now(); }
+      dbOut = parsed || { ok: true };
     }
-  } catch (e) {}
+  } catch (e) {
+    return { ok: false, error: (e && e.message) || 'Network error' };
+  }
   try {
     safeFetch('/api/mail-notify', {
       method: 'POST',
@@ -757,6 +767,7 @@ async function syncAndNotifyAdmin(event, payload) {
       body: JSON.stringify(Object.assign({ event, payload: payload || {} }, authPart))
     }).catch(() => {});
   } catch (e) {}
+  return dbOut;
 }
 
 window.deferredPwaPrompt = null;
@@ -1128,7 +1139,7 @@ if (_isRealBrowserDom && typeof document !== 'undefined' && document.addEventLis
   window.__gfClickGuardInstalled = true;
   const _sigCooldowns = new Map();
   const _burstTs = [];
-  const _harmlessClickRe = /^(closeM|scrollEpStrip|toggleFaq|thm|lng|toggleA11y|setA|updateCalcValues|updatePayPreview|setHomePlanCat|setRemFilter|setRemVillage|reset|selectCalcPlan|jumpToNextDueEp|toggleEpView|setListPage|toggleShowAllList|selectGatewayApp|toggleFcPayoutMode|setPayStep|autoCalcPNoteWeekly|updatePNoteLive|goBrandHome|window\.cTab=|go\()/;
+  const _harmlessClickRe = /^(closeM|scrollEpStrip|toggleFaq|thm|lng|toggleA11y|setA|updateCalcValues|updatePayPreview|setHomePlanCat|setRemFilter|setRemVillage|reset|selectCalcPlan|jumpToNextDueEp|toggleEpView|setListPage|toggleShowAllList|selectGatewayApp|toggleFcPayoutMode|setPayStep|autoCalcPNoteWeekly|updatePNoteLive|goBrandHome|openLoanApplyGate|openPendingAdminNoticeById|showR|shareR|printReceiptDoc|printReceiptById|printPassbookDoc|printAgreementDoc|printNocDoc|printTrustCertificate|printDepositCertificate|printKycDossierDoc|printPromissoryNoteById|printPromissoryNoteDoc|printMonthlyTable|printGatewayReceipt|viewP|dlP|viewDepositProof|window\.cTab=|go\()/;
   document.addEventListener('click', (ev) => {
     const t = ev && ev.target;
     const btn = (t && typeof t.closest === 'function')
@@ -3541,7 +3552,7 @@ function clearClientAuthCaches(){
       if(window.appNet){window.appNet.syncPending=false;window.appNet.saveError=null;}
     }
     if(typeof caches!=='undefined'&&caches.keys){
-      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v65')).map(k=>caches.delete(k)))).catch(()=>{});
+      caches.keys().then(ks=>Promise.all(ks.filter(k=>!k.includes('v66')).map(k=>caches.delete(k)))).catch(()=>{});
     }
   }catch(e){}
 }
@@ -7375,7 +7386,7 @@ function renderAdminActionCenter(wf) {
       ${wf.pnotesPending.slice(0,3).map(n => `<div class="nf-wf-qrow">
         <div><b>${esc(n.bName)}</b> · <b>${inr(n.amt)}</b><div class="mute" style="font-size:11px">${n.docType==='agreement'?tr('Manual Agreement','ఒప్పందం'):tr('Promissory Note','ప్రామిసరీ నోట్')} · ${esc(n.place||'-')}</div></div>
         <div class="row" style="gap:4px">
-          <button class="ghost" style="padding:4px 8px;font-size:11.5px" onclick="printPromissoryNoteDoc((S.pnotes||[]).find(x=>x.id==='${n.id}'))">${tr('PDF','PDF')}</button>
+          <button class="ghost" style="padding:4px 8px;font-size:11.5px" onclick="printPromissoryNoteById('${n.id}')">${tr('PDF','PDF')}</button>
           <button class="gold" style="padding:4px 8px;font-size:11.5px" onclick="approvePNote('${n.id}',false)">${tr('Approve ✓','ఆమోదించు ✓')}</button>
           <button class="ghost" style="padding:4px 8px;font-size:11.5px;color:var(--bad);border-color:var(--bad)" onclick="rejectPNotePrompt('${n.id}')">✕</button>
         </div>
@@ -7627,7 +7638,7 @@ function renderMonthlyTracking() {
   const monthName = monthNames[parseInt(mo, 10) - 1] + ' ' + yr;
 
   return `
-    <div id="apply-loan-card" class="card" style="border-top:3px solid var(--brass)">
+    <div class="card" style="border-top:3px solid var(--brass)">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
         <div>
           <h2 style="font-size:22px">${tr('Monthly Microfinance Performance & Tracking', 'నెలవారీ మైక్రోఫైనాన్స్ ట్రాకింగ్ & నివేదికలు')}</h2>
@@ -10298,8 +10309,8 @@ function downloadQrCard(text, fname) {
 }
 
 const rid=()=>{const n=Math.floor(Math.random()*900000+100000);return 'RCPT'+n};
-function rcptBody(r){const m=mem(r.mid);const vUrl=(typeof location!=='undefined'?location.origin+location.pathname:'https://gangaya-money-lending.vercel.app/')+'#vr-'+r.id;const svg=buildQrSvg(vUrl,120);return `<div style="text-align:center;padding:10px 0"><small style="letter-spacing:1px;color:var(--mute)">GANGAYA FINANCE</small><h2 style="margin:4px 0">${tr('Official Receipt','అధికారిక రసీదు')}</h2><b class="amt" style="font-size:32px">${inr(r.amt)}</b><div class="mute">${r.d} · ${r.mode==='upi'?'UPI':'Cash'} ${r.utr?'· '+esc(r.utr):''}</div></div>
-<div class="item"><span class="mute">${tr('Borrower','రుణగ్రహీత')}</span><b>${esc(nm(m))}</b></div><div class="item"><span class="mute">${tr('Village','గ్రామం')}</span><b>${esc(vl(vil(m.vid)))}</b></div><div class="item"><span class="mute">${tr('Collector','వసూలు చేసినవారు')}</span><b>${esc(r.by)}</b></div><div class="item"><span class="mute">${tr('Remaining due','మిగిలిన బకాయి')}</span><b>${inr(r.bal)}</b></div><div class="item"><span class="mute">${tr('Receipt #','రసీదు #')}</span><code>${r.id}</code></div>
+function rcptBody(r){const m=mem(r.mid)||{id:r.mid||'MEMBER',name:r.memberName||'Member',vid:''};const v=m.vid?vil(m.vid):null;const vUrl=(typeof location!=='undefined'?location.origin+location.pathname:'https://gangaya-money-lending.vercel.app/')+'#vr-'+r.id;const svg=buildQrSvg(vUrl,120);return `<div style="text-align:center;padding:10px 0"><small style="letter-spacing:1px;color:var(--mute)">GANGAYA FINANCE</small><h2 style="margin:4px 0">${tr('Official Receipt','అధికారిక రసీదు')}</h2><b class="amt" style="font-size:32px">${inr(r.amt)}</b><div class="mute">${esc(r.d||'-')} · ${r.mode==='upi'?'UPI':'Cash'} ${r.utr?'· '+esc(r.utr):''}</div></div>
+<div class="item"><span class="mute">${tr('Borrower','రుణగ్రహీత')}</span><b>${esc(nm(m))}</b></div><div class="item"><span class="mute">${tr('Village','గ్రామం')}</span><b>${v?esc(vl(v)):'-'}</b></div><div class="item"><span class="mute">${tr('Collector','వసూలు చేసినవారు')}</span><b>${esc(r.by||'Staff')}</b></div><div class="item"><span class="mute">${tr('Remaining due','మిగిలిన బకాయి')}</span><b>${inr(r.bal||0)}</b></div><div class="item"><span class="mute">${tr('Receipt #','రసీదు #')}</span><code>${esc(r.id)}</code></div>
 <div id="rqr" class="nf-qr-wrap">${svg}</div><p class="mute" style="text-align:center;font-size:11px">${tr('Scan to verify authenticity · Gangaya Finance Ledger','నిజమైన రసీదుని సరిచూసేందుకు స్కాన్ చేయండి')}</p>`}
 
 /* ---------- Isolated Document Printing Engine (Never prints the host web page) ---------- */
@@ -10342,11 +10353,9 @@ function printIsolatedDoc(title, bodyHtml, opts) {
   const borderCol = isGreenPaper ? '#1b5e20' : '#141414';
   const signPerPage = (!singlePage && opts && opts.signPerPage) ? opts.signPerPage : null;
   const pageSignHtml = signPerPage ? buildPerPageSignHtml(signPerPage) : '';
-  const w = window.open('', '_blank', 'width=860,height=920,menubar=no,toolbar=no,location=no,status=no');
-  if (!w) {
-    alert(tr('Please allow popups to download or print documents as PDF.', 'దయచేసి PDF ప్రింట్ చేయడానికి పాప్-అప్‌లను అనుమతించండి.'));
-    return;
-  }
+  const w = (opts && opts.win && !opts.win.closed)
+    ? opts.win
+    : (typeof window !== 'undefined' && typeof window.open === 'function' ? window.open('', '_blank', 'width=860,height=920,menubar=no,toolbar=no,location=no,status=no') : null);
   const wrappedBody = pageSignHtml
     ? `<table class="nf-print-shell"><tbody class="nf-print-shell-body"><tr><td class="nf-print-shell-td">${bodyHtml}</td></tr></tbody><tfoot class="nf-print-shell-foot"><tr><td class="nf-print-shell-td">${pageSignHtml}</td></tr></tfoot></table>`
     : bodyHtml;
@@ -10517,16 +10526,45 @@ function printIsolatedDoc(title, bodyHtml, opts) {
         } catch (e) {}
       }
       setTimeout(() => {
-        window.focus();
-        window.print();
+        try { window.focus(); } catch (e) {}
+        try { window.print(); } catch (e) {}
       }, 400);
     });
   <\/script>
 </body>
 </html>`;
-  w.document.open();
-  w.document.write(html);
-  w.document.close();
+  if (w) {
+    try {
+      w.document.open();
+      w.document.write(html);
+      w.document.close();
+      return;
+    } catch (e) {}
+  }
+  // Popup-blocked / standalone PWA / async PDF fallback: print seamlessly using an isolated iframe
+  if (typeof document !== 'undefined' && document.body) {
+    try {
+      let ifr = document.getElementById('gf_print_frame');
+      if (ifr && ifr.parentNode) ifr.parentNode.removeChild(ifr);
+      ifr = document.createElement('iframe');
+      ifr.id = 'gf_print_frame';
+      ifr.setAttribute('aria-hidden', 'true');
+      ifr.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none;';
+      document.body.appendChild(ifr);
+      const idoc = ifr.contentWindow && ifr.contentWindow.document;
+      if (idoc) {
+        idoc.open();
+        idoc.write(html);
+        idoc.close();
+        setTimeout(() => {
+          try { ifr.contentWindow.focus(); ifr.contentWindow.print(); } catch (err) {}
+        }, 450);
+        if (typeof toast === 'function') toast(tr('Opening PDF print dialog...', 'PDF ప్రింట్ సిద్ధమవుతోంది...'));
+        return;
+      }
+    } catch (err) {}
+  }
+  if (typeof toast === 'function') toast(tr('Please allow popups or use your browser Print menu to save PDF.', 'దయచేసి PDF సేవ్ చేయడానికి పాప్-అప్‌లను అనుమతించండి.'));
 }
 const printDocument = (bodyHtml, title, opts) => printIsolatedDoc(title, bodyHtml, opts);
 
@@ -10607,12 +10645,20 @@ function renderAgreementKycSectionHtml(m, opts) {
   </div>`;
 }
 
-function printReceiptDoc(r) {
-  if (!r) return;
-  const m = mem(r.mid) || { name: 'Member', te: '', phone: '', vid: '' };
-  const v = vil(m.vid);
+function printReceiptDoc(rOrId) {
+  const r = typeof rOrId === 'string'
+    ? ((S.rcpts || []).find(x => x && x.id === rOrId) || (() => {
+        const tx = (S.txns || []).find(t => t && t.type === 'pay' && (t.id === rOrId || t.rcptId === rOrId));
+        return tx ? { id: rOrId, tid: tx.id, mid: tx.mid, amt: tx.amt, mode: tx.mode || 'cash', utr: tx.utr || '', d: tx.d || ist(), ts: tx.ts || Date.now(), by: tx.by || 'Staff', bal: 0 } : null;
+      })())
+    : rOrId;
+  if (!r) return typeof toast === 'function' && toast(tr('Receipt not found', 'రసీదు కనుగొనబడలేదు'));
+  const m = mem(r.mid) || { id: r.mid || 'MEMBER', name: r.memberName || 'Member', te: '', phone: r.phone || '', vid: '' };
+  const mIdUpper = String(m.id || r.mid || 'MEMBER').toUpperCase();
+  const v = m.vid ? vil(m.vid) : null;
   const verifyUrl = location.origin + location.pathname + '#vr-' + r.id;
   const qrHtml = buildQrSvg(verifyUrl, 86) || `<img src="https://api.qrserver.com/v1/create-qr-code/?size=96x96&data=${encodeURIComponent(verifyUrl)}" alt="Verification QR" style="width:84px;height:84px">`;
+  const tsTxt = r.ts ? (new Date(r.ts).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST') : esc(r.d || '-');
   const html = `
     <div style="display:flex;justify-content:space-between;align-items:center;background:#141414;color:#ffffff;padding:16px 20px;border-radius:6px;border-bottom:3px solid #E50914;margin-bottom:18px">
       <div>
@@ -10621,7 +10667,7 @@ function printReceiptDoc(r) {
       </div>
       <div style="text-align:right">
         <div style="font-size:12px;font-weight:800;color:#ffffff;text-transform:uppercase">${tr('OFFICIAL PAYMENT RECEIPT','అధికారిక చెల్లింపు రసీదు')}</div>
-        <div style="font-size:11px;color:#B3B3B3;margin-top:2px">Ref #${esc(r.id)} · ${r.d}</div>
+        <div style="font-size:11px;color:#B3B3B3;margin-top:2px">Ref #${esc(r.id)} · ${esc(r.d || '-')}</div>
       </div>
     </div>
 
@@ -10629,8 +10675,8 @@ function printReceiptDoc(r) {
       <div>
         <div style="font-size:10.5px;color:#525252;font-weight:700;text-transform:uppercase;letter-spacing:0.6px">${tr('Borrower Details','రుణగ్రహీత వివరాలు')}</div>
         <div style="font-size:17px;font-weight:800;color:#141414;margin-top:2px">${esc(nm(m))}</div>
-        <div style="font-size:12px;color:#404040">Khata #${esc(m.id.toUpperCase())} · Ph: ${esc(m.phone)}</div>
-        <div style="font-size:12px;color:#404040">Village: ${esc(vl(v))} (${day(v.day)})</div>
+        <div style="font-size:12px;color:#404040">Khata #${esc(mIdUpper)}${m.phone ? ' · Ph: ' + esc(m.phone) : ''}</div>
+        <div style="font-size:12px;color:#404040">Village: ${v ? `${esc(vl(v))} (${day(v.day)})` : '-'}</div>
       </div>
       <div style="text-align:right">
         <div style="font-size:10.5px;color:#525252;font-weight:700;text-transform:uppercase;letter-spacing:0.6px">${tr('Amount Received','స్వీకరించిన మొత్తం')}</div>
@@ -10658,11 +10704,11 @@ function printReceiptDoc(r) {
         </tr>
         <tr>
           <td><b>Remaining Loan Balance</b></td>
-          <td><b class="amt" style="font-size:15px;color:${r.bal>0?'#E50914':'#15803d'}">${inr(r.bal)}</b></td>
+          <td><b class="amt" style="font-size:15px;color:${Number(r.bal||0)>0?'#E50914':'#15803d'}">${inr(r.bal || 0)}</b></td>
         </tr>
         <tr>
           <td><b>Transaction Timestamp</b></td>
-          <td>${new Date(r.ts).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST</td>
+          <td>${tsTxt}</td>
         </tr>
       </tbody>
     </table>
@@ -10682,8 +10728,9 @@ function printReceiptDoc(r) {
       </div>
     </div>
   `;
-  printIsolatedDoc(`Receipt #${r.id} - Gangaya Finance`, html);
+  printIsolatedDoc(`Receipt #${r.id} - Gangaya Finance`, html, { win: arguments[1] && arguments[1].win });
 }
+const printReceiptById = (id) => printReceiptDoc(id);
 
 function printPassbookDoc(m) {
   if (!m) return;
@@ -10785,86 +10832,205 @@ function printPassbookDoc(m) {
   `;
   printIsolatedDoc(`Passbook_${m.id.toUpperCase()}_Gangaya_Finance`, html);
 }
-function printAgreementDoc(m) {
+function needsKycMediaFetch(k) {
+  if (!k || typeof fetch !== 'function') return false;
+  return Boolean((k.hasAadhar && !(k.aadharPhoto || k.photo)) || (k.hasXerox && !k.xeroxPhoto) || (k.hasSign && !k.digSign) || (k.hasPhoto && !k.photo));
+}
+function printAgreementDoc(mOrId) {
+  const m = typeof mOrId === 'string' ? mem(mOrId) : mOrId;
   if (!m) return;
-  const l = loanOf(m), v = vil(m.vid), d = due(m);
-  const sigDate = m.consent ? new Date(m.consent.ts).toLocaleDateString('en-IN') : ist();
-  const k = (S.kyc && S.kyc[m.id]) || {};
-  const sigImgSafe = safeMediaUrl(k.digSign);
-  const html = `
-    <div style="display:flex;justify-content:space-between;align-items:center;background:#141414;color:#ffffff;padding:16px 20px;border-radius:6px;border-bottom:3px solid #E50914;margin-bottom:18px">
-      <div>
-        <div style="font-family:'Bebas Neue',sans-serif;font-size:28px;letter-spacing:2px;color:#E50914;line-height:1">GANGAYA FINANCE</div>
-        <div style="font-size:11px;color:#B3B3B3;letter-spacing:0.8px;text-transform:uppercase;margin-top:2px">Private Community Credit · Est. 1992 · Andhra Pradesh</div>
-      </div>
-      <div style="text-align:right">
-        <div style="font-size:12px;font-weight:800;color:#ffffff;text-transform:uppercase">${tr('LOAN FACILITY AGREEMENT','రుణ సదుపాయ ఒప్పందం')}</div>
-        <div style="font-size:11px;color:#B3B3B3;margin-top:2px">Ref #AGR-${esc(m.id.toUpperCase())}</div>
-      </div>
-    </div>
-
-    <div style="background:#f7f7f7;border:1px solid #dddddd;border-left:4px solid #E50914;border-radius:6px;padding:14px 18px;margin-bottom:16px;font-size:13px;line-height:1.7">
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-        <div><b>Borrower Name:</b> ${esc(nm(m))}</div>
-        <div><b>Khata Number:</b> #${esc(m.id.toUpperCase())}</div>
-        <div><b>Mobile Number:</b> ${esc(m.phone)}</div>
-        <div><b>Village / Collection Center:</b> ${esc(vl(v))} (${day(v.day)})</div>
-        <div><b>Principal Disbursed:</b> ${inr(l.amt)}</div>
-        <div><b>Total Repayable:</b> ${inr(l.repay)}</div>
-        <div><b>Weekly Installment:</b> ${inr(l.inst)}</div>
-        <div><b>Tenure & Frequency:</b> Weekly on ${day(v.day)}</div>
-      </div>
-    </div>
-
-    ${renderAgreementKycSectionHtml(m, { forPrint: true })}
-
-    <div style="font-size:12px;line-height:1.6;margin-bottom:18px">
-      <h3 style="font-size:14px;margin-bottom:8px;color:#141414">Terms and Conditions / నిబంధనలు మరియు షరతులు:</h3>
-      <ol style="margin:0 0 0 18px;padding:0;color:#333333">
-        <li style="margin-bottom:6px"><b>Weekly Repayment Commitment:</b> The borrower agrees to pay the agreed installment amount (${inr(l.inst)}) promptly every week on the scheduled collection day (${day(v.day)}) to the authorized field officer or via official UPI.</li>
-        <li style="margin-bottom:6px"><b>Official Receipts:</b> Every repayment shall be acknowledged by Gangaya Finance through an instant official digital receipt containing a verification QR code.</li>
-        <li style="margin-bottom:6px"><b>Pre-closure Without Penalty:</b> The borrower is entitled to repay the entire remaining balance (${inr(d)}) in advance without any penalty, foreclosure charges, or lock-in fee.</li>
-        <li style="margin-bottom:6px"><b>Truthful Representation:</b> The borrower confirms that all provided personal information, address, and KYC details above are accurate and truthful.</li>
-        <li style="margin-bottom:6px"><b>Dispute Resolution:</b> In case of any dispute or payment mismatch, the entries recorded in the official Gangaya Finance ledger and verified UPI UTR references shall serve as binding proof.</li>
-      </ol>
-    </div>
-
-    <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:14px;margin-top:24px;padding-top:16px;border-top:1px dashed #cccccc">
-      <div style="display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap">
+  const kPre = (S.kyc && S.kyc[m.id]) || {};
+  const mustFetch = typeof ensureKycMedia === 'function' && needsKycMediaFetch(kPre);
+  const preWin = (mustFetch && !_isTestMode && typeof window !== 'undefined' && typeof window.open === 'function')
+    ? window.open('', '_blank', 'width=860,height=920,menubar=no,toolbar=no,location=no,status=no')
+    : null;
+  const finishPrint = () => {
+    const l = loanOf(m), v = vil(m.vid), d = due(m);
+    const sigDate = m.consent ? new Date(m.consent.ts).toLocaleDateString('en-IN') : ist();
+    const k = (S.kyc && S.kyc[m.id]) || {};
+    const sigImgSafe = safeMediaUrl(k.digSign);
+    const html = `
+      <div style="display:flex;justify-content:space-between;align-items:center;background:#141414;color:#ffffff;padding:16px 20px;border-radius:6px;border-bottom:3px solid #E50914;margin-bottom:18px">
         <div>
-          <div style="border-bottom:2px solid #141414;width:200px;margin-bottom:6px;padding-bottom:4px;font-weight:800">
-            ${sigImgSafe ? `<img src="${sigImgSafe}" alt="Signature" style="max-height:42px;display:block;margin-bottom:2px">` : ''}${esc(nm(m))}
-          </div>
-          <div style="font-size:11px;color:#404040">
-            <b>Borrower Signature / Digital Auth</b><br>
-            Mobile: ${esc(m.phone)} · Date: ${sigDate}
-          </div>
+          <div style="font-family:'Bebas Neue',sans-serif;font-size:28px;letter-spacing:2px;color:#E50914;line-height:1">GANGAYA FINANCE</div>
+          <div style="font-size:11px;color:#B3B3B3;letter-spacing:0.8px;text-transform:uppercase;margin-top:2px">Private Community Credit · Est. 1992 · Andhra Pradesh</div>
         </div>
-        <div style="width:106px;height:78px;border:1.5px solid #404040;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;text-align:center;font-size:9.5px;color:#333333;padding:5px">
-          <b>Left Thumb (LTI)</b>
-          <span>ఎడమ బొటనవేలు</span>
+        <div style="text-align:right">
+          <div style="font-size:12px;font-weight:800;color:#ffffff;text-transform:uppercase">${tr('LOAN FACILITY AGREEMENT','రుణ సదుపాయ ఒప్పందం')}</div>
+          <div style="font-size:11px;color:#B3B3B3;margin-top:2px">Ref #AGR-${esc(m.id.toUpperCase())}</div>
         </div>
       </div>
-      <div class="seal-box">
-        <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#E50914">GANGAYA FINANCE</div>
-        <div style="font-size:12px;font-weight:800;color:#141414;margin:4px 0">EXECUTED & SEALED</div>
-        <div style="font-size:9px;color:#525252">Managing Proprietor</div>
-      </div>
-    </div>
 
-    <div style="margin-top:16px;padding-top:14px;border-top:1px dashed #cccccc;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
-      ${buildDocQrFooterHtml('vd-agr-' + m.id, 'Scan QR for Latest Live Agreement, KYC & Loan Balance', 'తాజా లోన్ & KYC వివరాలకు QR స్కాన్ చేయండి', 'AGR-' + m.id.toUpperCase())}
-    </div>
-  `;
-  printIsolatedDoc(`Agreement_${m.id.toUpperCase()}_Gangaya_Finance`, html, {
-    signPerPage: {
-      signerName: nm(m),
-      dateStr: sigDate,
-      lang: 'bi',
-      includeLti: true,
-      refText: 'Ref #AGR-' + m.id.toUpperCase()
-    }
-  });
+      <div style="background:#f7f7f7;border:1px solid #dddddd;border-left:4px solid #E50914;border-radius:6px;padding:14px 18px;margin-bottom:16px;font-size:13px;line-height:1.7">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <div><b>Borrower Name:</b> ${esc(nm(m))}</div>
+          <div><b>Khata Number:</b> #${esc(m.id.toUpperCase())}</div>
+          <div><b>Mobile Number:</b> ${esc(m.phone)}</div>
+          <div><b>Village / Collection Center:</b> ${esc(vl(v))} (${day(v.day)})</div>
+          <div><b>Principal Disbursed:</b> ${inr(l.amt)}</div>
+          <div><b>Total Repayable:</b> ${inr(l.repay)}</div>
+          <div><b>Weekly Installment:</b> ${inr(l.inst)}</div>
+          <div><b>Tenure & Frequency:</b> Weekly on ${day(v.day)}</div>
+        </div>
+      </div>
+
+      ${renderAgreementKycSectionHtml(m, { forPrint: true })}
+
+      <div style="font-size:12px;line-height:1.6;margin-bottom:18px">
+        <h3 style="font-size:14px;margin-bottom:8px;color:#141414">Terms and Conditions / నిబంధనలు మరియు షరతులు:</h3>
+        <ol style="margin:0 0 0 18px;padding:0;color:#333333">
+          <li style="margin-bottom:6px"><b>Weekly Repayment Commitment:</b> The borrower agrees to pay the agreed installment amount (${inr(l.inst)}) promptly every week on the scheduled collection day (${day(v.day)}) to the authorized field officer or via official UPI.</li>
+          <li style="margin-bottom:6px"><b>Official Receipts:</b> Every repayment shall be acknowledged by Gangaya Finance through an instant official digital receipt containing a verification QR code.</li>
+          <li style="margin-bottom:6px"><b>Pre-closure Without Penalty:</b> The borrower is entitled to repay the entire remaining balance (${inr(d)}) in advance without any penalty, foreclosure charges, or lock-in fee.</li>
+          <li style="margin-bottom:6px"><b>Truthful Representation:</b> The borrower confirms that all provided personal information, address, and KYC details above are accurate and truthful.</li>
+          <li style="margin-bottom:6px"><b>Dispute Resolution:</b> In case of any dispute or payment mismatch, the entries recorded in the official Gangaya Finance ledger and verified UPI UTR references shall serve as binding proof.</li>
+        </ol>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:14px;margin-top:24px;padding-top:16px;border-top:1px dashed #cccccc">
+        <div style="display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap">
+          <div>
+            <div style="border-bottom:2px solid #141414;width:200px;margin-bottom:6px;padding-bottom:4px;font-weight:800">
+              ${sigImgSafe ? `<img src="${sigImgSafe}" alt="Signature" style="max-height:42px;display:block;margin-bottom:2px">` : ''}${esc(nm(m))}
+            </div>
+            <div style="font-size:11px;color:#404040">
+              <b>Borrower Signature / Digital Auth</b><br>
+              Mobile: ${esc(m.phone)} · Date: ${sigDate}
+            </div>
+          </div>
+          <div style="width:106px;height:78px;border:1.5px solid #404040;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;text-align:center;font-size:9.5px;color:#333333;padding:5px">
+            <b>Left Thumb (LTI)</b>
+            <span>ఎడమ బొటనవేలు</span>
+          </div>
+        </div>
+        <div class="seal-box">
+          <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#E50914">GANGAYA FINANCE</div>
+          <div style="font-size:12px;font-weight:800;color:#141414;margin:4px 0">EXECUTED & SEALED</div>
+          <div style="font-size:9px;color:#525252">Managing Proprietor</div>
+        </div>
+      </div>
+
+      <div style="margin-top:16px;padding-top:14px;border-top:1px dashed #cccccc;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+        ${buildDocQrFooterHtml('vd-agr-' + m.id, 'Scan QR for Latest Live Agreement, KYC & Loan Balance', 'తాజా లోన్ & KYC వివరాలకు QR స్కాన్ చేయండి', 'AGR-' + m.id.toUpperCase())}
+      </div>
+    `;
+    printIsolatedDoc(`Agreement_${m.id.toUpperCase()}_Gangaya_Finance`, html, {
+      win: preWin,
+      signPerPage: {
+        signerName: nm(m),
+        dateStr: sigDate,
+        lang: 'bi',
+        includeLti: true,
+        refText: 'Ref #AGR-' + m.id.toUpperCase()
+      }
+    });
+  };
+  if (mustFetch) {
+    ensureKycMedia(m.id).then(finishPrint, finishPrint);
+    return;
+  }
+  finishPrint();
+}
+
+function printKycDossierDoc(mOrId) {
+  const m = typeof mOrId === 'string' ? mem(mOrId) : mOrId;
+  if (!m) return typeof toast === 'function' && toast(tr('Member not found', 'సభ్యుడు కనుగొనబడలేదు'));
+  const kPre = (S.kyc && S.kyc[m.id]) || {};
+  const mustFetch = typeof ensureKycMedia === 'function' && needsKycMediaFetch(kPre);
+  const preWin = (mustFetch && !_isTestMode && typeof window !== 'undefined' && typeof window.open === 'function')
+    ? window.open('', '_blank', 'width=860,height=920,menubar=no,toolbar=no,location=no,status=no')
+    : null;
+  const finishKycPrint = () => {
+    const v = vil(m.vid);
+    const k = (S.kyc && S.kyc[m.id]) || {};
+    const kHist = Array.isArray((S.kycHistory || {})[m.id]) ? (S.kycHistory || {})[m.id] : [];
+    const ver = Number(k.version || kHist.length || (k.status ? 1 : 0)) || 1;
+    const aadLast4 = String(k.aadhaar || k.aadhar || m.aadhaarLast4 || '').replace(/\D+/g, '').slice(-4);
+    const isVerified = k.status === 'verified' && !k.redo;
+    const statusLabel = isVerified ? 'VERIFIED & PERMANENTLY LOCKED ✓' : (k.status === 'submitted' ? 'SUBMITTED · UNDER ADMIN REVIEW' : 'PENDING KYC');
+    const statusCol = isVerified ? '#15803d' : (k.status === 'submitted' ? '#b45309' : '#b91c1c');
+    const statusBg = isVerified ? '#dcfce7' : (k.status === 'submitted' ? '#fef3c7' : '#fee2e2');
+    const aImg = safeMediaUrl(k.aadharPhoto || k.photo || '');
+    const xImg = safeMediaUrl(k.xeroxPhoto || '');
+    const sImg = safeMediaUrl(k.digSign || '');
+    const guar = (m.guarantor && typeof m.guarantor === 'object' && m.guarantor.name) ? m.guarantor : null;
+    const kDate = k.verifiedAt ? new Date(k.verifiedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST'
+      : (k.submittedAt || k.consent ? new Date(k.submittedAt || k.consent).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST' : ist());
+    const digest = String(k.docIntegrityDigest || quickBodyHash([m.id, aadLast4, k.addr || m.address || '', ver, k.status || 'pending'].join('|')).toUpperCase());
+    const html = `
+      <div style="display:flex;justify-content:space-between;align-items:center;background:#141414;color:#ffffff;padding:16px 20px;border-radius:6px;border-bottom:3px solid #E50914;margin-bottom:16px">
+        <div>
+          <div style="font-family:'Bebas Neue',sans-serif;font-size:28px;letter-spacing:2px;color:#E50914;line-height:1">GANGAYA FINANCE</div>
+          <div style="font-size:11px;color:#B3B3B3;letter-spacing:0.8px;text-transform:uppercase;margin-top:2px">Private Community Credit · Est. 1992 · Andhra Pradesh</div>
+        </div>
+        <div style="text-align:right">
+          <div style="font-size:12px;font-weight:800;color:#ffffff;text-transform:uppercase">${tr('OFFICIAL KYC & IDENTITY VERIFICATION DOSSIER','అధికారిక KYC ధృవీకరణ పత్రం')}</div>
+          <div style="font-size:11px;color:#B3B3B3;margin-top:2px">Ref #KYC-${esc(m.id.toUpperCase())}-V${ver} · ${esc(digest)}</div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 14px;background:${statusBg};border:1.5px solid ${statusCol};border-radius:6px;margin-bottom:14px">
+        <div>
+          <b style="color:${statusCol};font-size:13px">${esc(statusLabel)}</b>
+          <div style="font-size:11px;color:#333">Version v${ver} · Recorded: ${esc(kDate)}${k.aadhaarVerhoeffOk ? ' · UIDAI Checksum Validated ✓' : ''}</div>
+        </div>
+        <span style="font-family:monospace;font-size:11px;font-weight:700;color:${statusCol}">DIGEST: ${esc(digest)}</span>
+      </div>
+
+      <div style="background:#f7f7f7;border:1px solid #dddddd;border-left:4px solid #E50914;border-radius:6px;padding:12px 16px;margin-bottom:14px;font-size:12.5px;line-height:1.65">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 14px">
+          <div><b>Borrower Full Name:</b> ${esc(nm(m))}</div>
+          <div><b>Khata Account ID:</b> #${esc(m.id.toUpperCase())}</div>
+          <div><b>Registered Mobile:</b> ${esc(m.phone || '-')}</div>
+          <div><b>Date of Birth (DOB):</b> ${esc(m.dob || 'On File')}</div>
+          <div><b>Aadhaar Number (Masked):</b> <code>${aadLast4 ? 'XXXX-XXXX-' + esc(aadLast4) : 'Pending'}</code></div>
+          <div><b>Village / Center:</b> ${v ? `${esc(vl(v))} (${day(v.day)})` : '-'}</div>
+          <div><b>Occupation:</b> ${esc(m.occupation || '-')}</div>
+          <div><b>Registered Email:</b> ${esc(m.email || '-')}</div>
+          <div style="grid-column:1/-1"><b>Verified Residential Address:</b> ${esc(k.addr || m.address || '-')}</div>
+          ${guar ? `<div style="grid-column:1/-1;border-top:1px dashed #ccc;padding-top:5px"><b>Co-Borrower / Guarantor:</b> ${esc(guar.name)}${guar.relation ? ' (' + esc(guar.relation) + ')' : ''}${guar.phone ? ' · Mob: ' + esc(guar.phone) : ''}</div>` : ''}
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr 0.85fr;gap:12px;margin-bottom:14px;break-inside:avoid;page-break-inside:avoid">
+        <div style="border:1px solid #cccccc;border-radius:6px;padding:8px;text-align:center;background:#fafafa">
+          <div style="font-size:10.5px;font-weight:800;margin-bottom:6px;text-transform:uppercase">1. Aadhaar Card Copy ${aImg ? '✓' : ''}</div>
+          ${aImg ? `<img src="${aImg}" alt="Aadhaar Photo" style="max-width:100%;max-height:150px;object-fit:contain;border-radius:4px">` : `<div style="padding:36px 0;color:#666;font-size:11px">${k.hasAadhar ? 'Verified On Server Registry ✓' : 'Not Uploaded'}</div>`}
+        </div>
+        <div style="border:1px solid #cccccc;border-radius:6px;padding:8px;text-align:center;background:#fafafa">
+          <div style="font-size:10.5px;font-weight:800;margin-bottom:6px;text-transform:uppercase">2. Signed + Thumb Xerox ${xImg ? '✓' : ''}</div>
+          ${xImg ? `<img src="${xImg}" alt="Signed Xerox" style="max-width:100%;max-height:150px;object-fit:contain;border-radius:4px">` : `<div style="padding:36px 0;color:#666;font-size:11px">${k.hasXerox ? 'Verified On Server Registry ✓' : 'Not Uploaded'}</div>`}
+        </div>
+        <div style="border:1px solid #cccccc;border-radius:6px;padding:8px;text-align:center;background:#fafafa">
+          <div style="font-size:10.5px;font-weight:800;margin-bottom:6px;text-transform:uppercase">3. Digital Sign & LTI ${sImg ? '✓' : ''}</div>
+          ${sImg ? `<img src="${sImg}" alt="Digital Signature" style="max-width:100%;max-height:86px;object-fit:contain;background:#fff;border:1px solid #e5e5e5;border-radius:3px;padding:3px">` : `<div style="padding:26px 0;color:#666;font-size:11px">${k.hasSign ? 'Signed On File ✓' : 'Pending'}</div>`}
+          <div style="margin-top:8px;border:1px dashed #666;height:42px;display:flex;align-items:center;justify-content:center;font-size:9px;color:#555">Left Thumb (LTI) Box</div>
+        </div>
+      </div>
+
+      ${kHist.length ? `
+        <div style="border:1px solid #dddddd;border-radius:6px;padding:8px 12px;margin-bottom:14px;font-size:11px;background:#fcfcfc">
+          <b>KYC Audit Version History (${kHist.length}):</b>
+          ${kHist.slice(0, 4).map(hv => `<div>v${Number(hv.version || 1)} · ${esc(String(hv.status || 'submitted').toUpperCase())} · ${esc(hv.d || (hv.ts ? new Date(hv.ts).toLocaleDateString('en-IN') : '-'))} · Aadhaar XXXX-${esc(hv.aadhaar || 'XXXX')}${hv.docIntegrityDigest ? ' · Digest ' + esc(hv.docIntegrityDigest) : ''}</div>`).join('')}
+        </div>
+      ` : ''}
+
+      <div style="margin-top:16px;padding-top:12px;border-top:1px dashed #cccccc;display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px">
+        ${buildDocQrFooterHtml('vd-kyc-' + m.id, 'Scan QR to Verify Authentic Live KYC Record', 'అసలైన KYC రికార్డును సరిచూసేందుకు స్కాన్ చేయండి', 'KYC-' + m.id.toUpperCase() + '-V' + ver)}
+        <div class="seal-box">
+          <div style="font-size:10px;font-weight:800;letter-spacing:1px;color:#E50914">GANGAYA FINANCE</div>
+          <div style="font-size:12px;font-weight:800;color:${statusCol};margin:4px 0">${isVerified ? 'KYC VERIFIED & LOCKED' : 'KYC RECORD'}</div>
+          <div style="font-size:9px;color:#525252">Anti-Fake Audit Stamp</div>
+        </div>
+      </div>
+    `;
+    printIsolatedDoc(`KYC_${m.id.toUpperCase()}_Gangaya_Finance`, html, { win: preWin });
+  };
+  if (mustFetch) {
+    ensureKycMedia(m.id).then(finishKycPrint, finishKycPrint);
+    return;
+  }
+  finishKycPrint();
 }
 
 /* Official No Dues Certificate (NOC) & Closure Letter */
@@ -11070,9 +11236,17 @@ function vPn() {
   return renderSkeletonCards(3, tr('Loading Promissory Note & Agreement Studio...', 'ప్రామిసరీ నోట్ & ఒప్పంద స్టూడియో లోడ్ అవుతోంది...'));
 }
 
-function showR(id){const r=S.rcpts.find(x=>x.id===id);if(!r)return;openM(`${rcptBody(r)}<div class="row no-print" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button><button class="ghost" onclick="shareR('${id}')">${tr('Share WhatsApp','వాట్సాప్ షేర్')}</button><button class="gold grow" onclick="printReceiptDoc(S.rcpts.find(x=>x.id==='${id}'))">${tr('Download / Print PDF','PDF డౌన్‌లోడ్ / ప్రింట్')}</button></div>`);
-setTimeout(()=>renderQrBox('#rqr',location.origin+location.pathname+'#vr-'+id,116),0)}
-function shareR(id){const r=S.rcpts.find(x=>x.id===id),m=mem(r.mid);const u=location.origin+location.pathname+'#vr-'+id;
+function showR(id){
+  let r=(S.rcpts||[]).find(x=>x&&x.id===id);
+  if(!r){
+    const tx=(S.txns||[]).find(t=>t&&t.type==='pay'&&(t.id===id||t.rcptId===id));
+    if(tx) r={id,tid:tx.id,mid:tx.mid,amt:tx.amt,mode:tx.mode||'cash',utr:tx.utr||'',d:tx.d||ist(),ts:tx.ts||Date.now(),by:tx.by||'Staff',bal:due(mem(tx.mid))};
+  }
+  if(!r) return typeof toast==='function' && toast(tr('Receipt record not found','రసీదు వివరాలు కనుగొనబడలేదు'));
+  openM(`${rcptBody(r)}<div class="row no-print" style="margin-top:10px"><button class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button><button class="ghost" onclick="shareR('${esc(r.id)}')">${tr('Share WhatsApp','వాట్సాప్ షేర్')}</button><button class="gold grow" onclick="printReceiptDoc('${esc(r.id)}')">${tr('Download / Print PDF','PDF డౌన్‌లోడ్ / ప్రింట్')}</button></div>`);
+  setTimeout(()=>renderQrBox('#rqr',location.origin+location.pathname+'#vr-'+r.id,116),0);
+}
+function shareR(id){const r=(S.rcpts||[]).find(x=>x&&x.id===id);if(!r)return;const m=mem(r.mid)||{name:r.memberName||'Member'};const u=location.origin+location.pathname+'#vr-'+id;
 const txt=`గంగయ్య ఫైనాన్స్ అధికారిక రసీదు: ${m.name} గారు చెల్లించిన మొత్తం ${inr(r.amt)}, తేదీ ${r.d}. రసీదు లింక్: ${u}`;
 window.open(`https://wa.me/?text=${encodeURIComponent(txt)}`,'_blank')}
 function renderAdminDepositDeskHtml(opts){
@@ -11258,24 +11432,25 @@ function vFd(){
 function vRc(){
 const rcQ=String(window.rcQ||'').trim().toLowerCase();
 const rcMode=window.rcMode||'all';
-const allReal=(S.rcpts||[]).filter(r=>r&&!isDemoLeakItem(r)&&(mem(r.mid)||isStaff()===false)).slice().sort((a,b)=>(b.ts||0)-(a.ts||0));
+const allReal=(S.rcpts||[]).filter(r=>r&&!isDemoLeakItem(r)).slice().sort((a,b)=>(b.ts||0)-(a.ts||0));
 const R=allReal.filter(r=>{
   if(rcMode!=='all'&&(r.mode||'cash')!==rcMode)return false;
-  if(rcQ){const m=mem(r.mid);const hay=[r.id,m?nm(m):'',m?m.phone:'',r.utr||'',r.d||''].join(' ').toLowerCase();if(!hay.includes(rcQ))return false;}
+  if(rcQ){const m=mem(r.mid);const hay=[r.id,m?nm(m):(r.memberName||''),m?m.phone:(r.phone||''),r.utr||'',r.d||''].join(' ').toLowerCase();if(!hay.includes(rcQ))return false;}
   return true;
 });
 const totalAmt=allReal.reduce((a,r)=>a+(Number(r.amt)||0),0);
 const fdProofsAll=(S.depositProofs||[]).filter(x=>x&&!isDemoLeakItem(x));
 const fdPendCnt=fdProofsAll.filter(x=>x.status==='pending').length;
 const fdVerifiedAmt=fdProofsAll.filter(x=>x.status==='verified').reduce((a,x)=>a+(Number(x.amt)||0),0);
-const rcPaged=renderListSliceWithPager('rc_list',R,r=>{const m=mem(r.mid),v=m?vil(m.vid):null;return `<div class="item gf-cv-row">
+const rcPaged=renderListSliceWithPager('rc_list',R,r=>{const m=mem(r.mid),v=m?vil(m.vid):null;const dispName=m?nm(m):(r.memberName||r.mid||'Member');const dispPhone=m?(m.phone||''):(r.phone||'');return `<div class="item gf-cv-row">
     <div>
-      <b>${esc(nm(m))}</b> <span class="mute">· ${esc(vl(v))} · ${esc(m?m.phone:'')}</span>
-      <div class="mute" style="margin-top:2px">${r.d} · <code style="color:var(--brass);font-weight:700">#RCPT-${esc(r.id)}</code> · ${r.mode==='upi'?'UPI ('+esc(r.utr||'-')+')':tr('Cash','నగదు')}</div>
+      <b>${esc(dispName)}</b> <span class="mute">${v?'· '+esc(vl(v)):''}${dispPhone?' · '+esc(dispPhone):''}</span>
+      <div class="mute" style="margin-top:2px">${esc(r.d||'-')} · <code style="color:var(--brass);font-weight:700">#RCPT-${esc(r.id)}</code> · ${r.mode==='upi'?'UPI ('+esc(r.utr||'-')+')':tr('Cash','నగదు')}</div>
     </div>
     <div class="row">
       <b class="amt" style="color:var(--ok);font-size:18px">+${inr(r.amt)}</b>
-      <button class="ghost" onclick="showR('${esc(r.id)}')">${tr('View Receipt','రసీదు చూడు')}</button>
+      <button type="button" class="ghost" onclick="showR('${esc(r.id)}')">${tr('View Receipt','రసీదు చూడు')}</button>
+      <button type="button" class="gold" onclick="printReceiptDoc('${esc(r.id)}')">${tr('PDF','PDF')}</button>
     </div>
   </div>`;},{limit:10});
 return `<div class="kpis" style="margin-bottom:14px">
@@ -11378,6 +11553,7 @@ function verifyDocView(docType, refId) {
   const titleMap = {
     passbook: tr('Official Passbook & Statement Verification', 'పాస్‌బుక్ & స్టేట్‌మెంట్ ధృవీకరణ'),
     agr: tr('Loan Agreement & KYC Verification', 'రుణ ఒప్పందం & KYC ధృవీకరణ'),
+    kyc: tr('Official KYC & Identity Verification', 'అధికారిక KYC & గుర్తింపు ధృవీకరణ'),
     noc: tr('No Dues Certificate (NOC) Verification', 'నో డ్యూస్ సర్టిఫికెట్ (NOC) ధృవీకరణ'),
     trust: tr('Trust & Credit Certificate Verification', 'ట్రస్ట్ సర్టిఫికెట్ ధృవీకరణ'),
     pay: tr('GangayaPay Payment Receipt Verification', 'GangayaPay చెల్లింపు రసీదు ధృవీకరణ'),
@@ -11388,7 +11564,7 @@ function verifyDocView(docType, refId) {
   const syncTxt = (vr && vr.syncedAt) ? (new Date(vr.syncedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST') : '';
   let detailsHtml = '';
   if (okFound) {
-    if (dt === 'passbook' || dt === 'agr' || dt === 'noc' || dt === 'trust') {
+    if (dt === 'passbook' || dt === 'agr' || dt === 'noc' || dt === 'trust' || dt === 'kyc') {
       detailsHtml = `
         <div class="item"><span>${tr('Khata / Document Ref','ఖాతా / రిఫరెన్స్')}</span><code>${esc(vr.khataId || vr.refId)}</code></div>
         <div class="item"><span>${tr('Account Holder','సభ్యుడు')}</span><b>${esc(vr.maskedName)} ${vr.maskedPhone ? '· ' + esc(vr.maskedPhone) : ''}</b></div>
@@ -11397,10 +11573,11 @@ function verifyDocView(docType, refId) {
         <div class="item"><span>${tr('Active Principal / Total Paid','అసలు / మొత్తం చెల్లించినది')}</span><b>${inr(vr.principal || 0)} · <span style="color:var(--ok)">${inr(vr.totalPaid || 0)} paid</span></b></div>
         <div class="item"><span>${tr('Latest Live Net Due Today','నేటి తాజా నిల్వ బకాయి')}</span><b style="color:${Number(vr.currentDue || 0) > 0 ? 'var(--red)' : 'var(--ok)'};font-size:18px">${inr(vr.currentDue || 0)}</b></div>
         ${vr.weeklyInst > 0 ? `<div class="item"><span>${tr('Weekly Installment / Remaining Wks','వారపు వాయిదా / మిగిలిన వారాలు')}</span><b>${inr(vr.weeklyInst)} · ${Number(vr.remWeeks || 0)} wks</b></div>` : ''}
-        ${(dt === 'agr' || dt === 'passbook') ? `
+        ${(dt === 'agr' || dt === 'passbook' || dt === 'kyc') ? `
           <div class="item"><span>${tr('KYC Verification Status','KYC ధృవీకరణ స్థితి')}</span><b style="color:${vr.kycVerified ? 'var(--ok)' : 'var(--warn)'}">${esc(vr.kycStatus || 'PENDING')}${vr.kycVersion ? ' (v' + vr.kycVersion + ')' : ''}</b></div>
-          ${vr.aadhaarLast4 ? `<div class="item"><span>${tr('Aadhaar Verified (Masked)','ఆధార్ నం.')}</span><code>${esc(vr.aadhaarLast4)}</code></div>` : ''}
+          ${vr.aadhaarLast4 ? `<div class="item"><span>${tr('Aadhaar Verified (Masked)','ఆధార్ నం.')}</span><code>${esc(vr.aadhaarLast4)}</code>${vr.aadhaarChecksumVerified ? ' · <span style="color:var(--ok);font-weight:700">UIDAI Checksum ✓</span>' : ''}</div>` : ''}
           <div class="item"><span>${tr('KYC Documents On File','KYC డాక్యుమెంట్లు')}</span><b>Photo:${vr.hasPhoto ? '✓' : '—'} · Aadhaar:${vr.hasAadhar ? '✓' : '—'} · Xerox:${vr.hasXerox ? '✓' : '—'} · Sign:${vr.hasSign ? '✓' : '—'}</b></div>
+          ${vr.docIntegrityDigest ? `<div class="item"><span>${tr('Integrity Digest','సరిచూపు కోడ్')}</span><code>${esc(vr.docIntegrityDigest)}</code></div>` : ''}
           ${vr.guarantorLinked ? `<div class="item"><span>${tr('Guarantor / Co-Borrower','హామీదారు')}</span><b>Linked ✓ (${esc(vr.guarantorNameMasked)})</b></div>` : ''}
           ${vr.dueEndDate ? `<div class="item"><span>${tr('Schedule End Date','గడువు తేదీ')}</span><b>${esc(vr.dueEndDate)}${vr.restructured ? ' (Restructured ✓)' : ''}</b></div>` : ''}
         ` : ''}
@@ -11463,7 +11640,7 @@ function verifyDocView(docType, refId) {
     </div>
   </div></main>`;
 }
-const rcptUI=m=>{const R=S.rcpts.filter(r=>r.mid===m.id).slice().sort((a,b)=>(b.ts||0)-(a.ts||0));return `<div class="card"><h3>${tr('Official receipts','అధికారిక రసీదులు')}</h3>${R.map(r=>`<div class="item"><div><b>${inr(r.amt)}</b> · ${r.d}<div class="mute"><code>${r.id}</code></div></div><button class="ghost" onclick="showR('${r.id}')">${tr('View','చూడు')}</button><button class="gold" onclick="printReceiptDoc(S.rcpts.find(x=>x.id==='${r.id}'))">${tr('PDF','PDF')}</button></div>`).join('')||emptyStateHtml({compact:true,tag:tr('NO RECEIPTS','రసీదులు లేవు'),title:tr('No official receipts yet','ఇంకా రసీదులు లేవు'),desc:tr('Verified installment payments will appear here with instant PDF download & QR verification.','మీరు చెల్లించిన వాయిదాలకు తక్షణ PDF & QR రసీదులు ఇక్కడ వస్తాయి.')})}</div>`};
+const rcptUI=m=>{const R=(S.rcpts||[]).filter(r=>r&&r.mid===m.id).slice().sort((a,b)=>(b.ts||0)-(a.ts||0));return `<div class="card"><h3>${tr('Official receipts','అధికారిక రసీదులు')}</h3>${R.map(r=>`<div class="item"><div><b>${inr(r.amt)}</b> · ${esc(r.d||'-')}<div class="mute"><code>${esc(r.id)}</code></div></div><button type="button" class="ghost" onclick="showR('${esc(r.id)}')">${tr('View','చూడు')}</button><button type="button" class="gold" onclick="printReceiptDoc('${esc(r.id)}')">${tr('PDF','PDF')}</button></div>`).join('')||emptyStateHtml({compact:true,tag:tr('NO RECEIPTS','రసీదులు లేవు'),title:tr('No official receipts yet','ఇంకా రసీదులు లేవు'),desc:tr('Verified installment payments will appear here with instant PDF download & QR verification.','మీరు చెల్లించిన వాయిదాలకు తక్షణ PDF & QR రసీదులు ఇక్కడ వస్తాయి.')})}</div>`};
 
 /* KYC, Aadhaar Photo, Signed & Thumb Xerox + Digital Signature Flow */
 const kycUI = m => {
@@ -11528,8 +11705,8 @@ const kycUI = m => {
       <div style="background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:14px;margin:14px 0;font-size:13px">
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:10px;margin-bottom:12px">
           <div><b>${tr('Residential Address', 'నివాస చిరునామా')}:</b> ${esc(k.addr || '-')}</div>
-          <div><b>${tr('Aadhaar Number', 'ఆధార్')}:</b> XXXX-XXXX-${esc(k.aadhaar || 'XXXX')}</div>
-          <div><b>${tr('Submitted Date', 'సమర్పించిన తేదీ')}:</b> ${k.consent ? new Date(k.consent).toLocaleDateString('en-IN') : '-'}</div>
+          <div><b>${tr('Aadhaar Number', 'ఆధార్')}:</b> XXXX-XXXX-${esc(k.aadhaar || 'XXXX')}${k.aadhaarVerhoeffOk ? ` <span class="chip ok" style="font-size:10px;padding:1px 6px">UIDAI ✓</span>` : ''}</div>
+          <div><b>${tr('Submitted Date', 'సమర్పించిన తేదీ')}:</b> ${k.consent ? new Date(k.consent).toLocaleDateString('en-IN') : '-'}${k.docIntegrityDigest ? ` · <code>${esc(k.docIntegrityDigest)}</code>` : ''}</div>
         </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:10px">
           <div style="background:var(--well);border:1px solid var(--line);border-radius:6px;padding:8px;text-align:center">
@@ -11549,15 +11726,34 @@ const kycUI = m => {
         ${isSubmittedLocked ? `<div class="mute" style="margin-top:10px">${tr('All submitted documents are locked while waiting for Admin verification.','అడ్మిన్ ధృవీకరణ పూర్తయ్యే వరకు ఈ వివరాలు లాక్ చేయబడ్డాయి.')}</div>` : ''}
       </div>
 
-      ${canSubmit ? `
-        <div class="row">
-          <button class="ghost" onclick="printAgreementDoc(mem('${m.id}'))">${tr('Print Agreement Xerox','జిరాక్స్ ప్రింట్')}</button>
-          <button class="gold grow" onclick="kycM_client('${m.id}')">${tr('Sign & Upload Documents Now', 'ఇప్పుడే సంతకం & డాక్స్ అప్‌లోడ్ చేయండి')}</button>
-        </div>
-      ` : ''}
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button type="button" class="ghost" onclick="printKycDossierDoc('${esc(m.id)}')">${tr('Download KYC Dossier (PDF)','KYC డాక్యుమెంట్ PDF')}</button>
+        <button type="button" class="ghost" onclick="printAgreementDoc('${esc(m.id)}')">${tr('Print Agreement Xerox','జిరాక్స్ ప్రింట్')}</button>
+        ${canSubmit ? `<button type="button" class="gold grow" onclick="kycM_client('${m.id}')">${tr('Sign & Upload Documents Now', 'ఇప్పుడే సంతకం & డాక్స్ అప్‌లోడ్ చేయండి')}</button>` : ''}
+      </div>
     </div>
   `;
 };
+
+const _vD = [
+  [0,1,2,3,4,5,6,7,8,9],[1,2,3,4,0,6,7,8,9,5],[2,3,4,0,1,7,8,9,5,6],[3,4,0,1,2,8,9,5,6,7],[4,0,1,2,3,9,5,6,7,8],
+  [5,9,8,7,6,0,4,3,2,1],[6,5,9,8,7,1,0,4,3,2],[7,6,5,9,8,2,1,0,4,3],[8,7,6,5,9,3,2,1,0,4],[9,8,7,6,5,4,3,2,1,0]
+];
+const _vP = [
+  [0,1,2,3,4,5,6,7,8,9],[1,5,7,6,2,8,3,0,9,4],[5,8,0,3,7,9,6,1,4,2],[8,9,1,6,0,4,3,5,2,7],
+  [9,4,5,3,1,2,6,8,7,0],[4,2,8,6,5,7,3,9,0,1],[2,7,9,3,8,0,6,4,1,5],[7,0,4,6,9,1,3,2,5,8]
+];
+function isValidVerhoeffAadhaar(raw) {
+  const s = String(raw || '').replace(/\s+/g, '');
+  if (!/^[2-9]\d{11}$/.test(s)) return false;
+  if (/^(\d)\1{11}$/.test(s)) return false;
+  let c = 0;
+  const rev = s.split('').reverse();
+  for (let i = 0; i < rev.length; i += 1) {
+    c = _vD[c][_vP[i % 8][Number(rev[i])]];
+  }
+  return c === 0;
+}
 
 function initKycSigPad() {
   const c = document.getElementById('kf_sig');
@@ -11570,14 +11766,24 @@ function initKycSigPad() {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   window._kycSigDrawn = false;
+  window._kycSigPoints = 0;
+  window._kycSigSpan = 0;
   let drawing = false;
+  let minX = 9999, maxX = -1, minY = 9999, maxY = -1;
   const pt = e => {
     const r = c.getBoundingClientRect();
     const t = (e.touches && e.touches[0]) ? e.touches[0] : e;
-    return { x: (t.clientX - r.left) * (c.width / r.width), y: (t.clientY - r.top) * (c.height / r.height) };
+    return { x: (t.clientX - r.left) * (c.width / (r.width || c.width)), y: (t.clientY - r.top) * (c.height / (r.height || c.height)) };
   };
-  const start = e => { drawing = true; const p = pt(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); window._kycSigDrawn = true; e.preventDefault(); };
-  const move = e => { if (!drawing) return; const p = pt(e); ctx.lineTo(p.x, p.y); ctx.stroke(); e.preventDefault(); };
+  const trackPt = p => {
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+    window._kycSigPoints = (window._kycSigPoints || 0) + 1;
+    window._kycSigSpan = Math.max(0, maxX - minX) + Math.max(0, maxY - minY);
+    if (window._kycSigPoints >= 6 && window._kycSigSpan >= 20) window._kycSigDrawn = true;
+  };
+  const start = e => { drawing = true; const p = pt(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); trackPt(p); e.preventDefault(); };
+  const move = e => { if (!drawing) return; const p = pt(e); ctx.lineTo(p.x, p.y); ctx.stroke(); trackPt(p); e.preventDefault(); };
   const stop = () => { drawing = false; };
   c.addEventListener('mousedown', start); c.addEventListener('mousemove', move); window.addEventListener('mouseup', stop);
   c.addEventListener('touchstart', start, { passive: false }); c.addEventListener('touchmove', move, { passive: false }); window.addEventListener('touchend', stop);
@@ -11590,6 +11796,8 @@ function clearKycSigPad() {
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, c.width, c.height);
   window._kycSigDrawn = false;
+  window._kycSigPoints = 0;
+  window._kycSigSpan = 0;
 }
 
 function kycM_client(id) {
@@ -11647,10 +11855,20 @@ function kycM_client(id) {
 
     <div class="row" style="margin-top:14px">
       <button class="ghost" onclick="closeM()">${tr('Cancel', 'రద్దు')}</button>
-      <button class="gold grow" onclick="saveKyc('${id}')">${tr('Submit & Lock for Admin Verify', 'సమర్పించి అడ్మిన్ ధృవీకరణకు పంపండి')}</button>
+      <button type="button" id="kyc_submit_btn" class="gold grow" onclick="saveKyc('${id}')">${tr('Submit & Lock for Admin Verify', 'సమర్పించి అడ్మిన్ ధృవీకరణకు పంపండి')}</button>
     </div>
   `);
   setTimeout(initKycSigPad, 20);
+}
+
+async function computeSafeHashHex(str) {
+  const txt = String(str || '');
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder === 'function') {
+      return await hashStr(txt);
+    }
+  } catch (e) {}
+  return quickBodyHash(txt);
 }
 
 async function saveKyc(id) {
@@ -11660,20 +11878,34 @@ async function saveKyc(id) {
     return E(tr('Documents are locked by Admin and cannot be modified.', 'డాక్యుమెంట్లు అడ్మిన్ ద్వారా లాక్ చేయబడ్డాయి.'));
   }
 
-  const a = $('#ka').value.trim();
-  let n = $('#kn').value.trim().replace(/\s+/g, '');
+  const a = ($('#ka')?.value || '').trim();
+  let n = ($('#kn')?.value || '').trim().replace(/\s+/g, '');
   const fAadhaar = $('#kf') && $('#kf').files[0];
   const fXerox = $('#kf_xerox') && $('#kf_xerox').files[0];
 
-  if (!a) return E(tr('Enter your complete residential address', 'పూర్తి చిరునామా నమోదు చేయండి'));
+  if (!a || a.length < 5) return E(tr('Enter your complete residential address (min 5 chars)', 'పూర్తి నివాస చిరునామా నమోదు చేయండి'));
 
   let last4 = existingK.aadhaar || '';
+  let aadhaarHash = existingK.aadhaarHash || '';
+  let aadhaarVerhoeffOk = Boolean(existingK.aadhaarVerhoeffOk);
   if (/^\d{12}$/.test(n)) {
+    if (!isValidVerhoeffAadhaar(n)) {
+      return E(tr('Invalid Aadhaar number (UIDAI checksum failed or dummy digits). Enter your real 12-digit Aadhaar.', 'సరైన 12 అంకెల ఆధార్ సంఖ్య నమోదు చేయండి (నకిలీ లేదా తప్పు ఆధార్ సంఖ్య అనుమతించబడదు).'));
+    }
     last4 = n.slice(-4);
-  } else if (/^X{8}\d{4}$/.test(n)) {
+    aadhaarHash = await computeSafeHashHex('GF_AAD_V1:' + n);
+    aadhaarVerhoeffOk = true;
+  } else if (/^X{8}\d{4}$/.test(n) && existingK.aadhaar) {
     last4 = n.slice(-4);
   } else if (!last4) {
     return E(tr('Enter a valid 12-digit Aadhaar number', 'సరైన 12 అంకెల ఆధార్ సంఖ్య నమోదు చేయండి'));
+  }
+
+  if (aadhaarHash && S.kyc) {
+    const dupOwner = Object.entries(S.kyc).find(([otherMid, ok]) => otherMid !== id && ok && ok.aadhaarHash && ok.aadhaarHash === aadhaarHash);
+    if (dupOwner) {
+      return E(tr('This Aadhaar number is already linked to another member account.', 'ఈ ఆధార్ సంఖ్య ఇప్పటికే మరొక సభ్యుని ఖాతాలో నమోదై ఉంది.'));
+    }
   }
 
   if (!fAadhaar && !(existingK.aadharPhoto || existingK.photo || existingK.hasAadhar)) {
@@ -11688,51 +11920,95 @@ async function saveKyc(id) {
   if (window._kycSigDrawn && sigCanvas && typeof sigCanvas.toDataURL === 'function') {
     digSign = sigCanvas.toDataURL('image/png');
   } else if (!digSign && !existingK.hasSign) {
-    return E(tr('Please draw your Digital Signature inside the white box', 'దయచేసి తెల్ల బాక్స్‌లో మీ డిజిటల్ సంతకం చేయండి'));
+    return E(tr('Please draw your real Digital Signature across the white box (not just a single dot)', 'దయచేసి తెల్ల బాక్స్‌లో స్పష్టంగా మీ డిజిటల్ సంతకం చేయండి'));
   }
 
-  if (!$('#kc').checked) {
+  if (!$('#kc')?.checked) {
     return E(tr('Please accept the declaration to continue', 'కొనసాగడానికి సమ్మతి ఇవ్వండి'));
   }
 
-  let aadharPhoto = existingK.aadharPhoto || existingK.photo || '';
-  if (fAadhaar) {
-    try {
-      aadharPhoto = await compressProofImage(fAadhaar);
-    } catch (x) {
-      return E(tr('Use a JPG, PNG or WebP image for Aadhaar photo', 'ఆధార్ ఫోటో కోసం JPG, PNG లేదా WebP ఉపయోగించండి'));
+  const lockKey = 'saveKyc_' + id;
+  if (!takeActionLock(lockKey)) return;
+  const kBtn = $('#kyc_submit_btn');
+  if (kBtn) kBtn.disabled = true;
+
+  try {
+    let aadharPhoto = existingK.aadharPhoto || existingK.photo || '';
+    if (fAadhaar) {
+      try {
+        aadharPhoto = await compressProofImage(fAadhaar, { requireRealDoc: true });
+      } catch (x) {
+        releaseActionLock(lockKey);
+        if (kBtn) kBtn.disabled = false;
+        const isFake = x && /low_res|blank_or_solid/i.test(String(x.message || ''));
+        return E(isFake
+          ? tr('Aadhaar image is blank or too low resolution — capture a clear full photo of your Aadhaar card.', 'ఆధార్ ఫోటో స్పష్టంగా లేదు లేదా ఖాళీగా ఉంది — స్పష్టమైన ఆధార్ ఫోటో అప్‌లోడ్ చేయండి.')
+          : tr('Use a JPG, PNG or WebP image for Aadhaar photo', 'ఆధార్ ఫోటో కోసం JPG, PNG లేదా WebP ఉపయోగించండి'));
+      }
     }
-  }
 
-  let xeroxPhoto = existingK.xeroxPhoto || '';
-  if (fXerox) {
-    try {
-      xeroxPhoto = await compressProofImage(fXerox);
-    } catch (x) {
-      return E(tr('Use a JPG, PNG or WebP image for Signed Xerox photo', 'జిరాక్స్ ఫోటో కోసం JPG, PNG లేదా WebP ఉపయోగించండి'));
+    let xeroxPhoto = existingK.xeroxPhoto || '';
+    if (fXerox) {
+      try {
+        xeroxPhoto = await compressProofImage(fXerox, { requireRealDoc: true });
+      } catch (x) {
+        releaseActionLock(lockKey);
+        if (kBtn) kBtn.disabled = false;
+        const isFake = x && /low_res|blank_or_solid/i.test(String(x.message || ''));
+        return E(isFake
+          ? tr('Signed Xerox image is blank or too low resolution — capture a clear photo of the signed xerox paper.', 'జిరాక్స్ ఫోటో స్పష్టంగా లేదు లేదా ఖాళీగా ఉంది — స్పష్టమైన ఫోటో అప్‌లోడ్ చేయండి.')
+          : tr('Use a JPG, PNG or WebP image for Signed Xerox photo', 'జిరాక్స్ ఫోటో కోసం JPG, PNG లేదా WebP ఉపయోగించండి'));
+      }
     }
+
+    const aadharImgHash = aadharPhoto ? await computeSafeHashHex(aadharPhoto) : (existingK.aadharImgHash || '');
+    const xeroxImgHash = xeroxPhoto ? await computeSafeHashHex(xeroxPhoto) : (existingK.xeroxImgHash || '');
+    const signImgHash = digSign ? await computeSafeHashHex(digSign) : (existingK.signImgHash || '');
+
+    if (aadharImgHash && xeroxImgHash && aadharImgHash === xeroxImgHash) {
+      releaseActionLock(lockKey);
+      if (kBtn) kBtn.disabled = false;
+      return E(tr('Aadhaar Card photo and Signed Xerox photo cannot be the same file — upload both genuine documents.', 'ఆధార్ ఫోటో మరియు సంతకం జిరాక్స్ ఒకే చిత్రం కాకూడదు — రెండు వేర్వేరు పత్రాలు అప్‌లోడ్ చేయండి.'));
+    }
+
+    const prevBackup = existingK ? Object.assign({}, existingK) : null;
+    S.kyc[id] = Object.assign({}, existingK, {
+      addr: a,
+      aadhaar: last4,
+      aadhaarHash,
+      aadhaarVerhoeffOk,
+      aadharImgHash,
+      xeroxImgHash,
+      signImgHash,
+      photo: aadharPhoto,
+      aadharPhoto,
+      xeroxPhoto,
+      digSign,
+      consent: Date.now(),
+      status: 'submitted',
+      redo: false,
+      signRequested: false,
+      redoReason: '',
+      locked: true
+    });
+
+    const syncRes = await syncAndNotifyAdmin('kyc_upload', { mid: id, addr: a, aadhaar: last4 });
+    if (syncRes && syncRes.ok === false) {
+      if (prevBackup && Object.keys(prevBackup).length) S.kyc[id] = prevBackup;
+      else delete S.kyc[id];
+      releaseActionLock(lockKey);
+      if (kBtn) kBtn.disabled = false;
+      return E(syncRes.error || tr('KYC validation failed on server. Check documents and retry.', 'KYC వివరాలు సరిగా లేవు — దయచేసి సరిచూసి మళ్లీ పంపండి.'));
+    }
+    closeM();
+    chime();
+    toast(tr('Aadhaar, Signed Xerox & Signature verified & submitted! Pending Admin review.', 'ఆధార్, సంతకం జిరాక్స్ & సంతకం సమర్పించబడ్డాయి! అడ్మిన్ ధృవీకరణలో ఉన్నాయి.'));
+    draw();
+  } catch (err) {
+    releaseActionLock(lockKey);
+    if (kBtn) kBtn.disabled = false;
+    return E(tr('Unexpected error validating KYC documents. Please retry.', 'KYC లో లోపం జరిగింది. దయచేసి మళ్లీ ప్రయత్నించండి.'));
   }
-
-  S.kyc[id] = Object.assign({}, existingK, {
-    addr: a,
-    aadhaar: last4,
-    photo: aadharPhoto,
-    aadharPhoto,
-    xeroxPhoto,
-    digSign,
-    consent: Date.now(),
-    status: 'submitted',
-    redo: false,
-    signRequested: false,
-    redoReason: '',
-    locked: true
-  });
-
-  syncAndNotifyAdmin('kyc_upload', { mid: id, addr: a, aadhaar: last4 });
-  closeM();
-  chime();
-  toast(tr('Aadhaar, Signed Xerox & Signature submitted! Pending Admin verification.', 'ఆధార్, సంతకం జిరాక్స్ & సంతకం సమర్పించబడ్డాయి! అడ్మిన్ ధృవీకరణలో ఉన్నాయి.'));
-  draw();
 }
 
 function requestSignDocsM(id) {
@@ -11903,6 +12179,7 @@ async function kycM(id) {
       ].map(x => `<div class="item"><span class="mute">${x[0]}</span><b>${esc(x[1])}</b></div>`).join('')}
       <div class="row" style="margin-top:14px">
         <button class="ghost" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
+        <button type="button" class="ghost" onclick="printKycDossierDoc('${id}')">${tr('Download KYC PDF','KYC PDF')}</button>
         <button class="ghost" onclick="kycReuploadPrompt('${id}')">${tr('Request Re-Upload','మళ్లీ అడుగు')}</button>
         ${!isVerifiedLocked ? `<button class="gold grow" onclick="kycR('${id}','verified')">${tr('Verify & Lock Permanently','ధృవీకరించి శాశ్వతంగా లాక్ చేయండి')}</button>` : `<button class="ghost" onclick="requestSignDocsM('${id}')">${tr('Unlock / Request New Sign','అన్‌లాక్ / కొత్త సంతకం')}</button>`}
       </div>
@@ -11989,6 +12266,7 @@ async function viewCustomerDetailsM(id) {
     <div class="row" style="margin-top:14px">
       <button class="ghost" onclick="closeM();editMM('${m.id}')">${tr('Edit Profile & DOB','ప్రొఫైల్ & DOB సవరించు')}</button>
       <button class="ghost" onclick="closeM();openGuarantorM('${m.id}')">${tr('Guarantor / Co-Signer','హామీదారు వివరాలు')}</button>
+      <button type="button" class="ghost" onclick="printKycDossierDoc('${m.id}')">${tr('KYC Dossier PDF','KYC PDF')}</button>
       ${U.role === 'a' ? `<button class="gold" onclick="closeM();kycM('${m.id}')">${tr('Manage KYC Lock','KYC లాక్ నిర్వహించు')}</button>` : ''}
       <button class="ghost grow" onclick="closeM()">${tr('Close','మూసివేయి')}</button>
     </div>
@@ -12013,7 +12291,10 @@ function kycR(id, act, reason) {
     if (m) { m.agreement = Object.assign({}, m.agreement || {}, { signed: true, locked: true, verifiedAt: now }); m.updatedAt = now; }
     S.kycHistory = S.kycHistory || {};
     S.kycHistory[id] = Array.isArray(S.kycHistory[id]) ? S.kycHistory[id] : [];
-    S.kycHistory[id].push({ id: uid(), version: S.kycHistory[id].length + 1, status: 'verified', aadhaar: k.aadhaar || '', addr: k.addr || '', hasAadhar: Boolean(k.aadharPhoto || k.hasAadhar), hasXerox: Boolean(k.xeroxPhoto || k.hasXerox), hasSign: Boolean(k.digSign || k.hasSign), d: ist(), ts: now });
+    const nextVer = Math.max(Number(k.version || 0), S.kycHistory[id].length) + 1;
+    k.version = nextVer;
+    k.docIntegrityDigest = k.docIntegrityDigest || quickBodyHash([id, k.aadhaar || '', k.addr || '', nextVer, 'verified'].join('|')).toUpperCase();
+    S.kycHistory[id].push({ id: uid(), version: nextVer, status: 'verified', aadhaar: k.aadhaar || '', aadhaarVerhoeffOk: Boolean(k.aadhaarVerhoeffOk), docIntegrityDigest: k.docIntegrityDigest, addr: k.addr || '', hasAadhar: Boolean(k.aadharPhoto || k.hasAadhar), hasXerox: Boolean(k.xeroxPhoto || k.hasXerox), hasSign: Boolean(k.digSign || k.hasSign), d: ist(), ts: now });
     note(id, 'Your Aadhaar, Signed Thumb Xerox & KYC are verified and permanently locked.', 'మీ ఆధార్, సంతకం మరియు బొటనవేలి ముద్ర జిరాక్స్ ధృవీకరించబడి లాక్ చేయబడ్డాయి.');
     toast(tr('Verified and permanently locked!', 'ధృవీకరించబడింది & శాశ్వతంగా లాక్ చేయబడింది!'));
   } else {
@@ -13008,7 +13289,7 @@ function vNf(){
   }, { limit: 10 }) : null;
   const unreadNow = all.filter(x => x.unread).length;
   return `${renderMemberAutocompleteDatalist()}
-    <div id="apply-loan-card" class="card" style="border-top:3px solid var(--brass)">
+    <div class="card" style="border-top:3px solid var(--brass)">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
         <div>
           <h2 style="font-size:22px;margin:0">${tr('Admin Notifications Center','అడ్మిన్ నోటీసుల కేంద్రం')}</h2>
@@ -13156,7 +13437,7 @@ function vBg() {
   }, { limit: 10 });
 
   return `
-    <div id="apply-loan-card" class="card" style="border-top:3px solid var(--brass)">
+    <div class="card" style="border-top:3px solid var(--brass)">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <div>
           <h2 style="font-size:22px">${tr('Borrower Helpdesk & Bug Reports', 'సమస్యలు & బగ్ నివేదికలు')}</h2>
@@ -13227,22 +13508,40 @@ function bugReopen(id) {
   toast(tr('Report re-opened', 'నివేదిక మళ్లీ తెరవబడింది'));
   draw();
 }
-function compressProofImage(f){
+function compressProofImage(f, opts){
   return new Promise((ok, no) => {
     const okType = !f ? false : (/^image\//i.test(f.type) || /\.(jpe?g|png|webp|avif|bmp|gif|heic|heif)$/i.test(String(f.name || '')));
     if (!f || f.size > 20 * 1024 * 1024 || !okType) return no(new Error('invalid_image_type_or_size'));
+    const requireRealDoc = Boolean(opts && opts.requireRealDoc);
     const drawImageToDataUrl = (imgEl) => {
       try {
+        const w0 = Number(imgEl.naturalWidth || imgEl.width || 1);
+        const h0 = Number(imgEl.naturalHeight || imgEl.height || 1);
+        if (requireRealDoc && (w0 < 160 || h0 < 120)) {
+          return no(new Error('low_res_image'));
+        }
         const dims = [900, 680, 480, 360];
         let out = '';
         for (const maxD of dims) {
-          const w0 = Number(imgEl.naturalWidth || imgEl.width || 1);
-          const h0 = Number(imgEl.naturalHeight || imgEl.height || 1);
           const k = Math.min(1, maxD / Math.max(w0, h0));
           const c = document.createElement('canvas');
           c.width = Math.max(1, Math.round(w0 * k));
           c.height = Math.max(1, Math.round(h0 * k));
-          c.getContext('2d').drawImage(imgEl, 0, 0, c.width, c.height);
+          const ctx = c.getContext('2d');
+          ctx.drawImage(imgEl, 0, 0, c.width, c.height);
+          if (requireRealDoc && maxD === dims[0] && typeof ctx.getImageData === 'function') {
+            try {
+              const sw = Math.min(120, c.width), sh = Math.min(120, c.height);
+              const px = ctx.getImageData(0, 0, sw, sh).data;
+              let minL = 255, maxL = 0;
+              for (let i = 0; i < px.length; i += 16) {
+                const lum = (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) / 1000;
+                if (lum < minL) minL = lum;
+                if (lum > maxL) maxL = lum;
+              }
+              if ((maxL - minL) < 18) return no(new Error('blank_or_solid_image'));
+            } catch (ex) {}
+          }
           let q = 0.78;
           let mime = 'image/webp';
           let u = c.toDataURL(mime, q);
@@ -13437,7 +13736,7 @@ function vSt(){
       const needsKeyHint = mailLogs.some(x => x.code === 'NO_RESEND_KEY' || x.code === 'NO_MAIL_KEY');
       return `
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px">
-        <div id="apply-loan-card" class="card" style="border-top:3px solid var(--brass)">
+        <div class="card" style="border-top:3px solid var(--brass)">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
             <div>
               <div style="font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase;color:var(--brass)">${tr('EMAIL AUTOMATION & ACTION LINKS','ఈమెయిల్ అలర్ట్స్ & డైరెక్ట్ యాక్షన్స్')}</div>
@@ -14274,7 +14573,7 @@ function client(){
           <h2 style="margin:10px 0 6px">${esc(tr(firstFb.title || 'Mandatory Feedback Form', firstFb.titleTe || firstFb.title || 'తప్పనిసరి ఫీడ్‌బ్యాక్ ఫారమ్'))}</h2>
           <p class="mute" style="font-size:13.5px;line-height:1.6">${esc(tr(firstFb.message || '', firstFb.messageTe || firstFb.message || ''))}</p>
           <div class="row" style="margin-top:14px">
-            <button type="button" class="gold grow" onclick="openPendingAdminNoticeModal(S.pendingAdminNotices.find(x=>x&&x.id==='${esc(firstFb.id)}')||S.pendingAdminNotices[0])">${tr('Open Mandatory Feedback Form to Continue →','ఫీడ్‌బ్యాక్ ఫారమ్ తెరిచి కొనసాగండి →')}</button>
+            <button type="button" class="gold grow" onclick="openPendingAdminNoticeById('${esc(firstFb.id)}')">${tr('Open Mandatory Feedback Form to Continue →','ఫీడ్‌బ్యాక్ ఫారమ్ తెరిచి కొనసాగండి →')}</button>
           </div>
         </div>
       </main>
@@ -14855,9 +15154,10 @@ function client(){
           </ol>
         </div>
 
-        <div class="row" style="margin-bottom:14px">
+        <div class="row" style="margin-bottom:14px;gap:8px;flex-wrap:wrap">
           ${customAgr ? `<button class="gold" onclick="printPromissoryNoteById('${customAgr.id}')">${tr('Print Detailed Specified Agreement (PDF)','పూర్తి వివరాల ఒప్పంద పత్రం (PDF)')}</button>` : ''}
-          <button class="${customAgr?'ghost':'gold'}" onclick="printAgreementDoc(mem('${m.id}'))">${tr('Print / Download Agreement Xerox (PDF)','అగ్రిమెంట్ జిరాక్స్ ప్రింట్ (PDF)')}</button>
+          <button class="${customAgr?'ghost':'gold'}" onclick="printAgreementDoc('${esc(m.id)}')">${tr('Print / Download Agreement Xerox (PDF)','అగ్రిమెంట్ జిరాక్స్ ప్రింట్ (PDF)')}</button>
+          <button class="gold" onclick="printKycDossierDoc('${esc(m.id)}')">${tr('Download Official KYC Dossier (PDF)','అధికారిక KYC పత్రం (PDF)')}</button>
           ${canUploadDocs ? `<button class="gold grow" onclick="kycM_client('${m.id}')">${tr('Sign in App & Upload Aadhaar + Thumb Xerox','సంతకం చేసి ఆధార్ & వేలిముద్ర జిరాక్స్ అప్‌లోడ్ చేయండి')}</button>` : ''}
         </div>
       </div>
@@ -16043,6 +16343,11 @@ if (typeof window !== 'undefined' && !_isTestMode) {
 }
 if(typeof document!=='undefined'&&document.addEventListener){document.addEventListener('visibilitychange',()=>{if(!document.hidden&&typeof U!=='undefined'&&(U.role==='a'||U.role==='f'||U.role==='c')&&window.appNet&&(Date.now()-(window.appNet.lastSyncAt||0)>=(U.role==='a'?8000:90000)))loadServerDB(false);});}
 
+function openPendingAdminNoticeById(id) {
+  const n = (S.pendingAdminNotices || []).find(x => x && x.id === id) || (S.pendingAdminNotices || [])[0];
+  if (n && typeof openPendingAdminNoticeModal === 'function') openPendingAdminNoticeModal(n);
+}
+
 // Seal only explicit safe UI handlers onto global namespace; keep S, U, setU, tab, _staffToken completely private
 const _uiExports = {
   $, esc, tr, inr, getUpiId, safeMediaUrl,
@@ -16055,15 +16360,15 @@ const _uiExports = {
   debounceInput, deleteAnnouncement, deleteCustomField, deleteSavedPNote, disb, dismissOfflineMode, dlP,
   downloadBackup, downloadQrCard, draw, duplicateSavedPNote, editLoanM, editMM,
   enablePhoneNotifications, executeCloseDeposit, exportNoticeResponsesCSV, exportPassbookCSV, exportPortfolioCSV, fillNoticerySample, finishIntro, focusLoginPhone,
-  go, goBrandHome, goHomeClean, hardRefreshApp, histM, isInstalledNativeApp, isStaff, jumpToNextDueEp, kycM, kycM_client, kycR,
+  go, goBrandHome, goHomeClean, hardRefreshApp, histM, isInstalledNativeApp, isStaff, isValidVerhoeffAadhaar, jumpToNextDueEp, kycM, kycM_client, kycR,
   kycReuploadPrompt, lng, loadAiAssistantModule, loadSavedPNote, lodge, manageAdminIp, manualBlockSubmit,
   markAdminNotifsSeen, markNotifsRead, markPhoneAppInstalled, markSupportSeen, mem, onVListScroll, openAboutModal, openAgreementM,
   openAmortModal, openApplicationForm, openBlockDeviceM, openChangePassM, openClientCalculatorM, openClientHelpdesk, openClientNotices, openCloseDepositM, openLoanApplyGate,
   openCookieModal, openCustomFieldsManager, openCustomNoticeryForm, openDepositM, openDepositProofM, openFairModal, openFeatureSpotlight, openFirebaseEmailAuthM,
   openForgotPassModal, openGatewayM, openGuarantorM, openNoticeFeedbackM, openOnSiteQrCollectM, openPNoteForMember, openPassbookM, openPhoneInstallM, openPrivacyModal,
-  openQuickJumpM, openPendingAdminNoticeModal, openRequiredFieldsPrompt, openRestructureM, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, pkGoogleAdminLogin, previewUrgencyImgFile,
-  printAgreementDoc, printDepositCertificate, printGatewayReceipt, printMonthlyTable, printNocDoc, printPassbookDoc, printPromissoryNoteById,
-  printPromissoryNoteDoc, printReceiptDoc, printTrustCertificate, queueKycMediaLoad, renderAgreementKycSectionHtml, verifyDocView,
+  openQuickJumpM, openPendingAdminNoticeById, openPendingAdminNoticeModal, openRequiredFieldsPrompt, openRestructureM, openTermsModal, openUrgencyLoanM, out, payM, pkGo, pkGo2, pkGoogleAdminLogin, previewUrgencyImgFile,
+  printAgreementDoc, printDepositCertificate, printGatewayReceipt, printKycDossierDoc, printMonthlyTable, printNocDoc, printPassbookDoc, printPromissoryNoteById,
+  printPromissoryNoteDoc, printReceiptById, printReceiptDoc, printTrustCertificate, queueKycMediaLoad, renderAgreementKycSectionHtml, verifyDocView,
   processDpdpRequest, publishAnnouncement, readPNoteFromDom, refreshLocks, refreshLoginCaptcha,
   rejL, rejLM, rejP, rejPM, rejectApplicationLocal, rejectGatewayOrderAdmin, rejectPNoteConfirm, rejectPNotePrompt, releaseActionLock, removeDraftFeedbackField, removeSelectedAdminIps, reqL,
   requestGatewayAdminConfirm, requestPhoneIpApproval, requestSignDocsM, resendAdmin2faCode, resendCustomerLoginOtp, resetFaFilters, resetMemFilters,
@@ -16102,6 +16407,7 @@ if (_isTestMode) {
     get tab() { return tab; },
     set tab(v) { tab = v; },
     staff, client, passkey, login, openApplicationForm, openLoanApplyGate, goBrandHome, mergeUnique, dedupeApplicationsClient, updateRobotsMeta, writeBootLoginCache, mem, draw,
+    isValidVerhoeffAadhaar, saveKyc, showR, printReceiptDoc, printKycDossierDoc, printAgreementDoc,
     isInstalledNativeApp, setU, getCustomerToken, setCustomerToken, buildDocQrFooterHtml, buildDocVerifyUrl, renderAgreementKycSectionHtml, verifyDocView, verifyView, verifyDepositCertView,
     renderGatewaySuccessModal, expireGatewayCheckout, maybeOpenMandatoryPrompts, openPendingFieldRequestModal, openPendingAdminNoticeModal, renderLinkExpiryView
   });
